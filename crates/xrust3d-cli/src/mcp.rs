@@ -440,17 +440,12 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
                             })
                         })
                         .collect();
-                    let words_path = source_dir.join("words.json");
-                    let word_count = if words_path.is_file() {
-                        load_words(&words_path).map(|w| w.len()).unwrap_or(0)
-                    } else {
-                        0
-                    };
+                    let raw_words = load_words(&source_dir).unwrap_or_default();
+                    let word_count = raw_words.len();
                     let wav = paths.mix_wav(ep);
-                    let sync_info = if wav.is_file() && words_path.is_file() {
-                        load_words(&words_path)
+                    let sync_info = if wav.is_file() && !raw_words.is_empty() {
+                        prepare_words(&raw_words, ir.end, None)
                             .ok()
-                            .and_then(|raw| prepare_words(&raw, ir.end, None).ok())
                             .and_then(|w| audit_audio_subtitle_sync(&wav, &w, ir.fps).ok())
                             .map(|r| {
                                 json!({
