@@ -1,0 +1,10 @@
+[package]
+name = "xrust3d-blender"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+xrust3d-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

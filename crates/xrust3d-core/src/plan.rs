@@ -1,0 +1,645 @@
+use crate::paths::read_text_utf8_bom;
+use crate::time::{load_words, FrameRef, TimeResolver};
+use anyhow::{bail, Result};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::OnceLock;
+
+/// Permanently banned star-eye / gremlin faces per studio rules.
+pub const BANNED_FACES: &[&str] = &["baam_excited_spark", "baam_feral_gremlin"];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShotCut {
+    pub name: String,
+    pub start: u32,
+    pub end: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ActorPose {
+    #[serde(default)]
+    pub loc: Option<[f64; 3]>,
+    #[serde(default)]
+    pub yaw: Option<f64>,
+    #[serde(default)]
+    pub torso: Option<[f64; 3]>,
+    #[serde(default)]
+    pub head: Option<[f64; 3]>,
+    #[serde(rename = "L", default)]
+    pub arm_l: Option<[f64; 3]>,
+    #[serde(rename = "R", default)]
+    pub arm_r: Option<[f64; 3]>,
+    #[serde(default)]
+    pub legs: Option<[f64; 2]>,
+    /// V39 Whole-body root pitch/roll `[pitch_x, roll_y]` in degrees (e.g., `[-90, 0]` to lie flat on back!).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_rot: Option<[f64; 2]>,
+    /// V38 Head Look-At IK target in stage coordinates `[x, y, z]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_at: Option<[f64; 3]>,
+    /// V38 Left-Hand Reach IK target in stage coordinates `[x, y, z]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand_l_target: Option<[f64; 3]>,
+    /// V38 Right-Hand Reach IK target in stage coordinates `[x, y, z]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand_r_target: Option<[f64; 3]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnchorSpec {
+    pub bone: String,
+    #[serde(default)]
+    pub offset: [f64; 3],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActorPropSpec {
+    pub side: String,
+    pub model: String,
+    pub size: f64,
+    #[serde(default)]
+    pub offset: [f64; 3],
+    #[serde(default)]
+    pub rotation: [f64; 3],
+    #[serde(default)]
+    pub window: Option<[FrameRef; 2]>,
+    #[serde(default)]
+    pub catch: Option<(FrameRef, f64, u32)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActorSpec {
+    pub name: String,
+    pub kind: String,
+    pub set: String,
+    #[serde(default)]
+    pub loc: [f64; 3],
+    #[serde(default)]
+    pub yaw: f64,
+    #[serde(default = "default_one")]
+    pub size: f64,
+    #[serde(default)]
+    pub window: Option<[FrameRef; 2]>,
+    #[serde(default)]
+    pub opts: HashMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub anchors: HashMap<String, AnchorSpec>,
+    #[serde(default)]
+    pub faces: Vec<(FrameRef, String)>,
+    #[serde(default)]
+    pub poses: Vec<(FrameRef, ActorPose)>,
+    #[serde(default)]
+    pub props: Vec<ActorPropSpec>,
+}
+
+fn default_one() -> f64 {
+    1.0
+}
+
+fn default_fps() -> u32 {
+    30
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CameraKeyRaw(pub FrameRef, pub [f64; 3], pub [f64; 3], pub f64, pub f64);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShotSpec {
+    pub name: String,
+    pub set: String,
+    #[serde(default)]
+    pub transition: Option<String>,
+    pub camera: Vec<CameraKeyRaw>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StagePropPose {
+    #[serde(default)]
+    pub loc: Option<[f64; 3]>,
+    #[serde(default)]
+    pub rot: Option<[f64; 3]>,
+    #[serde(default)]
+    pub scale: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StagePropSpec {
+    pub name: String,
+    pub kind: String,
+    pub set: String,
+    #[serde(default)]
+    pub loc: [f64; 3],
+    #[serde(default)]
+    pub rot: [f64; 3],
+    #[serde(default = "default_one")]
+    pub scale: f64,
+    #[serde(default)]
+    pub window: Option<[FrameRef; 2]>,
+    #[serde(default)]
+    pub opts: HashMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub anchors: HashMap<String, [f64; 3]>,
+    #[serde(default)]
+    pub poses: Vec<(FrameRef, StagePropPose)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanSpec {
+    pub source: String,
+    #[serde(default)]
+    pub output: Option<String>,
+    #[serde(default)]
+    pub portrait: bool,
+    #[serde(default = "default_fps")]
+    pub fps: u32,
+    /// Optional delivery cadence. Keys and caption times remain in authoring frames.
+    #[serde(default)]
+    pub output_fps: Option<u32>,
+    pub end: FrameRef,
+    #[serde(default)]
+    pub exposure: Option<f64>,
+    #[serde(default)]
+    pub sky_color: Option<String>,
+    #[serde(default)]
+    pub sky_strength: Option<f64>,
+    #[serde(default = "default_true")]
+    pub motion_blur: bool,
+    /// V38 xRust3D Cinema Subsystem toggles (all enabled by default for V38 studio look).
+    #[serde(default = "default_true")]
+    pub gi: bool,
+    #[serde(default = "default_true")]
+    pub volumetrics: bool,
+    #[serde(default = "default_true")]
+    pub taa: bool,
+    #[serde(default = "default_true")]
+    pub ssr: bool,
+    #[serde(default = "default_true")]
+    pub secondary_physics: bool,
+    #[serde(default = "default_true")]
+    pub ik: bool,
+    pub sets: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub actors: Vec<ActorSpec>,
+    #[serde(default)]
+    pub stage_props: Vec<StagePropSpec>,
+    #[serde(default)]
+    pub bursts: Vec<(String, [f64; 3], FrameRef)>,
+    pub shots: Vec<ShotSpec>,
+}
+
+// ---------- Resolved Scene Intermediate Representation (SceneIR) ----------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedProp {
+    pub side: String,
+    pub model: String,
+    pub size: f64,
+    pub offset: [f64; 3],
+    pub rotation: [f64; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<[u32; 2]>,
+    pub catch: Option<(u32, f64, u32)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedActor {
+    pub name: String,
+    pub kind: String,
+    pub set: String,
+    pub loc: [f64; 3],
+    pub yaw: f64,
+    pub size: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<[u32; 2]>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub opts: HashMap<String, serde_json::Value>,
+    pub anchors: HashMap<String, AnchorSpec>,
+    pub faces: Vec<(u32, String)>,
+    pub poses: Vec<(u32, ActorPose)>,
+    pub props: Vec<ResolvedProp>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedCameraKey {
+    pub frame: u32,
+    pub eye: [f64; 3],
+    pub target: [f64; 3],
+    pub lens_mm: f64,
+    pub roll_deg: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedShot {
+    pub name: String,
+    pub set: String,
+    pub start: u32,
+    pub end: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<String>,
+    pub camera: Vec<ResolvedCameraKey>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedStage {
+    pub name: String,
+    pub origin: [f64; 3],
+    pub components: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedStageProp {
+    pub name: String,
+    pub kind: String,
+    pub set: String,
+    pub loc: [f64; 3],
+    pub rot: [f64; 3],
+    pub scale: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<[u32; 2]>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub opts: HashMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub anchors: HashMap<String, [f64; 3]>,
+    pub poses: Vec<(u32, StagePropPose)>,
+}
+
+/// Zero-ambiguity compiled scene spec passed directly to the native Rust 3D GPU engine (or Blender bridge).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SceneIr {
+    pub source: String,
+    pub output: String,
+    pub portrait: bool,
+    pub fps: u32,
+    #[serde(default)]
+    pub output_fps: Option<u32>,
+    pub end: u32,
+    pub exposure: f64,
+    pub sky_color: String,
+    pub sky_strength: f64,
+    #[serde(default = "default_true")]
+    pub motion_blur: bool,
+    #[serde(default = "default_true")]
+    pub gi: bool,
+    #[serde(default = "default_true")]
+    pub volumetrics: bool,
+    #[serde(default = "default_true")]
+    pub taa: bool,
+    #[serde(default = "default_true")]
+    pub ssr: bool,
+    #[serde(default = "default_true")]
+    pub secondary_physics: bool,
+    #[serde(default = "default_true")]
+    pub ik: bool,
+    pub stages: Vec<ResolvedStage>,
+    pub actors: Vec<ResolvedActor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stage_props: Vec<ResolvedStageProp>,
+    pub bursts: Vec<(String, [f64; 3], u32)>,
+    pub shots: Vec<ResolvedShot>,
+}
+
+fn valid_slug(s: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9_-]+$").unwrap());
+    re.is_match(s)
+}
+
+pub fn compile_plan(plan_path: &Path, episodes_root: &Path) -> Result<SceneIr> {
+    let spec: PlanSpec = serde_json::from_str(&read_text_utf8_bom(plan_path)?)
+        .map_err(|e| anyhow::anyhow!("Plan inválido en {}: {e}", plan_path.display()))?;
+    let stem = plan_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("episodio");
+    let source_dir = episodes_root.join(&spec.source);
+    let raw_words = load_words(&source_dir)?;
+    compile_plan_spec(&spec, stem, &raw_words)
+}
+
+pub fn compile_plan_spec(
+    spec: &PlanSpec,
+    default_stem: &str,
+    raw_words: &[crate::time::RawWordTiming],
+) -> Result<SceneIr> {
+    let output = spec
+        .output
+        .clone()
+        .unwrap_or_else(|| format!("{default_stem}_vnext"));
+    if !valid_slug(&spec.source) || !valid_slug(&output) {
+        bail!(
+            "Nombres de episodio/salida deben ser alfanuméricos sin espacios: '{}' / '{}'",
+            spec.source,
+            output
+        );
+    }
+
+    let resolver = TimeResolver::new(raw_words, &[]);
+    let end_i = resolver.resolve(&spec.end)?;
+    let delivery = spec.output_fps.unwrap_or(spec.fps);
+    if spec.fps == 0 || delivery == 0 || delivery % spec.fps != 0 || delivery > 240
+        || end_i as i64 * (delivery / spec.fps) as i64 > u32::MAX as i64
+    {
+        bail!("output_fps debe ser múltiplo de fps, positivo y como máximo 240");
+    }
+    if end_i <= 0 {
+        bail!("Duración de plan inválida: {end_i}");
+    }
+    let end = end_i as u32;
+
+    if spec.shots.is_empty() {
+        bail!("El plan necesita al menos un plano en `shots`");
+    }
+
+    // Deterministic stage layout spaced 100m apart along +X so lighting never bleeds
+    let mut set_names: Vec<&String> = spec.sets.keys().collect();
+    set_names.sort();
+    let stages: Vec<ResolvedStage> = set_names
+        .iter()
+        .enumerate()
+        .map(|(idx, name)| ResolvedStage {
+            name: (*name).clone(),
+            origin: [(idx as f64) * 100.0, 0.0, 0.0],
+            components: spec.sets[*name].clone(),
+        })
+        .collect();
+
+    // Resolve shots and enforce strict contiguity 0..end
+    let mut raw_shots = Vec::with_capacity(spec.shots.len());
+    for shot in &spec.shots {
+        if !spec.sets.contains_key(&shot.set) {
+            bail!(
+                "Escenario desconocido '{}' en plano '{}'",
+                shot.set,
+                shot.name
+            );
+        }
+        if shot.camera.len() < 2 {
+            bail!(
+                "El plano '{}' necesita al menos 2 claves de cámara",
+                shot.name
+            );
+        }
+        let mut keys = Vec::with_capacity(shot.camera.len());
+        for CameraKeyRaw(fref, eye, target, lens, roll) in &shot.camera {
+            let fi = resolver.resolve(fref)?;
+            if fi < 0 || fi >= end as i64 {
+                bail!("Clave de cámara fuera de rango ({fi}) en '{}'", shot.name);
+            }
+            keys.push(ResolvedCameraKey {
+                frame: fi as u32,
+                eye: *eye,
+                target: *target,
+                lens_mm: *lens,
+                roll_deg: *roll,
+            });
+        }
+        if keys.windows(2).any(|w| w[0].frame >= w[1].frame) {
+            bail!("Claves de cámara no crecientes en '{}'", shot.name);
+        }
+        raw_shots.push((shot.name.clone(), shot.set.clone(), shot.transition.clone(), keys));
+    }
+
+    if raw_shots[0].3[0].frame != 0 {
+        bail!("El primer plano debe iniciar exactamente en el fotograma 0");
+    }
+
+    let mut shots = Vec::with_capacity(raw_shots.len());
+    for i in 0..raw_shots.len() {
+        let (ref name, ref set, ref transition, ref keys) = raw_shots[i];
+        let start = keys[0].frame;
+        let stop = if i + 1 == raw_shots.len() {
+            end
+        } else {
+            raw_shots[i + 1].3[0].frame
+        };
+        if stop <= start || keys.last().unwrap().frame != stop - 1 {
+            bail!(
+                "La cámara de '{}' debe terminar exactamente en el cuadro {} (actual {})",
+                name,
+                stop.saturating_sub(1),
+                keys.last().unwrap().frame
+            );
+        }
+        shots.push(ResolvedShot {
+            name: name.clone(),
+            set: set.clone(),
+            start,
+            end: stop,
+            transition: transition.clone(),
+            camera: keys.clone(),
+        });
+    }
+
+    // Resolve actors and enforce studio guardrails (zero star-eyes!)
+    let mut actors = Vec::with_capacity(spec.actors.len());
+    for a in &spec.actors {
+        if !spec.sets.contains_key(&a.set) {
+            bail!("Actor '{}' apunta a set desconocido '{}'", a.name, a.set);
+        }
+        let mut faces = Vec::with_capacity(a.faces.len());
+        for (fref, face_name) in &a.faces {
+            if BANNED_FACES.contains(&face_name.as_str()) {
+                bail!(
+                    "Expresión prohibida por reglas del estudio en '{}': '{face_name}'",
+                    a.name
+                );
+            }
+            let f = resolver.resolve(fref)?.max(0) as u32;
+            faces.push((f, face_name.clone()));
+        }
+        faces.sort_by_key(|(f, _)| *f);
+
+        let mut poses = Vec::with_capacity(a.poses.len());
+        for (fref, pose) in &a.poses {
+            let f = resolver.resolve(fref)?.max(0) as u32;
+            poses.push((f, pose.clone()));
+        }
+        poses.sort_by_key(|(f, _)| *f);
+
+        let mut props = Vec::with_capacity(a.props.len());
+        for pr in &a.props {
+            if pr.side != "L" && pr.side != "R" {
+                bail!("Prop '{}' en '{}' debe usar side 'L' o 'R'", pr.model, a.name);
+            }
+            let catch = if let Some((cref, h, dt)) = &pr.catch {
+                let cf = resolver.resolve(cref)?;
+                if cf < 0 {
+                    bail!("Catch negativo en prop '{}' de '{}'", pr.model, a.name);
+                }
+                Some((cf as u32, *h, *dt))
+            } else {
+                None
+            };
+            let pwin = if let Some([ref wa, ref wb]) = pr.window {
+                let a_f = resolver.resolve(wa)?.max(0) as u32;
+                let b_f = resolver.resolve(wb)?.max(0) as u32;
+                if b_f <= a_f {
+                    bail!("Ventana inválida en prop '{}' de '{}': [{a_f}, {b_f}]", pr.model, a.name);
+                }
+                Some([a_f, b_f])
+            } else {
+                None
+            };
+            props.push(ResolvedProp {
+                side: pr.side.clone(),
+                model: pr.model.clone(),
+                size: pr.size,
+                offset: pr.offset,
+                rotation: pr.rotation,
+                window: pwin,
+                catch,
+            });
+        }
+
+        let window = if let Some([ref wa, ref wb]) = a.window {
+            let a_f = resolver.resolve(wa)?.max(0) as u32;
+            let b_f = resolver.resolve(wb)?.max(0) as u32;
+            if b_f <= a_f {
+                bail!("Ventana de visibilidad inválida en '{}': [{a_f}, {b_f}]", a.name);
+            }
+            Some([a_f, b_f])
+        } else {
+            None
+        };
+
+        actors.push(ResolvedActor {
+            name: a.name.clone(),
+            kind: a.kind.clone(),
+            set: a.set.clone(),
+            loc: a.loc,
+            yaw: a.yaw,
+            size: a.size,
+            window,
+            opts: a.opts.clone(),
+            anchors: a.anchors.clone(),
+            faces,
+            poses,
+            props,
+        });
+    }
+
+    let mut stage_props = Vec::with_capacity(spec.stage_props.len());
+    for sp in &spec.stage_props {
+        if !spec.sets.contains_key(&sp.set) {
+            bail!("StageProp '{}' apunta a set desconocido '{}'", sp.name, sp.set);
+        }
+        let mut poses = Vec::with_capacity(sp.poses.len());
+        for (fref, pose) in &sp.poses {
+            let f = resolver.resolve(fref)?.max(0) as u32;
+            poses.push((f, pose.clone()));
+        }
+        poses.sort_by_key(|(f, _)| *f);
+        let window = if let Some([ref wa, ref wb]) = sp.window {
+            let a_f = resolver.resolve(wa)?.max(0) as u32;
+            let b_f = resolver.resolve(wb)?.max(0) as u32;
+            if b_f <= a_f {
+                bail!("Ventana inválida en stage_prop '{}': [{a_f}, {b_f}]", sp.name);
+            }
+            Some([a_f, b_f])
+        } else {
+            None
+        };
+        stage_props.push(ResolvedStageProp {
+            name: sp.name.clone(),
+            kind: sp.kind.clone(),
+            set: sp.set.clone(),
+            loc: sp.loc,
+            rot: sp.rot,
+            scale: sp.scale,
+            window,
+            opts: sp.opts.clone(),
+            anchors: sp.anchors.clone(),
+            poses,
+        });
+    }
+
+    let mut bursts = Vec::with_capacity(spec.bursts.len());
+    for (stage, loc, fref) in &spec.bursts {
+        if !spec.sets.contains_key(stage) {
+            bail!("Burst en escenario desconocido '{stage}'");
+        }
+        let f = resolver.resolve(fref)?.max(0) as u32;
+        bursts.push((stage.clone(), *loc, f));
+    }
+
+    Ok(SceneIr {
+        source: spec.source.clone(),
+        output,
+        portrait: spec.portrait,
+        fps: spec.fps,
+        output_fps: spec.output_fps,
+        end,
+        exposure: spec.exposure.unwrap_or(-0.52),
+        sky_color: spec
+            .sky_color
+            .clone()
+            .unwrap_or_else(|| "c3d6ff".to_string()),
+        sky_strength: spec.sky_strength.unwrap_or(0.55),
+        motion_blur: spec.motion_blur,
+        gi: spec.gi,
+        volumetrics: spec.volumetrics,
+        taa: spec.taa,
+        ssr: spec.ssr,
+        secondary_physics: spec.secondary_physics,
+        ik: spec.ik,
+        stages,
+        actors,
+        stage_props,
+        bursts,
+        shots,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivery_rate_keeps_the_story_clock() {
+        let mut spec: PlanSpec = serde_json::from_value(serde_json::json!({
+            "source":"demo", "fps":30, "output_fps":60, "end":30,
+            "sets":{"Arena":["sky"]}, "actors":[],
+            "shots":[{"name":"Intro","set":"Arena","camera":[
+                [0,[0,-5,2],[0,0,1.5],35,0], [29,[0,-4,2],[0,0,1.5],35,0]
+            ]}]
+        })).unwrap();
+        let ir = compile_plan_spec(&spec,"demo",&[]).unwrap();
+        assert_eq!((ir.end,ir.shots[0].end,ir.fps,ir.output_fps), (30,30,30,Some(60)));
+        for fps in [0,24,59,300] {
+            spec.output_fps = Some(fps);
+            assert!(compile_plan_spec(&spec,"demo",&[]).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_banned_star_eyes_face() {
+        let json = serde_json::json!({
+            "source": "demo",
+            "end": 30,
+            "sets": { "Arena": ["sky"] },
+            "actors": [{
+                "name": "Isco",
+                "kind": "isco_v3",
+                "set": "Arena",
+                "faces": [[0, "baam_excited_spark"]]
+            }],
+            "shots": [{
+                "name": "Intro",
+                "set": "Arena",
+                "camera": [
+                    [0, [0, -5, 2], [0, 0, 1.5], 35, 0],
+                    [29, [0, -4, 2], [0, 0, 1.5], 35, 0]
+                ]
+            }]
+        });
+        let spec: PlanSpec = serde_json::from_value(json).unwrap();
+        let err = compile_plan_spec(&spec, "demo", &[]).unwrap_err();
+        assert!(err.to_string().contains("baam_excited_spark"));
+    }
+}

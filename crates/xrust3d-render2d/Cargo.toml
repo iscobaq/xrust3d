@@ -1,0 +1,14 @@
+[package]
+name = "xrust3d-render2d"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+xrust3d-core.workspace = true
+png.workspace = true
+rayon.workspace = true
+resvg.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zune-jpeg.workspace = true

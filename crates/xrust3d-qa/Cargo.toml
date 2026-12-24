@@ -1,0 +1,13 @@
+[package]
+name = "xrust3d-qa"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hound.workspace = true
+xrust3d-core.workspace = true
+rayon.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true

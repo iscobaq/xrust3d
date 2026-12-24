@@ -1,0 +1,21 @@
+[package]
+name = "xrust3d-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "xrust3d"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+hound.workspace = true
+serde.workspace = true
+xrust3d-audio.workspace = true
+xrust3d-blender.workspace = true
+xrust3d-core.workspace = true
+xrust3d-qa.workspace = true
+xrust3d-render2d.workspace = true
+xrust3d-render3d.workspace = true
+serde_json.workspace = true

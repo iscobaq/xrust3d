@@ -1,0 +1,19 @@
+[package]
+name = "xrust3d-render3d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+gltf.workspace = true
+image.workspace = true
+xrust3d-core.workspace = true
+xrust3d-render2d.workspace = true
+pollster.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wgpu.workspace = true

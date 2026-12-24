@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "xrust3d": {
+      "command": "/path/to/xrust3d/target/release/xrust3d",
+      "args": ["mcp"],
+      "env": {
+        "XRUST3D_ROOT": "/path/to/your/studio_workspace"
+      }
+    }
+  }
+}

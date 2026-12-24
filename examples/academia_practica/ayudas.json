@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "canvas": [1920, 1080],
+  "grade": {
+    "brightness": 1.02,
+    "saturation": 1.06,
+    "contrast": 1.02
+  },
+  "caption": {
+    "style": "cinema",
+    "y": 958
+  },
+  "colors": {
+    "séptima": "#ff5263",
+    "Ryu": "#ff5263",
+    "ronda": "#ffe066",
+    "atrapas": "#60d5ff",
+    "verdad": "#ffe066"
+  },
+  "events": [
+    {
+      "id": "badge_loss_7",
+      "kind": "sello",
+      "start": 2,
+      "end": 53,
+      "acrossCuts": true,
+      "at": [290, 912],
+      "size": 1.0,
+      "danger": true,
+      "angle": -5.5,
+      "color": "#d92638",
+      "text": "LOSS #7"
+    },
+    {
+      "id": "mc_dizzy_stars",
+      "kind": "estrellas_mareo",
+      "start": 55,
+      "end": 88,
+      "at": { "anchor": "mc_head", "offset": [0, -18] },
+      "size": 1.05,
+      "amount": 2,
+      "color": "#ffe033"
+    },
+    {
+      "id": "crowd_sweat",
+      "kind": "reaccion_manga",
+      "start": 352,
+      "end": 398,
+      "at": { "anchor": "orange_head", "offset": [36, -12] },
+      "size": 0.92,
+      "mode": "gota"
+    },
+    {
+      "id": "crowd_laugh_fx",
+      "kind": "reaccion_manga",
+      "start": 354,
+      "end": 396,
+      "at": { "anchor": "crowd_laugh_pt", "offset": [0, -28] },
+      "size": 1.05,
+      "mode": "risa"
+    },
+    {
+      "id": "mc_excited_spark",
+      "kind": "reaccion_manga",
+      "start": 470,
+      "end": 502,
+      "at": { "anchor": "mc_head", "offset": [0, -56] },
+      "size": 1.12,
+      "mode": "brillo",
+      "color": "#ffe04a"
+    },
+    {
+      "id": "tag_replay",
+      "kind": "cinta",
+      "start": 505,
+      "end": 539,
+      "at": [188, 76],
+      "size": 1.0,
+      "color": "#1d4ed8",
+      "text": "REPLAY"
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local renders, scratch previews & media binaries
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.mp3
+*.avi
+_tmp*/
+scratch/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

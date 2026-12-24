@@ -1,0 +1,44 @@
+{
+  "fps": 30,
+  "durationSec": 18.0,
+  "totalFrames": 540,
+  "words": [
+    { "word": "Esa", "start": 0.12, "end": 0.36, "startFrame": 4, "endFrame": 11 },
+    { "word": "fue", "start": 0.36, "end": 0.58, "startFrame": 11, "endFrame": 17 },
+    { "word": "la", "start": 0.58, "end": 0.74, "startFrame": 17, "endFrame": 22 },
+    { "word": "séptima", "start": 0.74, "end": 1.24, "startFrame": 22, "endFrame": 37 },
+    { "word": "vez", "start": 1.24, "end": 1.54, "startFrame": 37, "endFrame": 46 },
+    { "word": "que", "start": 1.54, "end": 1.76, "startFrame": 46, "endFrame": 53 },
+    { "word": "perdía", "start": 1.85, "end": 2.38, "startFrame": 56, "endFrame": 71 },
+    { "word": "contra", "start": 2.38, "end": 2.82, "startFrame": 71, "endFrame": 85 },
+    { "word": "Ryu.", "start": 2.82, "end": 3.40, "startFrame": 85, "endFrame": 102 },
+
+    { "word": "Y", "start": 3.92, "end": 4.10, "startFrame": 118, "endFrame": 123 },
+    { "word": "en", "start": 4.10, "end": 4.32, "startFrame": 123, "endFrame": 130 },
+    { "word": "serio,", "start": 4.32, "end": 4.78, "startFrame": 130, "endFrame": 143 },
+    { "word": "creo", "start": 4.82, "end": 5.14, "startFrame": 145, "endFrame": 154 },
+    { "word": "que", "start": 5.14, "end": 5.34, "startFrame": 154, "endFrame": 160 },
+    { "word": "lo", "start": 5.34, "end": 5.54, "startFrame": 160, "endFrame": 166 },
+    { "word": "disfrutaba.", "start": 5.54, "end": 6.18, "startFrame": 166, "endFrame": 185 },
+
+    { "word": "¿Quieres", "start": 6.32, "end": 6.86, "startFrame": 190, "endFrame": 206 },
+    { "word": "otra", "start": 6.86, "end": 7.22, "startFrame": 206, "endFrame": 217 },
+    { "word": "ronda?", "start": 7.22, "end": 7.92, "startFrame": 217, "endFrame": 238 },
+
+    { "word": "Dame", "start": 8.38, "end": 8.86, "startFrame": 251, "endFrame": 266 },
+    { "word": "un", "start": 8.86, "end": 9.10, "startFrame": 266, "endFrame": 273 },
+    { "word": "minuto...", "start": 9.10, "end": 10.12, "startFrame": 273, "endFrame": 304 },
+
+    { "word": "¡Casi", "start": 13.52, "end": 13.96, "startFrame": 406, "endFrame": 419 },
+    { "word": "lo", "start": 13.96, "end": 14.16, "startFrame": 419, "endFrame": 425 },
+    { "word": "atrapas", "start": 14.16, "end": 14.78, "startFrame": 425, "endFrame": 443 },
+    { "word": "esta", "start": 14.78, "end": 15.10, "startFrame": 443, "endFrame": 453 },
+    { "word": "vez!", "start": 15.10, "end": 15.52, "startFrame": 453, "endFrame": 466 },
+
+    { "word": "¿De", "start": 15.72, "end": 16.02, "startFrame": 472, "endFrame": 481 },
+    { "word": "verdad?!", "start": 16.02, "end": 16.68, "startFrame": 481, "endFrame": 500 },
+
+    { "word": "Giraste", "start": 16.92, "end": 17.52, "startFrame": 508, "endFrame": 526 },
+    { "word": "justo...", "start": 17.52, "end": 17.95, "startFrame": 526, "endFrame": 539 }
+  ]
+}

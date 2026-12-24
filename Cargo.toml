@@ -1,0 +1,56 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/xrust3d-core",
+    "crates/xrust3d-render2d",
+    "crates/xrust3d-render3d",
+    "crates/xrust3d-audio",
+    "crates/xrust3d-qa",
+    "crates/xrust3d-blender",
+    "crates/xrust3d-cli",
+]
+
+[workspace.package]
+version = "0.38.0"
+edition = "2021"
+license = "MIT"
+authors = ["IscoBox Studio"]
+
+[workspace.dependencies]
+anyhow = "1.0"
+bytemuck = { version = "1.21", features = ["derive"] }
+clap = { version = "4.6", features = ["derive"] }
+glam = "0.29"
+gltf = "1.4"
+hound = "3.5"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+png = "0.18"
+pollster = "0.4"
+rayon = "1.12"
+regex = "1.13"
+resvg = "0.51"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+wgpu = "24.0"
+zune-jpeg = "0.5"
+
+xrust3d-core = { path = "crates/xrust3d-core" }
+xrust3d-render2d = { path = "crates/xrust3d-render2d" }
+xrust3d-render3d = { path = "crates/xrust3d-render3d" }
+xrust3d-audio = { path = "crates/xrust3d-audio" }
+xrust3d-qa = { path = "crates/xrust3d-qa" }
+xrust3d-blender = { path = "crates/xrust3d-blender" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.fast]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+strip = "none"
