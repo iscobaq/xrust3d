@@ -1,10 +1,15 @@
+use crate::anim::EvalActorPose;
 use crate::materials::MaterialSpec;
 use crate::mesh::{
     beveled_box, cylinder, digit_mesh, euler_xyz_deg, hair_lock, r6_uv_box, torus, trs_deg,
     uv_sphere, CpuMesh, RigHeadMeshes,
 };
+use crate::models::{anchor_surface, build_model};
+use crate::physics::SecondaryPose;
+use crate::rig::{FOREARM, THIGH, UPPER_ARM};
 use glam::{Mat4, Vec3};
-use xrust3d_core::plan::ResolvedActor;
+use xrust3d_core::motion::Models;
+use xrust3d_core::plan::{ResolvedActor, Rig};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -31,6 +36,12 @@ pub enum BoneId {
     LegR,
     PalmL,
     PalmR,
+    /// Below the elbow (articulated rig; follows the arm rigidly otherwise).
+    ForearmL,
+    ForearmR,
+    /// Below the knee.
+    ShinL,
+    ShinR,
 }
 
 impl BoneId {
@@ -46,6 +57,10 @@ impl BoneId {
             "legR" => Self::LegR,
             "palmL" => Self::PalmL,
             "palmR" => Self::PalmR,
+            "forearmL" => Self::ForearmL,
+            "forearmR" => Self::ForearmR,
+            "shinL" => Self::ShinL,
+            "shinR" => Self::ShinR,
             _ => Self::Root,
         }
     }
@@ -652,8 +667,37 @@ pub fn build_hand_prop_pieces(model: &str, offset: [f32; 3], rot: [f32; 3], size
     grouped.into_iter().map(|(_, p)| p).collect()
 }
 
+/// Build an actor with the body its plan asks for.
+pub fn build_actor(
+    spec: &ResolvedActor,
+    stage_origin: Vec3,
+    rig_heads: &HashMap<String, RigHeadMeshes>,
+    ropa2d_dir: &Path,
+    faces_dir: &Path,
+    needed_textures: &mut Vec<(String, std::path::PathBuf, bool)>,
+    models: &Models,
+) -> BuiltActor {
+    let mut built = build_actor_2d(spec, stage_origin, rig_heads, ropa2d_dir, faces_dir, needed_textures);
+    if spec.rig == Rig::Articulated {
+        crate::rig::articulate(&mut built, crate::rig::Build::of(&spec.kind));
+        let limbs = built.pieces.iter_mut().map(|(_, p)| p).chain(built.timed_pieces.iter_mut().map(|(.., p)| p));
+        limbs.for_each(|p| anchor_surface(&mut p.mat));
+    }
+    for (pr, held) in spec.props.iter().zip(&mut built.hand_props) {
+        if let Some(parts) = pr.model.strip_prefix("model:").and_then(|m| models.get(m)) {
+            let grip = trs_deg(pr.offset.map(|v| v as f32), pr.rotation.map(|v| v as f32), [pr.size as f32; 3]);
+            held.2 = build_model(parts);
+            for p in &mut held.2 {
+                p.local_mat = grip * p.local_mat;
+                anchor_surface(&mut p.mat);
+            }
+        }
+    }
+    built
+}
+
 /// Build any `*_2d` Roblox character natively in pure Rust (`ropa2d.py` 1:1 port!).
-pub fn build_actor_2d(
+fn build_actor_2d(
     spec: &ResolvedActor,
     stage_origin: Vec3,
     rig_heads: &HashMap<String, RigHeadMeshes>,
@@ -661,6 +705,12 @@ pub fn build_actor_2d(
     faces_dir: &Path,
     needed_textures: &mut Vec<(String, std::path::PathBuf, bool)>,
 ) -> BuiltActor {
+    if let Some(isco) = crate::isco::try_build(spec, stage_origin, rig_heads, faces_dir, needed_textures) {
+        return isco;
+    }
+    if let Some(v) = crate::vecino::try_build(spec, stage_origin, rig_heads, faces_dir, needed_textures) {
+        return v;
+    }
     if let Some(star_actor) = crate::star_village::try_build_star_actor(
         spec,
         stage_origin,
@@ -707,15 +757,8 @@ pub fn build_actor_2d(
             mesh: head_data.head_mesh.clone(),
             mat: MaterialSpec {
                 base_color: head_data.head_color,
-                emissive: [0.0; 4],
                 roughness: 0.54,
-                metallic: 0.0,
-                texture: None,
-                is_decal: false,
-                surface: crate::materials::surface::SKIN,
-                detail_scale: 1.0,
-                wetness: 0.0,
-                clearcoat: 0.0,
+                ..MaterialSpec::skin("ffffff")
             },
             local_mat: Mat4::IDENTITY,
         },
@@ -1074,6 +1117,10 @@ pub struct BoneTransforms {
     pub leg_r: Mat4,
     pub palm_l: Mat4,
     pub palm_r: Mat4,
+    pub forearm_l: Mat4,
+    pub forearm_r: Mat4,
+    pub shin_l: Mat4,
+    pub shin_r: Mat4,
 }
 
 impl BoneTransforms {
@@ -1090,36 +1137,30 @@ impl BoneTransforms {
             BoneId::LegR => self.leg_r,
             BoneId::PalmL => self.palm_l,
             BoneId::PalmR => self.palm_r,
+            BoneId::ForearmL => self.forearm_l,
+            BoneId::ForearmR => self.forearm_r,
+            BoneId::ShinL => self.shin_l,
+            BoneId::ShinR => self.shin_r,
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn compute_r6_bones(
-    stage_origin: Vec3,
-    loc: Vec3,
-    yaw_deg: f32,
-    root_rot_deg: [f32; 2],
-    size: f32,
-    torso_rot: [f32; 3],
-    head_rot: [f32; 3],
-    head_scale: [f32; 3],
-    arm_l_rot: [f32; 3],
-    arm_r_rot: [f32; 3],
-    legs_rot: [f32; 2],
-    foot_lift: [f32; 2],
-    hair_sec_rot: [f32; 3],
-    scarf_sec_rot: [f32; 3],
-) -> BoneTransforms {
+/// World transform of every bone for an evaluated pose.
+pub fn compute_bones(stage_origin: Vec3, pose: &EvalActorPose, sec: SecondaryPose) -> BoneTransforms {
+    let EvalActorPose { loc, yaw: yaw_deg, root_rot: root_rot_deg, size, .. } = *pose;
+    let (torso_rot, head_rot, head_scale) = (pose.torso, pose.head, pose.head_scale);
+    let (arm_l_rot, arm_r_rot, legs_rot, foot_lift) = (pose.arm_l, pose.arm_r, pose.legs, pose.foot_lift);
+    let (hair_sec_rot, scarf_sec_rot) = (sec.hair_rot, sec.scarf_rot);
     let root = Mat4::from_translation(stage_origin + loc)
         * Mat4::from_rotation_z(yaw_deg.to_radians())
         * Mat4::from_rotation_x(root_rot_deg[0].to_radians())
         * Mat4::from_rotation_y(root_rot_deg[1].to_radians())
         * Mat4::from_scale(Vec3::splat(size));
 
-    let torso = root * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.86)) * euler_xyz_deg(torso_rot);
+    let k = pose.build;
+    let torso = root * Mat4::from_translation(Vec3::new(0.0, 0.0, k.hip())) * euler_xyz_deg(torso_rot);
     let head = torso
-        * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.855))
+        * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.855 * k.torso))
         * euler_xyz_deg(head_rot)
         * Mat4::from_scale(Vec3::from(head_scale));
     // Secondary hair bone pivots cleanly at the scalp crown root `(0, 0.02, 0.545)` so roots never separate!
@@ -1129,22 +1170,36 @@ pub fn compute_r6_bones(
         * euler_xyz_deg(hair_sec_rot)
         * Mat4::from_translation(-hair_pivot);
     // Secondary scarf/collar bone pivots cleanly around neck base `(0, -0.04, 0.80)` in torso-local coords!
-    let scarf_pivot = Vec3::new(0.0, -0.04, 0.80);
+    let scarf_pivot = Vec3::new(0.0, -0.04, 0.80 * k.torso);
     let scarf_sec = torso
         * Mat4::from_translation(scarf_pivot)
         * euler_xyz_deg(scarf_sec_rot)
         * Mat4::from_translation(-scarf_pivot);
 
-    let arm_l = torso * Mat4::from_translation(Vec3::new(-0.635, 0.0, 0.82)) * euler_xyz_deg(arm_l_rot);
-    let arm_r = torso * Mat4::from_translation(Vec3::new(0.635, 0.0, 0.82)) * euler_xyz_deg(arm_r_rot);
-    let palm_l = arm_l * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.753));
-    let palm_r = arm_r * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.753));
+    let arm_l = torso * Mat4::from_translation(k.shoulder(false) + pose.shoulders[0]) * euler_xyz_deg(arm_l_rot);
+    let arm_r = torso * Mat4::from_translation(k.shoulder(true) + pose.shoulders[1]) * euler_xyz_deg(arm_r_rot);
+    let bend = |upper: Mat4, joint: f32, deg: f32| {
+        upper * Mat4::from_translation(Vec3::new(0.0, 0.0, -joint)) * Mat4::from_rotation_x(deg.to_radians())
+    };
+    let forearm_l = bend(arm_l, UPPER_ARM * k.arm, -pose.elbows[0]);
+    let forearm_r = bend(arm_r, UPPER_ARM * k.arm, -pose.elbows[1]);
+    let palm = |arm: Mat4, forearm: Mat4, elbow: f32| {
+        if elbow == 0.0 {
+            arm * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.753 * k.arm))
+        } else {
+            forearm * Mat4::from_translation(Vec3::new(0.0, 0.0, -FOREARM * k.arm))
+        }
+    };
+    let palm_l = palm(arm_l, forearm_l, pose.elbows[0]);
+    let palm_r = palm(arm_r, forearm_r, pose.elbows[1]);
     let leg = |side: f32, i: usize| {
-        root * Mat4::from_translation(Vec3::new(side * 0.215, 0.0, 0.86 + foot_lift[i]))
+        root * Mat4::from_translation(Vec3::new(side * 0.215, 0.0, k.hip() + foot_lift[i]))
             * Mat4::from_rotation_x(legs_rot[i].to_radians())
     };
     let leg_l = leg(-1.0, 0);
     let leg_r = leg(1.0, 1);
+    let shin_l = bend(leg_l, THIGH * k.leg, pose.knees[0]);
+    let shin_r = bend(leg_r, THIGH * k.leg, pose.knees[1]);
 
     BoneTransforms {
         root,
@@ -1158,5 +1213,9 @@ pub fn compute_r6_bones(
         leg_r,
         palm_l,
         palm_r,
+        forearm_l,
+        forearm_r,
+        shin_l,
+        shin_r,
     }
 }

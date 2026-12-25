@@ -948,3 +948,96 @@ mod tests {
         assert!(rgba.iter().skip(3).step_by(4).filter(|&&a| a > 200).count() > 800);
     }
 }
+
+/// Outline of one character, ready to become a 3D mesh. Units: cap height = 1, y grows upwards, x starts at 0.
+pub struct GlyphShape {
+    pub width: f32,
+    pub fill: Vec<Vec<[f32; 2]>>,
+    /// Ring of `border` around the letter.
+    pub edge: Vec<Vec<[f32; 2]>>,
+}
+
+fn flatten(path: &tiny_skia::Path, unit: impl Fn(tiny_skia::Point) -> [f32; 2]) -> Vec<Vec<[f32; 2]>> {
+    use tiny_skia::{PathSegment, Point};
+    let mut out: Vec<Vec<[f32; 2]>> = Vec::new();
+    let mut last = Point::from_xy(0.0, 0.0);
+    let mix = |a: Point, b: Point, t: f32| Point::from_xy(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+    for s in path.segments() {
+        match s {
+            PathSegment::MoveTo(p) => {
+                out.push(vec![unit(p)]);
+                last = p;
+            }
+            PathSegment::LineTo(p) => {
+                out.last_mut().expect("contorno").push(unit(p));
+                last = p;
+            }
+            PathSegment::QuadTo(c, p) => {
+                for k in 1..=5 {
+                    let t = k as f32 / 5.0;
+                    out.last_mut().expect("contorno").push(unit(mix(mix(last, c, t), mix(c, p, t), t)));
+                }
+                last = p;
+            }
+            PathSegment::CubicTo(c, d, p) => {
+                for k in 1..=6 {
+                    let t = k as f32 / 6.0;
+                    let (a, m, b) = (mix(last, c, t), mix(c, d, t), mix(d, p, t));
+                    out.last_mut().expect("contorno").push(unit(mix(mix(a, m, t), mix(m, b, t), t)));
+                }
+                last = p;
+            }
+            PathSegment::Close => {}
+        }
+    }
+    out.retain(|c| c.len() > 2);
+    out
+}
+
+/// Shapes of `chars` in the studio's heavy font. A character nobody can draw comes back as `None`.
+pub fn glyph_shapes(chars: &[char], border: f32) -> Vec<Option<GlyphShape>> {
+    const EM: f32 = 100.0;
+    const CAP: f32 = 0.70 * EM;
+    fn first(g: &usvg::Group) -> Option<tiny_skia::Path> {
+        g.children().iter().find_map(|n| match n {
+            usvg::Node::Path(p) => p.data().clone().transform(p.abs_transform()),
+            usvg::Node::Text(t) => first(t.flattened()),
+            usvg::Node::Group(g) => first(g),
+            _ => None,
+        })
+    }
+    let studio = Compositor::new();
+    let opts = usvg::Options { font_family: "Segoe UI Black".to_string(), ..usvg::Options::default() };
+    let resolvers = usvg::Resolvers { font: &studio.font_resolver, ..usvg::Resolvers::default() };
+    chars
+        .iter()
+        .map(|c| {
+            let safe = match c {
+                '&' => "&amp;".to_string(),
+                '<' => "&lt;".to_string(),
+                c => c.to_string(),
+            };
+            let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><text x="100" y="200" font-family="{}" font-weight="900" font-size="{EM}" fill="black">{safe}</text></svg>"#, svg_scene::FONT_FAMILY);
+            let tree = usvg::Tree::from_str(&svg, &opts, &resolvers).ok()?;
+            let path = first(tree.root())?;
+            let x0 = path.bounds().left();
+            let unit = |p: tiny_skia::Point| [(p.x - x0) / CAP, (200.0 - p.y) / CAP];
+            let stroke = tiny_skia::Stroke { width: border * CAP * 2.0, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+            let edge = path.stroke(&stroke, 1.0).map(|p| flatten(&p, unit)).unwrap_or_default();
+            Some(GlyphShape { width: path.bounds().width() / CAP, fill: flatten(&path, unit), edge })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod glyph_tests {
+    use super::*;
+
+    #[test]
+    fn letters_become_outlines() {
+        let g = glyph_shapes(&['0', 'I', 'Ñ', '$'], 0.1);
+        let zero = g[0].as_ref().expect("el 0 tiene trazo");
+        assert_eq!(zero.fill.len(), 2, "un 0 tiene borde y hueco");
+        assert!(g.iter().all(|s| s.as_ref().is_some_and(|s| s.width > 0.1 && !s.edge.is_empty())));
+    }
+}

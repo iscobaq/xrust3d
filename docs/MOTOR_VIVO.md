@@ -1,0 +1,212 @@
+# Motor vivo: personaje, crecimiento y físicas
+
+Cómo pedir en un `plan.json` todo lo que se mueve, crece, cae o se rompe.
+Ejemplo completo: [`examples/motor_vivo/plan.json`](../examples/motor_vivo/plan.json).
+
+```powershell
+.\target\release\xrust3d.exe --root <estudio> validate motor_vivo --plan examples\motor_vivo\plan.json
+.\target\release\xrust3d.exe --root <estudio> render3d motor_vivo --plan examples\motor_vivo\plan.json --board
+.\target\release\xrust3d.exe --root <estudio> produce motor_vivo --plan examples\motor_vivo\plan.json --no-subs --no-graficos --out demo.mp4
+```
+
+### Vista en vivo
+
+```powershell
+.\target\release\xrust3d.exe --root <estudio> vivo mi_episodio
+```
+
+Abre el episodio en el navegador de este equipo, con el motor de verdad, voz, subtítulos y gráficos. Al guardar `plan.json`, `ayudas.json`, `words.json` o un modelo, la imagen se actualiza sola en el mismo momento del video. Si el plan tiene un error lo dice y deja puesta la última versión buena.
+
+- Espacio reproduce y pausa. Flechas izquierda y derecha: una imagen (con Mayús, un segundo). Arriba y abajo: cambiar de plano.
+- Arrastrar la imagen gira la cámara, la rueda acerca y el clic derecho mueve. **Copiar cámara** copia una clave `[cuadro, ojo, destino, lente, giro]` lista para pegar en `camera`.
+- Opciones: `--width` (540 en vertical, 960 en horizontal), `--plan`, `--audio`, `--puerto`, `--no-abrir`. Se cierra con Ctrl+C.
+- Muestra una sola toma por imagen: el desenfoque de movimiento solo aparece en el video final. Con cámara libre no se dibujan textos ni gráficos.
+
+Unidades: metros, grados y fotogramas de plan (30 por segundo). Z es arriba; con `yaw: 0` el personaje mira hacia -Y.
+Un campo mal escrito, un objeto o un escenario que no existe detienen `validate` con un mensaje claro.
+
+## 1. Personaje articulado
+
+`"rig": "articulated"` en el actor le da codos, rodillas y hombros que giran sin despegarse.
+Sin ese campo sigue siendo el cuerpo de una pieza, idéntico a los episodios anteriores.
+Las manos son siempre de Roblox, sin dedos.
+
+```json
+{"name": "Isco", "kind": "isco_v4", "set": "Prado", "rig": "articulated",
+ "poses": [[0, {"loc": [-6, 0, 0], "yaw": 90}], [60, {"loc": [4, 0, 0]}]],
+ "actions": [{"do": "kneel", "at": 90, "frames": 40, "side": "R"}]}
+```
+
+- **Andar y correr salen solos** al mover `loc`. La zancada depende de la velocidad y el pie apoyado no resbala. Caminando, la pierna que pisa va recta y solo dobla la que avanza; al correr sí flexiona. Por encima de unos 3 m/s corre.
+- **`elbows` y `knees`**: `[izquierda, derecha]`, de 0 (recto) a 150.
+- **`scale`**: tamaño animado (`1` normal, `2` el doble).
+- **`hand_l_target` / `hand_r_target`**: punto del escenario que toca la mano. El codo se dobla solo.
+- **`actions`**: `knock` (llamar: necesita `target`; `reps` golpes) y `kneel` (rodilla al suelo). `side`: `L` o `R`.
+- **`"solid": true`**: el personaje empuja los objetos con física.
+
+### ISCO (`isco_v4`)
+
+Su aspecto oficial: cuerpo liso de Roblox gris muy claro, gorro verde de punto acanalado, pelo blanco plateado por mechones y tirantes verdes con hebilla dorada; mide un poco más que el resto.
+Ejemplo: [`examples/isco_v4/plan.json`](../examples/isco_v4/plan.json).
+
+- **Caras**: las de Baam, de `remotion/public/faces`: `"faces": [[0, "baam_classic_happy"], [60, "baam_crying_laugh"]]`. Sin `faces` sale `baam_classic_happy`. Los nombres `isco_v2_*` y `isco_v4_*` dan la equivalente.
+- **Ropa opcional**: `"opts": {"outfit": "hoodie"}` le pone sudadera verde, pantalón y zapatillas negros.
+- **Estatura**: unos 28 cm más que el resto. Para primeros planos, apuntar la cámara a `z` 2.32. Sus piernas están en `ISCO` y el resto de proporciones en `BUILD` (`crates/xrust3d-render3d/src/isco.rs`).
+- **Luz**: con `day` en el escenario las sombras son neutras. En los demás siguen siendo lavanda.
+
+## 2. Modelos propios
+
+Se dibujan con piezas en `models` y se usan como `"kind": "model:nombre"`, también como parte de un escenario en `sets` o en la mano.
+
+```json
+"models": {"torre": [
+  {"shape": "cylinder", "size": [1.5, 1.5, 3.2], "loc": [0, 0, 1.6], "color": "c9bfae", "material": "stone"},
+  {"shape": "cone", "size": [2, 2, 1.4], "loc": [0, 0, 4.1], "color": "c8453b", "material": "shingles"}]}
+```
+
+- **`shape`**: `box`, `sphere`, `cylinder`, `cone`, `torus`, `gem`.
+- **`material`**: `plain`, `metal`, `wood`, `stone`, `cobble`, `stucco`, `shingles`, `cloth`, `foliage`, `water`, `glass`, `snow`, `tile`, `skin`. `glass` es brillante pero no transparente.
+- **`glow`**: brillo propio; si el objeto no tiene `copies`, también ilumina la escena.
+- **Escenarios**: `"day"` pone cielo azul con nubes; `"sky"`, el cielo del plan; `"studio"`, un plató.
+
+### Modelos de Bob, Blender u otro programa (`.glb`)
+
+Con Bob, desde `roblox3d/assets/models/bob` (ejemplo: [`cofre.pipe`](../../roblox3d/assets/models/bob/cofre.pipe)):
+
+```powershell
+..\..\..\..\tools\bob\bob.exe eval --scene --out cofre.glb --render cofre.png cofre.pipe
+```
+
+- `bob.exe spec` enseña el lenguaje; `spec materials`, `spec scene` y `spec sculta`, el resto.
+- `--scene` guarda todas las piezas; sin él solo sale la última. `--render` saca una foto para revisar.
+- Metros, Z arriba, frente hacia `-Y` y base en `z=0`, como en xrust3d.
+- Un material por pieza y colores lisos: las vetas, ladrillos y demás dibujos de Bob, y el pelo de `fur()`, no pasan al `.glb`.
+- Leer su informe: `WT=ok` indica pieza cerrada, y `bbox` delata las piezas fuera de sitio.
+
+En el plan:
+
+```json
+"models": {"arcade": [{"shape": "glb", "file": "assets/models/forma/arcade_cabinet.glb", "size": [0, 0, 2]}]}
+```
+
+- **`file`**: ruta desde la carpeta `roblox3d`. Los modelos nuevos van en `assets/models/bob/`.
+- **`size`**: tamaño final. Un eje a `0` conserva las proporciones: `[0, 0, 2]` es "2 m de alto". Sin `size` queda como se exportó.
+- El `.glb` trae sus colores, su textura de color y su brillo, así que no admite `color`, `material`, `bevel`, `glow` ni `taper`. Se puede combinar con otras piezas en el mismo modelo.
+- Crece, se copia, cae y se rompe como los demás. Si trae animación o esqueleto, se reproduce una vez contando desde el inicio del video.
+- **Aspecto realista**: solo lo usan los `.glb` con mapas propios (relieve, rugosidad/metal, brillo o transmisión). Los de colores lisos conservan el aspecto del estudio.
+- Una textura de brillo enciende solo sus zonas pintadas. Una luna o planeta con luz propia necesita que su material empiece por `luna`, `lunar`, `moon` o `planet` y tenga textura de brillo.
+
+## 3. Crecer y desaparecer
+
+`grow` y `vanish` en cualquier objeto: `{"mode": "rise", "at": 20, "frames": 40}`
+
+- **`pop`**: aparece con rebote.
+- **`rise`**: sale del suelo o del mar (`depth`: cuánto).
+- **`stretch`**: crece hacia arriba y rebota.
+- **`sprout`**: brota fino y se abre, como una planta.
+
+## 4. Muchos a la vez
+
+`copies` repite un objeto hasta 20 000 veces (600 si llevan `physics`). Con `stagger` cada copia empieza unos fotogramas después.
+
+```json
+"copies": {"pattern": "ring", "count": 9, "size": [5.6, 4.1, 0], "stagger": 3, "vary": 0.2, "face": "random"}
+```
+
+`pattern`: `line`, `grid`, `ring`, `scatter`, `stack`. `jitter` los desordena y `vary` cambia su tamaño. La fila gira con el `rot` del objeto: con `rot: [0, 0, 90]`, una calle a lo largo de Y se pide con `size: [160, 0, 0]`.
+
+Con más de 600 copias, las lejanas se dibujan con menos detalle y no se dibuja lo que queda fuera de cámara. Las que no se mueven ni cambian (sin `grow`, `vanish`, `swarm`, `physics`, `bob`, `tint` ni `glow`) son las más rápidas: conviene separar las que se mueven en otro objeto.
+
+## 5. Enjambres (monedas, chispas, hojas)
+
+`swarm` encadena fases sobre las copias:
+
+```json
+"swarm": [
+  {"mode": "stream", "at": 325, "frames": 26, "to": "Isco.hands", "arc": 1.1, "absorb": false},
+  {"mode": "orbit",  "at": 352, "frames": 62, "to": "Isco.torso", "radius": 1.75, "turns": 1.6},
+  {"mode": "vortex", "at": 416, "frames": 26, "to": "Isco.hands", "radius": 0.7}]
+```
+
+`to` es un punto `[x, y, z]` o una parte de un personaje: `root`, `torso`, `head`, `palmL`, `palmR`, `hands`.
+`burst` los hace estallar hacia fuera. Con `absorb` desaparecen al llegar.
+
+## 6. Física real
+
+```json
+{"kind": "model:bola", "physics": {"at": 474, "shape": "ball", "velocity": [13, 0.5, 1.2], "density": 5}}
+```
+
+- Los objetos `dynamic` caen, chocan, se apilan y ruedan desde el fotograma `at`; `solid` es una pared o mesa fija.
+- Peso y rebote: `density`, `bounce`, `friction`.
+- El resultado es siempre el mismo al repetir el render.
+
+## 7. Romper y reconstruir
+
+`"shatter": {"at": 586, "pieces": 70, "force": 3.4}` parte el objeto en trozos de verdad que caen al suelo.
+Con `"reverse": true` los trozos vuelan y lo montan. Para romper y después reconstruir, usar dos objetos con `window` seguidas.
+
+## 8. Clima, luz y objetos que acompañan
+
+Ejemplo completo: [`episodes/el_nino_que_nunca_llueve/plan.py`](../../roblox3d/episodes/el_nino_que_nunca_llueve/plan.py), que escribe su `plan.json`.
+
+```json
+{"kind": "rain", "loc": [0, 0, 3], "follow": {"to": "Isco.root", "lag": 4},
+ "rain": {"size": [0.95, 0.6, 3], "drops": 320, "speed": 7, "splash": true, "amount": [[0, 0], [10, 1]]}}
+```
+
+- **Lluvia** (`"kind": "rain"`): cae `size[2]` metros desde `loc`. `amount` va de 0 a 1. `flow` cambia la velocidad: `0` congela las gotas en el aire y un número negativo las hace subir. `slant` las inclina.
+- **Rayo** (`"kind": "bolt"`): va desde `loc` hasta `opts.to`, medido desde `loc`. `opts`: `width`, `branches`, `seed`, `color`, `glow`.
+- **`follow`**: el objeto acompaña a `"Actor.hueso"` y `loc` pasa a ser la distancia a ese hueso. `lag: 0` lo pega; `5` lo hace flotar detrás.
+- **`tint`**: color que multiplica al objeto en el tiempo, `[[0, "ffffff"], [40, "3a3f55"]]`. **`glow`**: brillo en el tiempo.
+- **`lights`** (en la raíz del plan): luz de cada escenario en el tiempo, `{"Plaza": [[0, {"storm": 0}], [60, {"storm": 1, "exposure": -0.5}]]}`. Admite `sky`, `sky_strength`, `ground`, `sun`, `sun_energy`, `sun_dir`, `exposure`, `storm` y `haze` (neblina clara de lo lejano: 1 = la de siempre, 0 = aire limpio; en calles largas usar 0–0.2 o el fondo se ve lavado) y `cinema` (noche realista con estrellas, bruma de luna y color de cine: 0 = aspecto del estudio, 1 = completa; hay que pedirla, entra poco a poco entre claves y de día no hace nada). Un relámpago son tres o cuatro claves seguidas de `exposure`.
+- **`shadow_reach`** (clave de `lights`, de 40 a 400 metros): sombras del sol o la luna hasta esa distancia. Sin él solo hay sombra cerca de los personajes. Para calles, ciudades y bosques, `160`.
+- **`lamp`** (en un objeto): luz que lleva él y cada una de sus copias, `{"color": "ffc983", "energy": 3.4, "range": 13, "at": [0, 0, 3.75]}`. `at` es el sitio de la bombilla dentro del objeto. Las seis más cercanas a la cámara dan sombra (`"shadows": false` lo quita) y se iluminan hasta 256 a la vez. `lamps` en `lights` las sube, baja o apaga: `0` de día, `1` de noche.
+  Ejemplo: [`examples/ciudad_viva/plan.json`](../examples/ciudad_viva/plan.json), 13 262 objetos de día y de noche.
+- **`shake`** (en cada plano): temblor de cámara, `[[0, 0], [8, 2.5], [30, 0]]`. `1` es cámara en mano y `3`, terremoto.
+- **`"opts": {"smooth": true}`** en un objeto: gira en curva suave entre claves en vez de ir de una a otra en recta.
+
+### Fuego y energía (`auras`)
+
+En cualquier personaje:
+
+```json
+"auras": [{"style": "energy", "amount": [[0, 0], [24, 1], [30, 2.6], [59, 1.5]]}]
+```
+
+- **`style`**: `fire` o `energy`. La energía añade rayos y un anillo en el suelo.
+- **`amount`** en el tiempo: `0` apagado, `0.3` unas llamitas, `1` ardiendo, `3` una hoguera. Un salto de 1 a 2.6 en seis fotogramas se lee como un estallido de poder.
+- **`color`**: un solo color; el borde y el centro salen de él. Sin color, naranja o azul.
+- **`on`**: `head`, `body`, `hands`, `feet`. Vacío, todo el cuerpo.
+- **`size`** agranda cada llama, **`light`** cambia la luz que echa sobre la escena y **`"sparks": false`** quita las chispas.
+
+Las llamas nacen del cuerpo en su postura real y se quedan atrás cuando corre. Casi todas arden detrás, para no tapar la cara. Ejemplo: [`examples/llamas`](../examples/llamas/plan.json).
+
+### Números y letreros (`label`)
+
+```json
+{"kind": "label", "loc": [0, 0, 1.0], "follow": {"to": "Isco.head", "lag": 3},
+ "label": {"count": [[0, 100], [90, 0]], "suffix": " %", "color": "7fe6ff"}}
+```
+
+- **`count`**: un número que corre entre claves. **`says`**: textos fijos, cada uno desde su momento, `[[0, "NO TOCAR"], [40, "¡YA!"]]`. Se usa uno de los dos.
+- `prefix`, `suffix`, `decimals`, `height` (alto de la letra en metros), `color`, `edge` (borde), `glow`.
+- Da un saltito al cambiar (`"pop": false` lo quita) y mira siempre a la cámara (`"billboard": false` lo deja fijo, para un cartel de pared).
+- Admite `follow`, `tint`, `grow`, `vanish` y `poses`. No admite emojis.
+
+### Personajes secundarios (`vecino`)
+
+`"kind": "vecino"` con `"rig": "articulated"` hace a cualquier otra persona del mundo de ISCO. Se viste con `opts`: `skin`, `hair`, `hair_color`, `top` (`hoodie`, `sueter`, `camiseta`, `camisa`, `vestido`), `top_color`, `trim_color`, `bottom_color`, `shoes`, `belly`, `apron`, `shawl`, `glasses`, `beard` y `cap`.
+`"opts": {"crowd_pack": true}` en los dos personajes permite que se abracen o se sienten juntos sin que `validate` proteste.
+
+### Relieve en los modelos de Bob
+
+Si el nombre del material empieza por `teja`, `tabla`, `estuco`, `piedra`, `adoquin`, `follaje`, `tela`, `cristal`, `baldosa`, `nieve` o `piel`, el motor le pone su propia superficie y conserva el color. No se aplica si el `.glb` ya trae textura.
+
+### Subtítulos más grandes
+
+En `ayudas.json`, `"caption": {"style": "cinema", "y": 1400, "scale": 1.25}`. `scale` agranda el texto y solo funciona con `cinema`.
+
+## 9. Lo que todavía no hace
+
+Personajes que se derriten, trepar, ropa y pelo que ondeen con el viento, agua que fluya y cristal transparente.

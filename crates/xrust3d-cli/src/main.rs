@@ -1,4 +1,5 @@
 mod mcp;
+mod vivo;
 mod produccion;
 
 use anyhow::{bail, Result};
@@ -207,6 +208,22 @@ enum Commands {
         batch: usize,
     },
 
+    /// Abre el episodio en el navegador y lo actualiza al guardar: línea de tiempo, sonido y cámara libre
+    Vivo {
+        episode: String,
+        #[arg(long)]
+        plan: Option<PathBuf>,
+        #[arg(long)]
+        audio: Option<PathBuf>,
+        #[arg(long)]
+        width: Option<u32>,
+        #[arg(long, default_value_t = 7878)]
+        puerto: u16,
+        /// No abre el navegador; solo muestra la dirección.
+        #[arg(long)]
+        no_abrir: bool,
+    },
+
     /// Renderiza un único fotograma compuesto a PNG en <50 ms para inspección visual inmediata
     Preview {
         episode: String,
@@ -281,7 +298,7 @@ fn main() -> Result<()> {
 
     match cli.command {
         Commands::Info => {
-            let eng = Render3dEngine::new(&paths, 320, 180)?;
+            let eng = Render3dEngine::quick(&paths, 320, 180)?;
             println!("==============================================================");
             println!("  xRust3D v{} — IscoBox Cinema Engine V38/V39 (100% Pure Rust)", env!("CARGO_PKG_VERSION"));
             println!("==============================================================");
@@ -296,6 +313,12 @@ fn main() -> Result<()> {
             println!("    6. Antialiasing Temporal (TAA): Halton(2,3) Jitter + Reproyección + YCoCg Variance Clipping");
             println!("    7. Física Secundaria          : Resortes 60 Hz deterministas (pelo UGC, bufandas, faroles y viento)");
             println!("    8. Reflejos Dinámicos (SSR)   : 20-Step Hierarchical GPU SSR con refinamiento binario");
+            println!("  Motor vivo (docs/MOTOR_VIVO.md):");
+            println!("    • Personaje articulado        : codos, rodillas, andar/correr, llamar, arrodillarse y escala animada");
+            println!("    • Objetos                     : modelos propios, crecimiento, hasta 20 000 copias y enjambres");
+            println!("    • Escenarios grandes          : `shadow_reach` y faroles con sombra (`lamp`)");
+            println!("    • Vista en vivo               : xrust3d vivo <episodio>");
+            println!("    • Física de cuerpos rígidos   : caída, choque, apilado, rotura y reconstrucción");
             println!("  Paquete V39 Anime Academy:");
             println!("    • Mundos diurnos anime        : academy_practice_hall (cartel SVG PRACTICE HALL), academy_replay_courtyard");
             println!("    • Cabello UGC esculpido       : 9 estilos con ribbons curvos + trenza 3D + clip copo de nieve (ugc_hair.rs)");
@@ -419,6 +442,11 @@ fn main() -> Result<()> {
             !no_graficos,
             encoder.into(),
             batch,
+        ),
+
+        Commands::Vivo { episode, plan, audio, width, puerto, no_abrir } => vivo::run(
+            &paths,
+            vivo::Options { episode: &episode, plan: plan.as_deref(), audio: audio.as_deref(), width, port: puerto, open: !no_abrir },
         ),
 
         Commands::Preview {
@@ -852,6 +880,7 @@ fn cmd_validate(
             ir.actors.len(),
             ir.shots.len()
         );
+        xrust3d_render3d::check_scene(&ir, paths)?;
         let coh = audit_scene_coherence(&ir);
         for iss in &coh.issues {
             println!("  [{}] {} @ f{}: {}", iss.severity, iss.gate, iss.frame, iss.message);
@@ -978,7 +1007,7 @@ fn cmd_render3d(
     let out_dir = paths.episode_work(episode).join(format!("{tag}_{w}"));
 
     if backend == BackendArg::Rust {
-        let mut eng = Render3dEngine::new(paths, w, h)?;
+        let mut eng = if board || frames.is_some() { Render3dEngine::quick(paths, w, h)? } else { Render3dEngine::new(paths, w, h)? };
         if board {
             let board_jpg = paths.episode_work(episode).join("board_rust.jpg");
             let (n, secs) = eng.render_board(&ir, &out_dir, &board_jpg)?;

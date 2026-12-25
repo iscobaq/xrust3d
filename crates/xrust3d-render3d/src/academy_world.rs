@@ -11,7 +11,7 @@
 //! - Action props: `katana_cyan`, `training_block`, `dust_puff`, `cyan_shards`.
 
 use crate::cast::{BoneId, BuiltActor, MeshPiece};
-use crate::materials::{hex_linear, surface, MaterialSpec};
+use crate::materials::{hex_linear, MaterialSpec};
 use crate::mesh::{beveled_box, cylinder, r6_uv_box, torus, trs_deg, uv_sphere, CpuMesh, RigHeadMeshes};
 use crate::star_village::{star3d_mesh, WeatherKind};
 use crate::ugc_hair::build_ugc_anime_hair;
@@ -495,15 +495,8 @@ pub fn try_build_academy_actor(
             mesh: head_data.head_mesh.clone(),
             mat: MaterialSpec {
                 base_color: [skin_lin[0], skin_lin[1], skin_lin[2], 1.0],
-                emissive: [0.0; 4],
                 roughness: 0.50,
-                metallic: 0.0,
-                texture: None,
-                is_decal: false,
-                surface: surface::SKIN,
-                detail_scale: 1.0,
-                wetness: 0.0,
-                clearcoat: 0.0,
+                ..MaterialSpec::skin("ffffff")
             },
             local_mat: Mat4::IDENTITY,
         },
@@ -587,18 +580,7 @@ pub fn try_build_academy_actor(
     let mut hand_props = Vec::new();
     for pr in &spec.props {
         let bone = if pr.side == "L" { BoneId::PalmL } else { BoneId::PalmR };
-        let dummy_sp = ResolvedStageProp {
-            name: pr.model.clone(),
-            kind: pr.model.clone(),
-            set: spec.set.clone(),
-            loc: [0.0; 3],
-            rot: [0.0; 3],
-            scale: 1.0,
-            window: None,
-            opts: HashMap::new(),
-            anchors: HashMap::new(),
-            poses: Vec::new(),
-        };
+        let dummy_sp = ResolvedStageProp::simple(&pr.model, &pr.model, &spec.set);
         let mut pcs = try_build_academy_prop(&dummy_sp).unwrap_or_else(|| {
             crate::cast::build_hand_prop_pieces(&pr.model, [0.0; 3], [0.0; 3], 1.0)
         });

@@ -1,0 +1,1110 @@
+{
+ "source": "ciudad_viva",
+ "output": "Ciudad_Viva",
+ "portrait": true,
+ "fps": 30,
+ "output_fps": 60,
+ "end": 360,
+ "sets": {
+  "Ciudad": [
+   "day",
+   "model:suelo"
+  ]
+ },
+ "models": {
+  "edificio_azul": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/edificio_azul.glb"
+   }
+  ],
+  "edificio_coral": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/edificio_coral.glb"
+   }
+  ],
+  "edificio_crema": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/edificio_crema.glb"
+   }
+  ],
+  "edificio_turquesa": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/edificio_turquesa.glb"
+   }
+  ],
+  "farola": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/farola.glb"
+   }
+  ],
+  "arbol": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/arbol.glb"
+   }
+  ],
+  "banca": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/banca.glb"
+   }
+  ],
+  "coche_rojo": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/coche_rojo.glb"
+   }
+  ],
+  "coche_azul": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/coche_azul.glb"
+   }
+  ],
+  "flor": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/flor.glb"
+   }
+  ],
+  "flor_azul": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/flor_azul.glb"
+   }
+  ],
+  "casa_crema": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/casa_crema.glb"
+   }
+  ],
+  "casa_menta": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/casa_menta.glb"
+   }
+  ],
+  "edificio_azul_luz": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/edificio_azul_luz.glb"
+   }
+  ],
+  "edificio_coral_luz": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/edificio_coral_luz.glb"
+   }
+  ],
+  "edificio_crema_luz": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/edificio_crema_luz.glb"
+   }
+  ],
+  "edificio_turquesa_luz": [
+   {
+    "shape": "glb",
+    "file": "assets/models/bob/edificio_turquesa_luz.glb"
+   }
+  ],
+  "suelo": [
+   {
+    "shape": "box",
+    "size": [
+     420,
+     420,
+     0.4
+    ],
+    "loc": [
+     0,
+     120,
+     -0.24
+    ],
+    "color": "4f8a4a",
+    "material": "foliage"
+   },
+   {
+    "shape": "box",
+    "size": [
+     10,
+     420,
+     0.06
+    ],
+    "loc": [
+     0,
+     120,
+     -0.03
+    ],
+    "color": "565b68",
+    "material": "plain"
+   },
+   {
+    "shape": "box",
+    "size": [
+     3.4,
+     420,
+     0.2
+    ],
+    "loc": [
+     -6.7,
+     120,
+     0.0
+    ],
+    "color": "b9b1a6",
+    "material": "tile"
+   },
+   {
+    "shape": "box",
+    "size": [
+     3.4,
+     420,
+     0.2
+    ],
+    "loc": [
+     6.7,
+     120,
+     0.0
+    ],
+    "color": "b9b1a6",
+    "material": "tile"
+   }
+  ],
+  "raya": [
+   {
+    "shape": "box",
+    "size": [
+     0.22,
+     2.2,
+     0.02
+    ],
+    "loc": [
+     0,
+     0,
+     0.012
+    ],
+    "color": "f4f1e6",
+    "material": "plain"
+   }
+  ]
+ },
+ "lights": {
+  "Ciudad": [
+   [
+    0,
+    {
+     "sky": "6fbdf0",
+     "sky_strength": 0.8,
+     "ground": "a39d92",
+     "sun": "ffeccb",
+     "sun_energy": 2.9,
+     "exposure": -0.1,
+     "sun_dir": [
+      -0.62,
+      -0.5,
+      0.5
+     ],
+     "haze": 0.08,
+     "shadow_reach": 160,
+     "lamps": 0
+    }
+   ],
+   [
+    119,
+    {
+     "sky": "6fbdf0",
+     "sky_strength": 0.8,
+     "ground": "a39d92",
+     "sun": "ffeccb",
+     "sun_energy": 2.9,
+     "exposure": -0.1,
+     "sun_dir": [
+      -0.62,
+      -0.5,
+      0.5
+     ],
+     "haze": 0.08,
+     "shadow_reach": 160,
+     "lamps": 0
+    }
+   ],
+   [
+    120,
+    {
+     "sky": "2c3f7d",
+     "sky_strength": 0.62,
+     "ground": "3b4258",
+     "sun": "a9c0ff",
+     "sun_energy": 1.15,
+     "sun_dir": [
+      -0.55,
+      -0.45,
+      0.62
+     ],
+     "exposure": 0.15,
+     "haze": 0.25,
+     "shadow_reach": 160,
+     "lamps": 1
+    }
+   ]
+  ]
+ },
+ "actors": [
+  {
+   "name": "Isco",
+   "kind": "isco_v4",
+   "set": "Ciudad",
+   "rig": "articulated",
+   "loc": [
+    0,
+    66,
+    0
+   ],
+   "yaw": 0,
+   "faces": [
+    [
+     0,
+     "baam_classic_happy"
+    ]
+   ],
+   "poses": [
+    [
+     0,
+     {
+      "loc": [
+       0,
+       66,
+       0
+      ],
+      "yaw": 0
+     }
+    ],
+    [
+     120,
+     {
+      "loc": [
+       -6.6,
+       66,
+       0.1
+      ],
+      "yaw": 0
+     }
+    ],
+    [
+     360,
+     {
+      "loc": [
+       -6.6,
+       44,
+       0.1
+      ],
+      "yaw": 0
+     }
+    ]
+   ]
+  }
+ ],
+ "stage_props": [
+  {
+   "name": "Rayas",
+   "kind": "model:raya",
+   "set": "Ciudad",
+   "loc": [
+    0,
+    120,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 80,
+    "size": [
+     0,
+     400,
+     0
+    ]
+   }
+  },
+  {
+   "name": "edificio_azul_I",
+   "kind": "model:edificio_azul",
+   "set": "Ciudad",
+   "loc": [
+    -12.2,
+    88,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "edificio_azul_luz_I",
+   "kind": "model:edificio_azul_luz",
+   "set": "Ciudad",
+   "loc": [
+    -12.2,
+    88,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "edificio_coral_I",
+   "kind": "model:edificio_coral",
+   "set": "Ciudad",
+   "loc": [
+    -12.2,
+    96,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "edificio_coral_luz_I",
+   "kind": "model:edificio_coral_luz",
+   "set": "Ciudad",
+   "loc": [
+    -12.2,
+    96,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "edificio_crema_I",
+   "kind": "model:edificio_crema",
+   "set": "Ciudad",
+   "loc": [
+    -12.2,
+    104,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "edificio_crema_luz_I",
+   "kind": "model:edificio_crema_luz",
+   "set": "Ciudad",
+   "loc": [
+    -12.2,
+    104,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "edificio_turquesa_I",
+   "kind": "model:edificio_turquesa",
+   "set": "Ciudad",
+   "loc": [
+    -12.2,
+    112,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "edificio_turquesa_luz_I",
+   "kind": "model:edificio_turquesa_luz",
+   "set": "Ciudad",
+   "loc": [
+    -12.2,
+    112,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "Farolas_I",
+   "kind": "model:farola",
+   "set": "Ciudad",
+   "loc": [
+    -5.6,
+    96,
+    0.1
+   ],
+   "rot": [
+    0,
+    0,
+    90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 17,
+    "size": [
+     192,
+     0,
+     0
+    ]
+   },
+   "lamp": {
+    "color": "ffc983",
+    "energy": 3.4,
+    "range": 13,
+    "at": [
+     0,
+     0,
+     3.75
+    ]
+   }
+  },
+  {
+   "name": "Coches_I",
+   "kind": "model:coche_rojo",
+   "set": "Ciudad",
+   "loc": [
+    -2.6,
+    100,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 12,
+    "size": [
+     0,
+     180,
+     0
+    ],
+    "jitter": 0.2
+   }
+  },
+  {
+   "name": "Bancas_I",
+   "kind": "model:banca",
+   "set": "Ciudad",
+   "loc": [
+    -7.4,
+    92,
+    0.1
+   ],
+   "rot": [
+    0,
+    0,
+    90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 14,
+    "size": [
+     168,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "Bosque_I",
+   "kind": "model:arbol",
+   "set": "Ciudad",
+   "loc": [
+    -62,
+    110,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "copies": {
+    "pattern": "scatter",
+    "count": 1500,
+    "size": [
+     80,
+     300,
+     0
+    ],
+    "vary": 0.35,
+    "face": "random",
+    "seed": 2
+   }
+  },
+  {
+   "name": "Flores_I",
+   "kind": "model:flor",
+   "set": "Ciudad",
+   "loc": [
+    -19,
+    60,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "copies": {
+    "pattern": "scatter",
+    "count": 5000,
+    "size": [
+     10,
+     140,
+     0
+    ],
+    "vary": 0.4,
+    "face": "random",
+    "seed": 8
+   }
+  },
+  {
+   "name": "edificio_azul_D",
+   "kind": "model:edificio_azul",
+   "set": "Ciudad",
+   "loc": [
+    12.2,
+    92,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    -90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "edificio_azul_luz_D",
+   "kind": "model:edificio_azul_luz",
+   "set": "Ciudad",
+   "loc": [
+    12.2,
+    92,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    -90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "edificio_coral_D",
+   "kind": "model:edificio_coral",
+   "set": "Ciudad",
+   "loc": [
+    12.2,
+    100,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    -90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "edificio_coral_luz_D",
+   "kind": "model:edificio_coral_luz",
+   "set": "Ciudad",
+   "loc": [
+    12.2,
+    100,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    -90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "edificio_crema_D",
+   "kind": "model:edificio_crema",
+   "set": "Ciudad",
+   "loc": [
+    12.2,
+    108,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    -90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "edificio_crema_luz_D",
+   "kind": "model:edificio_crema_luz",
+   "set": "Ciudad",
+   "loc": [
+    12.2,
+    108,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    -90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "edificio_turquesa_D",
+   "kind": "model:edificio_turquesa",
+   "set": "Ciudad",
+   "loc": [
+    12.2,
+    116,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    -90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "edificio_turquesa_luz_D",
+   "kind": "model:edificio_turquesa_luz",
+   "set": "Ciudad",
+   "loc": [
+    12.2,
+    116,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    -90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 6,
+    "size": [
+     160,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "Farolas_D",
+   "kind": "model:farola",
+   "set": "Ciudad",
+   "loc": [
+    5.6,
+    102,
+    0.1
+   ],
+   "rot": [
+    0,
+    0,
+    -90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 17,
+    "size": [
+     192,
+     0,
+     0
+    ]
+   },
+   "lamp": {
+    "color": "ffc983",
+    "energy": 3.4,
+    "range": 13,
+    "at": [
+     0,
+     0,
+     3.75
+    ]
+   }
+  },
+  {
+   "name": "Coches_D",
+   "kind": "model:coche_azul",
+   "set": "Ciudad",
+   "loc": [
+    2.6,
+    100,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    180
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 12,
+    "size": [
+     0,
+     180,
+     0
+    ],
+    "jitter": 0.2
+   }
+  },
+  {
+   "name": "Bancas_D",
+   "kind": "model:banca",
+   "set": "Ciudad",
+   "loc": [
+    7.4,
+    92,
+    0.1
+   ],
+   "rot": [
+    0,
+    0,
+    -90
+   ],
+   "copies": {
+    "pattern": "line",
+    "count": 14,
+    "size": [
+     168,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "name": "Bosque_D",
+   "kind": "model:arbol",
+   "set": "Ciudad",
+   "loc": [
+    62,
+    110,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "copies": {
+    "pattern": "scatter",
+    "count": 1500,
+    "size": [
+     80,
+     300,
+     0
+    ],
+    "vary": 0.35,
+    "face": "random",
+    "seed": 4
+   }
+  },
+  {
+   "name": "Flores_D",
+   "kind": "model:flor_azul",
+   "set": "Ciudad",
+   "loc": [
+    19,
+    60,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "copies": {
+    "pattern": "scatter",
+    "count": 5000,
+    "size": [
+     10,
+     140,
+     0
+    ],
+    "vary": 0.4,
+    "face": "random",
+    "seed": 10
+   }
+  }
+ ],
+ "shots": [
+  {
+   "name": "Aerea",
+   "set": "Ciudad",
+   "start": 0,
+   "camera": [
+    [
+     0,
+     [
+      -26,
+      -22,
+      34
+     ],
+     [
+      4,
+      46,
+      4
+     ],
+     27,
+     0
+    ],
+    [
+     119,
+     [
+      -14,
+      -8,
+      25
+     ],
+     [
+      2,
+      56,
+      3
+     ],
+     27,
+     0
+    ]
+   ]
+  },
+  {
+   "name": "Caminata",
+   "set": "Ciudad",
+   "start": 120,
+   "camera": [
+    [
+     120,
+     [
+      -3.6,
+      57,
+      1.7
+     ],
+     [
+      -6.4,
+      65.6,
+      1.35
+     ],
+     30,
+     0
+    ],
+    [
+     239,
+     [
+      -3.6,
+      46.5,
+      1.7
+     ],
+     [
+      -6.4,
+      55,
+      1.35
+     ],
+     30,
+     0
+    ]
+   ]
+  },
+  {
+   "name": "Avenida",
+   "set": "Ciudad",
+   "start": 240,
+   "camera": [
+    [
+     240,
+     [
+      1.6,
+      34,
+      5.4
+     ],
+     [
+      -1.6,
+      62,
+      2.4
+     ],
+     26,
+     0
+    ],
+    [
+     359,
+     [
+      1.2,
+      29,
+      3.2
+     ],
+     [
+      -2.4,
+      58,
+      2.2
+     ],
+     26,
+     0
+    ]
+   ]
+  }
+ ]
+}

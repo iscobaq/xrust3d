@@ -1,3 +1,6 @@
+use crate::models::{anchor_surface, build_model};
+use anyhow::{bail, Result};
+use xrust3d_core::motion::Models;
 use crate::cast::MeshPiece;
 use crate::materials::{hex_linear, MaterialSpec};
 use crate::mesh::{beveled_box, cylinder, torus, trs_deg, uv_sphere, CpuMesh};
@@ -24,6 +27,8 @@ pub struct StageLighting {
     pub ground_color: [f32; 3],
     pub shadow_strength: f32,
     pub lights: Vec<StageLight>,
+    /// Clear blue daytime sky with white clouds and no stars.
+    pub day: bool,
 }
 
 impl Default for StageLighting {
@@ -37,6 +42,7 @@ impl Default for StageLighting {
             ground_color: [0.42, 0.36, 0.28],
             shadow_strength: 0.80,
             lights: Vec::new(),
+            day: false,
         }
     }
 }
@@ -350,7 +356,8 @@ pub fn build_stage(
     sky_strength: f32,
     assets_dir: &Path,
     needed_textures: &mut Vec<(String, std::path::PathBuf, bool)>,
-) -> BuiltStage {
+    models: &Models,
+) -> Result<BuiltStage> {
     let mut wb = WorldBuilder {
         origin,
         items: Vec::new(),
@@ -972,18 +979,33 @@ pub fn build_stage(
                 lighting.lights.push(make_light(origin, [2.5, 1.5, 3.8], "ffd58a", 1.3, 12.0));
             }
 
-            _ => {
-                // Built-in minimal studio stage fallback
+            "sky" => {} // Open air: the sky dome alone.
+            "day" => {
+                lighting.day = true;
+                lighting.sun_energy = 2.6;
+                lighting.sun_dir = Vec3::new(-0.42, -0.62, 0.66).normalize();
+            }
+            "studio" => {
+                // Minimal neutral set
                 wb.block(Mat4::IDENTITY, [0.0, 0.0, -0.15], [18.0, 18.0, 0.3], MaterialSpec::solid("b9c2d0", 0.02, 0.62), 0.02, [0.0; 3], 1.0);
                 wb.block(Mat4::IDENTITY, [0.0, 6.0, 2.4], [18.0, 0.4, 5.0], MaterialSpec::solid("273554", 0.02, 0.72), 0.02, [0.0; 3], 1.0);
                 lighting.lights.push(make_light(origin, [0.0, -5.5, 6.5], "ffe8c8", 1.8, 16.0));
+            }
+            _ => {
+                let Some(parts) = comp.strip_prefix("model:").and_then(|m| models.get(m)) else {
+                    bail!("El escenario '{name}' usa un componente desconocido: '{comp}'");
+                };
+                extra_star_pieces.extend(build_model(parts).into_iter().map(|mut p| {
+                    p.local_mat = Mat4::from_translation(origin) * p.local_mat;
+                    p
+                }));
             }
         }
     }
 
     let mut static_pieces = wb.into_merged();
     static_pieces.extend(extra_star_pieces);
-    BuiltStage {
+    Ok(BuiltStage {
         name: name.to_string(),
         origin,
         static_pieces,
@@ -991,16 +1013,36 @@ pub fn build_stage(
         statue,
         tallies,
         weather,
-    }
+    })
 }
 
 /// Build an independent stage-level animated hero prop (`cat`, `horse`, `carriage`, `sword`, `bread8`, `backpack`, `ladder`, `bucket`, `boot`).
-pub fn build_stage_prop_meshes(spec: &ResolvedStageProp) -> Vec<MeshPiece> {
+pub fn build_stage_prop_meshes(spec: &ResolvedStageProp, models: &Models) -> Result<Vec<MeshPiece>> {
+    if let Some(parts) = spec.kind.strip_prefix("model:").and_then(|m| models.get(m)) {
+        let mut pieces = build_model(parts);
+        for p in &mut pieces {
+            anchor_surface(&mut p.mat);
+        }
+        return Ok(pieces);
+    }
+    if spec.kind == "rain" || spec.kind == "label" {
+        return Ok(Vec::new()); // Built with its motion.
+    }
+    if spec.kind == "bolt" {
+        return Ok(crate::weather::bolt(spec));
+    }
+    if spec.kind == "spark" {
+        return Ok(vec![MeshPiece {
+            mesh: crate::mesh::uv_sphere(0.035, [1.0, 1.0, 1.7], 6, 4, true),
+            mat: MaterialSpec::emissive("ffd27a", 0.0, 0.3, 2.6),
+            local_mat: Mat4::IDENTITY,
+        }]);
+    }
     if let Some(pcs) = crate::star_village::try_build_star_stage_prop(spec) {
-        return pcs;
+        return Ok(pcs);
     }
     if let Some(pcs) = crate::academy_world::try_build_academy_prop(spec) {
-        return pcs;
+        return Ok(pcs);
     }
     let dummy_path = Path::new("");
     let mut dummy_tex = Vec::new();
@@ -1217,14 +1259,12 @@ pub fn build_stage_prop_meshes(spec: &ResolvedStageProp) -> Vec<MeshPiece> {
         }
         "anchor" => {
             // Invisible world-space 2D anchor carrier!
-            return Vec::new();
+            return Ok(Vec::new());
         }
         "sword" | "espada" | "firstaid" | "botiquin" | "bread8" | "pan8" | "backpack" | "mochila" | "boot" | "bota" => {
-            return crate::cast::build_hand_prop_pieces(&spec.kind, [0.0; 3], [0.0; 3], 1.0);
+            return Ok(crate::cast::build_hand_prop_pieces(&spec.kind, [0.0; 3], [0.0; 3], 1.0));
         }
-        _ => {
-            wb.block(Mat4::IDENTITY, [0.0, 0.0, 0.25], [0.5, 0.5, 0.5], MaterialSpec::solid("c9a24b", 0.2, 0.5), 0.02, [0.0; 3], 1.0);
-        }
+        other => bail!("El objeto '{}' es de un tipo desconocido: '{other}'. Descríbelo en `models` y usa \"model:nombre\"", spec.name),
     }
-    wb.into_merged()
+    Ok(wb.into_merged())
 }

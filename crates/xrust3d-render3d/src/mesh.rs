@@ -592,11 +592,11 @@ pub struct RigHeadMeshes {
 }
 
 /// Converts glTF Y-up vector `(x, y, z)` to Blender Z-up `(x, -z, y)`.
-fn gltf_to_zup(v: [f32; 3]) -> [f32; 3] {
+pub(crate) fn gltf_to_zup(v: [f32; 3]) -> [f32; 3] {
     [v[0], -v[2], v[1]]
 }
 
-fn gltf_mat_to_zup(m: Mat4) -> Mat4 {
+pub(crate) fn gltf_mat_to_zup(m: Mat4) -> Mat4 {
     // R = rotation +90 deg around X: maps (x, y, z) -> (x, -z, y)
     let r = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
     r * m * r.transpose()

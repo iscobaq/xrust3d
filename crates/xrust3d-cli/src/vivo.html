@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vista en vivo</title>
+<style>
+:root{--fondo:#16181d;--panel:#1f2229;--raya:#31353f;--texto:#e9ebef;--suave:#9aa1ae;--verde:#57b36b;--aviso:#ffb454}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;height:100dvh;display:grid;grid-template:auto minmax(0,1fr) auto/220px minmax(0,1fr);background:var(--fondo);color:var(--texto);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
+header{grid-column:1/-1;display:flex;gap:16px;align-items:baseline;padding:10px 16px;border-bottom:1px solid var(--raya)}
+h1{font-size:15px;font-weight:600;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#estado{color:var(--suave);margin-left:auto;text-align:right}
+#planos{overflow:auto;border-right:1px solid var(--raya);padding:8px;margin:0;list-style:none}
+#planos button{display:flex;justify-content:space-between;gap:8px;width:100%;text-align:left;background:none;border-color:transparent;padding:6px 8px}
+#planos button:hover{background:var(--panel)}
+#planos button[aria-current=true]{background:var(--panel);color:var(--verde)}
+#planos span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#planos span:last-child,#tiempo{color:var(--suave);font-variant-numeric:tabular-nums}
+main{position:relative;display:grid;place-items:center;min-height:0;padding:12px}
+canvas{max-width:100%;max-height:100%;min-height:0;border-radius:6px;background:#000;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+#error{position:absolute;left:16px;right:16px;top:16px;background:#3a2a14;border:1px solid var(--aviso);border-radius:6px;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:40%;overflow:auto}
+#error b{display:block;color:var(--aviso)}
+[hidden]{display:none!important}
+footer{grid-column:1/-1;border-top:1px solid var(--raya);padding:10px 16px 14px;display:grid;gap:10px}
+#linea{position:relative;height:34px;border-radius:5px;overflow:hidden;background:var(--panel);cursor:pointer;touch-action:none}
+#linea i{position:absolute;top:0;bottom:0;border-right:2px solid var(--fondo);background:#2b2f39;font:12px/34px "Segoe UI",sans-serif;color:var(--suave);padding:0 7px;overflow:hidden;white-space:nowrap}
+#linea i:nth-child(even){background:#343946}
+#aguja{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--verde);box-shadow:0 0 0 1px #0008;pointer-events:none}
+.fila{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center}
+button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--raya);border-radius:5px;padding:6px 12px;cursor:pointer}
+button:hover{border-color:var(--suave)}
+button:focus-visible,#linea:focus-visible,input:focus-visible{outline:2px solid var(--verde);outline-offset:2px}
+#play{min-width:92px;background:var(--verde);border-color:var(--verde);color:#0d1a10;font-weight:600}
+label{display:flex;gap:6px;align-items:center;cursor:pointer}
+input{accent-color:var(--verde)}
+#libre{color:var(--verde);display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-left:auto}
+#ayuda{color:var(--suave);margin-left:auto}
+@media(max-width:760px){body{grid-template-columns:minmax(0,1fr)}#planos,#ayuda{display:none}}
+</style>
+</head>
+<body>
+<header><h1 id="nombre">Cargando…</h1><span id="estado" role="status">Abriendo el episodio</span></header>
+<ul id="planos" aria-label="Planos"></ul>
+<main><canvas id="c" width="540" height="960" aria-label="Imagen del video"></canvas><div id="error" role="alert" hidden><b></b><span></span></div></main>
+<footer>
+  <div id="linea" tabindex="0" role="slider" aria-label="Momento del video" aria-valuemin="0"><div id="aguja"></div></div>
+  <div class="fila">
+    <button id="play">Reproducir</button>
+    <button id="menos" aria-label="Una imagen atrás">◀</button><button id="mas" aria-label="Una imagen adelante">▶</button>
+    <span id="tiempo"></span>
+    <label><input type="checkbox" id="graficos" checked>Textos y gráficos</label>
+    <label><input type="checkbox" id="repetir">Repetir plano</label>
+    <span id="ayuda">Arrastra la imagen para mirar alrededor · rueda para acercar · clic derecho para mover</span>
+    <span id="libre" hidden>Cámara libre <button id="copiar">Copiar cámara</button><button id="volver">Volver a la del video</button></span>
+  </div>
+</footer>
+<audio id="audio" preload="auto"></audio>
+<script>
+const $=id=>document.getElementById(id),lienzo=$('c'),ctx=lienzo.getContext('2d'),audio=$('audio');
+let info=null,cuadro=0,mostrado=-1,sonando=false,libre=null,turno=0,enVuelo=0,siguiente=0,retraso=.1;
+let listos=new Map(),relojBase=0,relojInicio=0,conAudio=false,pendiente=false,imagenes=[];
+const plano=f=>info.planos.find(p=>f>=p.inicio&&f<p.fin)||info.planos[0];
+const reloj=()=>conAudio&&!audio.paused&&!audio.ended?audio.currentTime*info.fps:relojBase+(performance.now()-relojInicio)/1000*info.fps;
+
+async function pedir(f){
+  const mio=turno,t=performance.now();enVuelo++;
+  let u=`/cuadro?f=${f}&g=${$('graficos').checked?1:0}`;
+  if(libre)u+='&c='+[...libre.eye,...libre.target,libre.lens].map(v=>v.toFixed(4));
+  try{
+    const r=await fetch(u);if(!r.ok)throw new Error(await r.text());
+    const b=await createImageBitmap(await r.blob());
+    if(mio===turno)listos.set(f,b);
+    retraso=retraso*.8+(performance.now()-t)/1000*.2;
+  }catch(e){if(mio===turno)await new Promise(s=>setTimeout(s,400))}
+  finally{enVuelo--;paso()}
+}
+function pintar(f){
+  const b=listos.get(f);
+  if(lienzo.width!==b.width||lienzo.height!==b.height){lienzo.width=b.width;lienzo.height=b.height}
+  ctx.drawImage(b,0,0);mostrado=f;
+  for(const k of [...listos.keys()])if(k<=f){listos.get(k).close();listos.delete(k)}
+  imagenes.push(performance.now());
+}
+function vaciar(){turno++;for(const b of listos.values())b.close();listos.clear();mostrado=-1;pendiente=true;siguiente=0}
+function ciclo(){requestAnimationFrame(ciclo);paso()}
+function paso(){
+  if(!info||!info.version)return;
+  if(sonando){
+    let ahora=reloj();const p=plano(cuadro);
+    if($('repetir').checked&&ahora>=p.fin){ir(p.inicio);return}
+    if(ahora>=info.fin){parar();ir(info.fin-1);return}
+    cuadro=Math.max(0,Math.floor(ahora));
+    let mejor=-1;for(const k of listos.keys())if(k<=cuadro&&k>mejor)mejor=k;
+    if(mejor>=0)pintar(mejor);
+    while(enVuelo<3&&siguiente<cuadro+10){
+      if(siguiente<=cuadro)siguiente=cuadro+Math.max(1,Math.ceil(retraso*info.fps));
+      if(siguiente>=info.fin)break;
+      pedir(siguiente++);
+    }
+  }else if(pendiente){
+    if(listos.has(cuadro)){pintar(cuadro);pendiente=false}
+    else if(!enVuelo)pedir(cuadro);
+  }
+  marcar();
+}
+function marcar(){
+  const s=cuadro/info.fps,mm=v=>`${Math.floor(v/60)}:${(v%60).toFixed(1).padStart(4,'0')}`;
+  const t=performance.now();imagenes=imagenes.filter(x=>x>t-1000);
+  $('tiempo').textContent=`${mm(s)} de ${mm(info.fin/info.fps)} · imagen ${cuadro}`+(sonando?` · ${imagenes.length} por segundo`:'');
+  $('aguja').style.left=cuadro/Math.max(1,info.fin-1)*100+'%';
+  $('linea').setAttribute('aria-valuenow',cuadro);
+  const i=info.planos.indexOf(plano(cuadro));
+  document.querySelectorAll('#planos button').forEach((b,k)=>{if((b.getAttribute('aria-current')==='true')!==(k===i))b.setAttribute('aria-current',k===i)});
+}
+function ir(f){
+  if(!info)return;
+  const antes=plano(cuadro);
+  cuadro=Math.max(0,Math.min(info.fin-1,Math.round(f)));
+  if(libre&&plano(cuadro)!==antes)soltar();
+  relojBase=cuadro;relojInicio=performance.now();
+  if(conAudio)audio.currentTime=cuadro/info.fps;
+  vaciar();
+}
+async function tocar(){
+  if(cuadro>=info.fin-1)ir(0);
+  relojBase=cuadro;relojInicio=performance.now();siguiente=0;
+  if(conAudio){audio.currentTime=cuadro/info.fps;try{await audio.play()}catch(e){}}
+  relojBase=cuadro;relojInicio=performance.now();
+  sonando=true;$('play').textContent='Pausar';
+}
+function parar(){sonando=false;audio.pause();$('play').textContent='Reproducir';vaciar()}
+const alternar=()=>info&&(sonando?parar():tocar());
+
+/* Cámara libre */
+async function tomar(){
+  if(libre)return libre;
+  const v=await(await fetch('/camara?f='+cuadro)).json();
+  libre=libre||v;$('libre').hidden=false;$('ayuda').hidden=true;return libre;
+}
+function soltar(){libre=null;$('libre').hidden=true;$('ayuda').hidden=false;vaciar()}
+function girar(dx,dy){
+  const d=libre.eye.map((v,i)=>v-libre.target[i]),r=Math.hypot(...d);
+  const a=Math.atan2(d[1],d[0])-dx*.006,e=Math.max(-1.5,Math.min(1.5,Math.asin(d[2]/r)+dy*.006));
+  libre.eye=[libre.target[0]+r*Math.cos(e)*Math.cos(a),libre.target[1]+r*Math.cos(e)*Math.sin(a),libre.target[2]+r*Math.sin(e)];
+}
+function mover(dx,dy){
+  const f=libre.target.map((v,i)=>v-libre.eye[i]),r=Math.hypot(...f),h=Math.hypot(f[0],f[1])||1;
+  const der=[f[1]/h,-f[0]/h,0],arr=[-f[0]*f[2]/h/r,-f[1]*f[2]/h/r,h/r],k=r*36/libre.lens/lienzo.clientWidth;
+  for(let i=0;i<3;i++){const s=(-der[i]*dx+arr[i]*dy)*k;libre.eye[i]+=s;libre.target[i]+=s}
+}
+let toma=null;
+lienzo.addEventListener('contextmenu',e=>e.preventDefault());
+lienzo.addEventListener('pointerdown',e=>{if(!info)return;lienzo.setPointerCapture(e.pointerId);toma={x:e.clientX,y:e.clientY,mueve:e.button===2||e.shiftKey}});
+lienzo.addEventListener('pointermove',async e=>{
+  if(!toma)return;const dx=e.clientX-toma.x,dy=e.clientY-toma.y;
+  if(!libre&&Math.hypot(dx,dy)<4)return;
+  toma.x=e.clientX;toma.y=e.clientY;const mueve=toma.mueve;await tomar();(mueve?mover:girar)(dx,dy);refrescar();
+});
+for(const n of ['pointerup','pointercancel'])lienzo.addEventListener(n,()=>toma=null);
+lienzo.addEventListener('wheel',async e=>{
+  e.preventDefault();if(!info)return;await tomar();const k=Math.exp(Math.sign(e.deltaY)*.12);
+  libre.eye=libre.eye.map((v,i)=>libre.target[i]+(v-libre.target[i])*k);refrescar();
+},{passive:false});
+function refrescar(){if(sonando)return;turno++;for(const b of listos.values())b.close();listos.clear();pendiente=true}
+$('volver').onclick=soltar;
+$('copiar').onclick=async e=>{
+  const r=v=>v.map(x=>+x.toFixed(2)),t=JSON.stringify([cuadro,r(libre.eye),r(libre.target),+libre.lens.toFixed(1),0]);
+  try{await navigator.clipboard.writeText(t);e.target.textContent='Copiada'}catch(_){prompt('Cámara de esta vista:',t)}
+  setTimeout(()=>e.target.textContent='Copiar cámara',1500);
+};
+
+/* Controles */
+$('play').onclick=alternar;
+$('menos').onclick=()=>{if(sonando)parar();ir(cuadro-1)};$('mas').onclick=()=>{if(sonando)parar();ir(cuadro+1)};
+$('graficos').onchange=()=>vaciar();
+const linea=$('linea');let jala=false;
+const punto=e=>{const r=linea.getBoundingClientRect();ir((e.clientX-r.left)/r.width*(info.fin-1))};
+linea.addEventListener('pointerdown',e=>{if(!info)return;linea.setPointerCapture(e.pointerId);jala=true;punto(e)});
+linea.addEventListener('pointermove',e=>{if(jala)punto(e)});
+for(const n of ['pointerup','pointercancel'])linea.addEventListener(n,()=>jala=false);
+addEventListener('keydown',e=>{
+  if(!info||e.ctrlKey||e.altKey||e.metaKey)return;const n=info.planos.indexOf(plano(cuadro)),paso=e.shiftKey?info.fps:1;
+  const boton=e.target.tagName==='BUTTON'||e.target.tagName==='INPUT';
+  if(e.key===' '&&!boton)alternar();
+  else if(e.key==='ArrowRight')ir(cuadro+paso);else if(e.key==='ArrowLeft')ir(cuadro-paso);
+  else if(e.key==='ArrowDown')ir((info.planos[n+1]||info.planos[n]).inicio);
+  else if(e.key==='ArrowUp')ir((info.planos[cuadro>info.planos[n].inicio+5?n:n-1]||info.planos[0]).inicio);
+  else return;
+  e.preventDefault();
+});
+
+/* Cambios del episodio */
+let vuelta=0;
+async function vigilar(){
+  try{
+    const n=await(await fetch('/estado')).json();vuelta=0;
+    const er=$('error');er.hidden=!n.error;
+    if(n.error){er.firstChild.textContent=n.version?'El plan tiene un error. Sigues viendo la última versión buena.':'El plan tiene un error.';er.lastChild.textContent=n.error}
+    if(n.version&&(!info||n.version!==info.version)){
+      const primera=!info;info=n;document.title=n.nombre+' · en vivo';$('nombre').textContent=n.nombre;
+      conAudio=n.audio;if(conAudio){const s=!audio.paused;audio.src='/audio?v='+n.version;audio.currentTime=cuadro/n.fps;if(s)audio.play()}
+      linea.querySelectorAll('i').forEach(x=>x.remove());$('planos').replaceChildren();
+      for(const p of n.planos){
+        const i=document.createElement('i');i.textContent=i.title=p.nombre;i.style.left=p.inicio/n.fin*100+'%';i.style.width=(p.fin-p.inicio)/n.fin*100+'%';linea.insertBefore(i,$('aguja'));
+        const li=document.createElement('li'),b=document.createElement('button'),a=document.createElement('span'),t=document.createElement('span');
+        a.textContent=p.nombre;t.textContent=(p.inicio/n.fps).toFixed(1)+' s';b.append(a,t);b.onclick=()=>ir(p.inicio);li.append(b);$('planos').append(li);
+      }
+      linea.setAttribute('aria-valuemax',n.fin-1);
+      if(primera)ir(+new URLSearchParams(location.search).get('f')||0);else{cuadro=Math.min(cuadro,n.fin-1);vaciar()}
+      $('estado').textContent=primera?'Se actualiza sola al guardar el plan':'Actualizado a las '+new Date().toLocaleTimeString('es');
+    }
+    if(n.cargando)$('estado').textContent='Cargando los cambios…';
+    else if($('estado').textContent==='Cargando los cambios…')$('estado').textContent='Se actualiza sola al guardar el plan';
+  }catch(e){if(++vuelta>2)$('estado').textContent='El motor se cerró. Vuelve a abrir la vista en vivo.'}
+  setTimeout(vigilar,500);
+}
+vigilar();ciclo();
+</script>
+</body>
+</html>

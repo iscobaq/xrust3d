@@ -51,6 +51,9 @@ pub struct CaptionStyleSpec {
     pub style: Option<String>,
     #[serde(default)]
     pub y: Option<f64>,
+    /// Tamaño del texto (`1` normal). Solo con `style: "cinema"`.
+    #[serde(default)]
+    pub scale: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

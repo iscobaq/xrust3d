@@ -9,6 +9,7 @@
 //! 3. Head Look-At IK (`solve_head_look_at`): anatomically clamped head/neck tracking toward
 //!    target actors, props, or focal beats.
 
+use crate::rig::Build;
 use crate::mesh::euler_xyz_deg;
 use glam::{Mat4, Vec3};
 
@@ -156,6 +157,7 @@ pub fn solve_hand_aim_ik(
     actor_yaw_deg: f32,
     torso_rot_deg: [f32; 3],
     size: f32,
+    build: Build,
     is_right: bool,
     target_stage: Vec3,
     blend: f32,
@@ -164,9 +166,8 @@ pub fn solve_hand_aim_ik(
     let root = Mat4::from_translation(actor_loc)
         * Mat4::from_rotation_z(actor_yaw_deg.to_radians())
         * Mat4::from_scale(Vec3::splat(size.max(0.1)));
-    let torso = root * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.86)) * euler_xyz_deg(torso_rot_deg);
-    let side = if is_right { 0.635 } else { -0.635 };
-    let shoulder_local = Vec3::new(side, 0.0, 0.82);
+    let torso = root * Mat4::from_translation(Vec3::new(0.0, 0.0, build.hip())) * euler_xyz_deg(torso_rot_deg);
+    let shoulder_local = build.shoulder(is_right);
 
     // Transform target into torso-local space, then relative to the shoulder pivot
     let target_torso = torso.inverse().transform_point3(target_stage);
@@ -212,13 +213,14 @@ pub fn solve_head_look_at(
     actor_yaw_deg: f32,
     torso_rot_deg: [f32; 3],
     size: f32,
+    build: Build,
     target_stage: Vec3,
 ) -> [f32; 3] {
     let root = Mat4::from_translation(actor_loc)
         * Mat4::from_rotation_z(actor_yaw_deg.to_radians())
         * Mat4::from_scale(Vec3::splat(size.max(0.1)));
-    let torso = root * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.86)) * euler_xyz_deg(torso_rot_deg);
-    let head_origin = Vec3::new(0.0, 0.0, 1.18); // eye center in torso-local coords
+    let torso = root * Mat4::from_translation(Vec3::new(0.0, 0.0, build.hip())) * euler_xyz_deg(torso_rot_deg);
+    let head_origin = Vec3::new(0.0, 0.0, 1.18 + 0.855 * (build.torso - 1.0)); // eye center in torso-local coords
     let target_torso = torso.inverse().transform_point3(target_stage);
     let d = target_torso - head_origin;
     let horiz = d.x.hypot(d.y);
@@ -255,7 +257,7 @@ mod tests {
     #[test]
     fn hand_aim_ik_reaches_front_target_accurately() {
         let target = Vec3::new(0.635, -0.75, 1.68); // directly in front of right shoulder!
-        let res = solve_hand_aim_ik(Vec3::ZERO, 0.0, [0.0; 3], 1.0, true, target, 1.0);
+        let res = solve_hand_aim_ik(Vec3::ZERO, 0.0, [0.0; 3], 1.0, Build::of(""), true, target, 1.0);
         // Arm must pitch forward around -90° so palm `(0, 0, -0.753)` lands right on `target`!
         assert!(
             (res.arm_rot[0] - (-90.0)).abs() < 4.0,
@@ -269,7 +271,7 @@ mod tests {
 
         // Also test overhead + cross-chest star-reaching target!
         let up_target = Vec3::new(0.35, -0.52, 2.15);
-        let res_up = solve_hand_aim_ik(Vec3::ZERO, 0.0, [0.0; 3], 1.0, true, up_target, 1.0);
+        let res_up = solve_hand_aim_ik(Vec3::ZERO, 0.0, [0.0; 3], 1.0, Build::of(""), true, up_target, 1.0);
         let m_up = Mat4::from_translation(Vec3::new(0.635, 0.0, 1.68)) * euler_xyz_deg(res_up.arm_rot);
         let palm_up = m_up.transform_point3(Vec3::new(0.0, 0.0, -0.753));
         let dir_got = (palm_up - Vec3::new(0.635, 0.0, 1.68)).normalize();
@@ -280,10 +282,10 @@ mod tests {
     #[test]
     fn head_look_at_tracks_and_clamps_anatomically() {
         // Target directly ahead & slightly left
-        let rot = solve_head_look_at(Vec3::ZERO, 0.0, [0.0; 3], 1.0, Vec3::new(-1.0, -2.0, 2.04));
+        let rot = solve_head_look_at(Vec3::ZERO, 0.0, [0.0; 3], 1.0, Build::of(""), Vec3::new(-1.0, -2.0, 2.04));
         assert!(rot[2] < -20.0 && rot[2] > -35.0, "expected left yaw, got {:?}", rot);
         // Extreme target behind actor must clamp within ±52 deg
-        let behind = solve_head_look_at(Vec3::ZERO, 0.0, [0.0; 3], 1.0, Vec3::new(1.0, 2.0, 2.04));
+        let behind = solve_head_look_at(Vec3::ZERO, 0.0, [0.0; 3], 1.0, Build::of(""), Vec3::new(1.0, 2.0, 2.04));
         assert!(behind[2].abs() <= 52.01);
     }
 }

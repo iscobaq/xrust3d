@@ -1,30 +1,46 @@
 pub mod academy_textures;
 pub mod academy_world;
 pub mod anim;
+mod batch;
 pub mod cast;
 pub mod ik;
 pub mod materials;
 pub mod mesh;
+pub mod models;
+pub mod objects;
 pub mod physics;
+pub mod rig;
+mod shade;
+pub mod flames;
+mod glb;
+pub mod label;
+pub mod live;
+pub mod isco;
 pub mod star_village;
 pub mod ugc_hair;
+pub mod vecino;
+pub mod weather;
 pub mod worlds;
 
 use anim::{
     estimate_shutter_samples, eval_actor_pose_ik, eval_camera, eval_camera_jittered,
-    eval_stage_prop_pose, halton_jitter, project_world_to_canvas,
+    eval_stage_prop_pose, halton_jitter, project_world_to_canvas, shutter_samples_for,
 };
 use anyhow::{bail, Context, Result};
 use bytemuck::{Pod, Zeroable};
-use cast::{build_actor_2d, compute_r6_bones, BoneId, BuiltActor, MeshPiece};
+use cast::{build_actor, compute_bones, BoneId, BuiltActor, MeshPiece};
 use glam::{Mat4, Vec3};
+use batch::{Batch, DrawList, Frustum, Instances, Still};
+use objects::SceneMotion;
+use shade::{Lamp, ShadowView, Target, WideUniform};
 use physics::{eval_pendulum_sway, solve_actor_secondary_physics, SecondaryPose, StageWind};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use wgpu::util::DeviceExt;
 use worlds::{build_stage, build_stage_prop_meshes, BuiltStage, StageLighting};
+use xrust3d_core::plan::{ResolvedStageProp, Rig};
 use xrust3d_core::{AnchorTrackFile, CompiledTrack, SceneIr, ShotCut, StudioPaths, WordTiming};
 use xrust3d_render2d::{
     apply_transition_fx_rgb24, encode_video_frames_from_callback, overlay_rgb_frame_in_place,
@@ -51,6 +67,7 @@ struct CameraUniform {
     shadow_params: [f32; 4],
     fog_params: [f32; 4],
     v38_flags: [f32; 4],
+    style: [f32; 4],
 }
 
 #[repr(C)]
@@ -81,6 +98,8 @@ struct DrawUniform {
     emissive: [f32; 4],
     pbr: [f32; 4],
     surface_fx: [f32; 4],
+    pbr2: [f32; 4],
+    look: [f32; 4],
 }
 
 #[repr(C)]
@@ -96,29 +115,49 @@ struct GpuMesh {
     index_count: u32,
     mat: MaterialSpec,
     local_mat: Mat4,
+    sphere: (Vec3, f32),
+    /// Lighter versions for the far copies of a crowd.
+    lighter: Vec<(wgpu::Buffer, wgpu::Buffer, u32)>,
 }
 
 impl GpuMesh {
+    fn buffers(device: &wgpu::Device, m: &mesh::CpuMesh) -> (wgpu::Buffer, wgpu::Buffer, u32) {
+        let make = |label, contents: &[u8], usage| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage })
+        };
+        (
+            make("vbuf", bytemuck::cast_slice(&m.vertices), wgpu::BufferUsages::VERTEX),
+            make("ibuf", bytemuck::cast_slice(&m.indices), wgpu::BufferUsages::INDEX),
+            m.indices.len() as u32,
+        )
+    }
+
+    /// Same mesh with lighter versions, for props with thousands of copies.
+    fn for_crowd(device: &wgpu::Device, p: &MeshPiece) -> Option<Self> {
+        let mut gm = Self::from_piece(device, p)?;
+        // Cut-out leaves live in their texture: merging vertices would tear them.
+        if p.mat.alpha_cutoff <= 0.0 && p.mesh.indices.len() > 900 {
+            gm.lighter = batch::DETAIL.iter().filter_map(|&c| batch::lighter(&p.mesh, c)).map(|m| Self::buffers(device, &m)).collect();
+        }
+        if std::env::var_os("XRUST3D_DATOS").is_some() && !gm.lighter.is_empty() {
+            eprintln!("[datos] {} triángulos -> {:?}", gm.index_count / 3, gm.lighter.iter().map(|l| l.2 / 3).collect::<Vec<_>>());
+        }
+        Some(gm)
+    }
+
     fn from_piece(device: &wgpu::Device, p: &MeshPiece) -> Option<Self> {
         if p.mesh.vertices.is_empty() || p.mesh.indices.is_empty() {
             return None;
         }
-        let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("vbuf"),
-            contents: bytemuck::cast_slice(&p.mesh.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("ibuf"),
-            contents: bytemuck::cast_slice(&p.mesh.indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
+        let (vbuf, ibuf, index_count) = Self::buffers(device, &p.mesh);
         Some(Self {
             vbuf,
             ibuf,
-            index_count: p.mesh.indices.len() as u32,
+            index_count,
             mat: p.mat.clone(),
             local_mat: p.local_mat,
+            sphere: batch::sphere(&p.mesh.vertices),
+            lighter: Vec::new(),
         })
     }
 }
@@ -152,6 +191,46 @@ struct GpuStageProp {
     spec_idx: usize,
     stage_idx: usize,
     meshes: Vec<GpuMesh>,
+    /// Animated / skinned GLB clips evaluated smoothly per sub-frame.
+    anim_glbs: Vec<(std::sync::Arc<glb::AnimatedGlb>, Mat4)>,
+    /// Pieces of a `shatter` prop.
+    chunks: Vec<Vec<GpuMesh>>,
+    /// Colour, energy and centre of the light a glowing model casts.
+    glow: Option<([f32; 4], f32, Vec3)>,
+    /// Many copies that never move: where they are, and each mesh ready to draw.
+    still: Option<(Vec<Mat4>, Vec<Still>)>,
+}
+
+struct GpuScene {
+    id: u64,
+    still: Vec<DrawUniform>,
+    stages: Vec<GpuStage>,
+    actors: Vec<GpuActor>,
+    stage_props: Vec<GpuStageProp>,
+    stage_map: HashMap<String, usize>,
+    motion: SceneMotion,
+    flames: flames::Flames,
+}
+
+/// Copies whose far ones may use lighter meshes: thousands of them, or any group in a large set.
+fn is_crowd(ir: &SceneIr, sp: &ResolvedStageProp) -> bool {
+    let large = || ir.lights.get(&sp.set).is_some_and(|l| l.iter().any(|(_, k)| k.shadow_reach.is_some_and(|r| r > 0.0)));
+    sp.copies.as_ref().is_some_and(|c| c.count as usize > batch::CROWD || (c.count >= 8 && large()))
+}
+
+fn prop_visible(ir: &SceneIr, sp: &GpuStageProp, frame: u32) -> bool {
+    ir.stage_props[sp.spec_idx].window.is_none_or(|[a, b]| frame >= a && frame < b)
+}
+
+/// Light cast by the brightest part of a glowing model. Repeated props would flood the scene, so
+/// they glow without lighting it.
+fn model_glow(ir: &SceneIr, sp: &ResolvedStageProp) -> Option<([f32; 4], f32, Vec3)> {
+    if sp.copies.is_some() {
+        return None;
+    }
+    let parts = ir.models.get(sp.kind.strip_prefix("model:")?)?;
+    let p = parts.iter().filter(|p| p.glow > 0.0).max_by(|a, b| a.glow.total_cmp(&b.glow))?;
+    Some((materials::hex_linear(&p.color), (p.glow as f32 * 0.7).min(3.0), Vec3::from(p.loc.map(|v| v as f32))))
 }
 
 struct GpuStatue {
@@ -174,10 +253,158 @@ struct GpuStage {
     weather: Option<star_village::WeatherKind>,
 }
 
+impl DrawUniform {
+    /// Material part, still without a place.
+    fn of(mat: &MaterialSpec) -> Self {
+        let tex_mode = match (mat.texture.is_some(), mat.emissive_tex.is_some()) {
+            (false, false) => 0.0,
+            (true, false) => 1.0,
+            (true, true) => 2.0,
+            (false, true) => 3.0,
+        };
+        let alpha_mode = if mat.is_transparent {
+            2.0
+        } else if mat.is_decal {
+            1.0
+        } else {
+            0.0
+        };
+        DrawUniform {
+            model: [[0.0; 4]; 4],
+            normal_mat: [[0.0; 4]; 4],
+            base_color: mat.base_color,
+            emissive: mat.emissive,
+            pbr: [mat.roughness, mat.metallic, tex_mode, alpha_mode],
+            surface_fx: [mat.surface as f32, mat.detail_scale, mat.wetness, mat.clearcoat],
+            pbr2: [
+                if mat.normal_tex.is_some() { 1.0 } else { 0.0 },
+                mat.normal_scale,
+                if mat.orm_tex.is_some() { 1.0 } else { 0.0 },
+                mat.alpha_cutoff,
+            ],
+            look: [
+                if mat.realistic { 1.0 } else { 0.0 },
+                if mat.surface == materials::surface::CELESTIAL { 1.0 } else { 0.0 },
+                0.0,
+                0.0,
+            ],
+        }
+    }
+
+    fn at(self, m: &Mat4) -> Self {
+        Self { model: m.to_cols_array_2d(), normal_mat: m.inverse().transpose().to_cols_array_2d(), ..self }
+    }
+}
+
+/// One mesh drawn once per matrix.
 struct DrawCmd<'a> {
     mesh: &'a GpuMesh,
-    world_mat: Mat4,
+    mats: Vec<Mat4>,
+    /// Copies that never move, instead of `mats`.
+    still: Option<&'a Still>,
     mat_override: Option<MaterialSpec>,
+    /// Prop whose copies these are, one matrix each.
+    owner: Option<usize>,
+    /// Thousands of copies: far ones may be simplified.
+    crowd: bool,
+}
+
+impl<'a> DrawCmd<'a> {
+    fn one(mesh: &'a GpuMesh, mat: Mat4, mat_override: Option<MaterialSpec>) -> Self {
+        Self { mesh, mats: vec![mat], still: None, mat_override, owner: None, crowd: false }
+    }
+
+    fn mat(&self) -> &MaterialSpec {
+        self.mat_override.as_ref().unwrap_or(&self.mesh.mat)
+    }
+}
+
+/// Shadow maps of a large set.
+struct WideMaps {
+    far: wgpu::TextureView,
+    far_layers: Vec<wgpu::TextureView>,
+    lamps: wgpu::TextureView,
+    lamp_faces: Vec<wgpu::TextureView>,
+}
+
+impl WideMaps {
+    fn new(device: &wgpu::Device, far_res: u32, lamp_res: u32) -> Self {
+        let make = |label, res, layers: u32, dimension| {
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: res, height: res, depth_or_array_layers: layers },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let layer = |base_array_layer| {
+                tex.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            };
+            let all = tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(dimension), ..Default::default() });
+            (all, (0..layers).map(layer).collect::<Vec<_>>())
+        };
+        let (far, far_layers) = make("far_shadows", far_res, shade::CASCADES as u32, wgpu::TextureViewDimension::D2Array);
+        let (lamps, lamp_faces) = make("lamp_shadows", lamp_res, shade::LAMP_SLOTS as u32 * 6, wgpu::TextureViewDimension::CubeArray);
+        Self { far, far_layers, lamps, lamp_faces }
+    }
+}
+
+/// The slow compiler built into Windows, or the one of the Windows SDK when it is installed.
+/// `WGPU_DX12_COMPILER=fxc|dxc` decides over `quick`.
+fn shader_compiler(quick: bool) -> wgpu::Dx12Compiler {
+    let quick = std::env::var("WGPU_DX12_COMPILER").map_or(quick, |v| v.eq_ignore_ascii_case("dxc"));
+    if !quick {
+        return wgpu::Dx12Compiler::Fxc;
+    }
+    let dir = Path::new(r"C:\Program Files (x86)\Windows Kits\10\Redist\D3D\x64");
+    let [dxc, dxil] = ["dxcompiler.dll", "dxil.dll"].map(|f| dir.join(f));
+    if !dxc.is_file() || !dxil.is_file() {
+        return wgpu::Dx12Compiler::Fxc;
+    }
+    wgpu::Dx12Compiler::DynamicDxc { dxc_path: dxc.to_string_lossy().into(), dxil_path: dxil.to_string_lossy().into() }
+}
+
+/// Distance between the uniforms of two shadow views.
+const VIEW_STRIDE: u64 = 256;
+
+fn shadow_map_entry(binding: u32, view_dimension: wgpu::TextureViewDimension) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension, multisampled: false },
+        count: None,
+    }
+}
+
+fn frame_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    [cam, lights, contacts, wide]: [&wgpu::Buffer; 4],
+    shadow: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+    maps: &WideMaps,
+) -> wgpu::BindGroup {
+    let tex = wgpu::BindingResource::TextureView;
+    let entries = [
+        cam.as_entire_binding(),
+        lights.as_entire_binding(),
+        tex(shadow),
+        wgpu::BindingResource::Sampler(sampler),
+        contacts.as_entire_binding(),
+        wide.as_entire_binding(),
+        tex(&maps.far),
+        tex(&maps.lamps),
+    ];
+    let entries: Vec<_> = (0u32..).zip(entries).map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }).collect();
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("frame_bg"), layout, entries: &entries })
 }
 
 pub struct Render3dEngine {
@@ -188,9 +415,13 @@ pub struct Render3dEngine {
     adapter_name: String,
 
     shadow_pipeline: wgpu::RenderPipeline,
+    lamp_shadow_pipeline: wgpu::RenderPipeline,
+    alpha_shadow_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     opaque_pipeline: wgpu::RenderPipeline,
     decal_pipeline: wgpu::RenderPipeline,
+    transparent_pipeline: wgpu::RenderPipeline,
+    flame_pipeline: wgpu::RenderPipeline,
     accum_pipeline: wgpu::RenderPipeline,
     ssgi_contact_pipeline: wgpu::RenderPipeline,
     bilateral_gi_pipeline: wgpu::RenderPipeline,
@@ -208,11 +439,16 @@ pub struct Render3dEngine {
     shadow_frame_bg: wgpu::BindGroup,
     frame_bg: wgpu::BindGroup,
 
-    _draw_bgl: wgpu::BindGroupLayout,
-    draw_buf: wgpu::Buffer,
-    draw_bg: wgpu::BindGroup,
-    draw_stride: u32,
-    max_draws: usize,
+    draw_bgl: wgpu::BindGroupLayout,
+    frame_bgl: wgpu::BindGroupLayout,
+    shadow_sampler: wgpu::Sampler,
+    instances: RefCell<Instances>,
+    /// `XRUST3D_DATOS=1`: print what every frame draws.
+    stats: bool,
+    /// Uniforms of every shadow view of a sub-frame, one per slot.
+    shadow_view_buf: wgpu::Buffer,
+    wide_buf: wgpu::Buffer,
+    wide: Option<WideMaps>,
 
     _post_bgl: wgpu::BindGroupLayout,
     _post_sampler: wgpu::Sampler,
@@ -297,10 +533,23 @@ pub struct Render3dEngine {
 }
 
 impl Render3dEngine {
+    /// Engine for final videos: always the same compiler, so that a re-render matches.
     pub fn new(paths: &StudioPaths, width: u32, height: u32) -> Result<Self> {
+        Self::with_compiler(paths, width, height, false)
+    }
+
+    /// Engine for previews: starts several seconds sooner. Pictures differ by rounding only.
+    pub fn quick(paths: &StudioPaths, width: u32, height: u32) -> Result<Self> {
+        Self::with_compiler(paths, width, height, true)
+    }
+
+    fn with_compiler(paths: &StudioPaths, width: u32, height: u32, quick: bool) -> Result<Self> {
         let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12);
+        let mut backend_options = wgpu::BackendOptions::default();
+        backend_options.dx12.shader_compiler = shader_compiler(quick);
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends,
+            backend_options,
             ..Default::default()
         });
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -379,21 +628,33 @@ impl Render3dEngine {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                shadow_map_entry(6, wgpu::TextureViewDimension::D2Array),
+                shadow_map_entry(7, wgpu::TextureViewDimension::CubeArray),
             ],
         });
 
         let draw_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("draw_bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
+            entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<DrawUniform>() as u64),
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
                 },
                 count: None,
-            }],
+            }),
         });
 
         let tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -411,6 +672,36 @@ impl Render3dEngine {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
@@ -493,12 +784,12 @@ impl Render3dEngine {
         let shadow_frame_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow_frame_bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
+                binding: 8,
                 visibility: wgpu::ShaderStages::VERTEX,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(80),
                 },
                 count: None,
             }],
@@ -510,31 +801,10 @@ impl Render3dEngine {
             push_constant_ranges: &[],
         });
 
-        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shadow_pipeline"),
-            layout: Some(&shadow_pl_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_shadow"),
-                buffers: &[vertex_layout.clone()],
-                compilation_options: Default::default(),
-            },
-            fragment: None,
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Front), // Front-face culling prevents peter-panning/acne
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::LessEqual,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0.0 },
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
+        let alpha_shadow_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("alpha_shadow_pl_layout"),
+            bind_group_layouts: &[&shadow_frame_bgl, &draw_bgl, &tex_bgl],
+            push_constant_ranges: &[],
         });
 
         let sky_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -543,147 +813,10 @@ impl Render3dEngine {
             push_constant_ranges: &[],
         });
 
-        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("sky_pipeline"),
-            layout: Some(&sky_pl_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_sky"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_sky"),
-                targets: &[
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                ],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::Always,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: MSAA_SAMPLES,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview: None,
-            cache: None,
-        });
-
         let main_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("main_pl_layout"),
             bind_group_layouts: &[&frame_bgl, &draw_bgl, &tex_bgl],
             push_constant_ranges: &[],
-        });
-
-        let opaque_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("opaque_pipeline"),
-            layout: Some(&main_pl_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[vertex_layout.clone()],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                ],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: MSAA_SAMPLES,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview: None,
-            cache: None,
-        });
-
-        let decal_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("decal_pipeline"),
-            layout: Some(&main_pl_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[vertex_layout],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::COLOR,
-                    }),
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::empty(),
-                    }),
-                ],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::LessEqual,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState { constant: -4, slope_scale: -1.0, clamp: 0.0 },
-            }),
-            multisample: wgpu::MultisampleState {
-                count: MSAA_SAMPLES,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview: None,
-            cache: None,
         });
 
         let post_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -720,52 +853,382 @@ impl Render3dEngine {
             })
         };
 
-        let accum_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("accum_pipeline"),
-            layout: Some(&post_pl_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_fullscreen"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_accum"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let vbufs = &[vertex_layout];
+        // Compiling the shaders is most of the start-up time: every pipeline gets its own thread.
+        let [shadow_pipeline, lamp_shadow_pipeline, alpha_shadow_pipeline, sky_pipeline, opaque_pipeline, decal_pipeline, transparent_pipeline, flame_pipeline, accum_pipeline, ssgi_contact_pipeline, bilateral_gi_pipeline, volumetric_pipeline, lighting_composite_pipeline, taa_pipeline, dof_pipeline, bloom_extract_pipeline, bloom_blur_pipeline, tonemap_pipeline] = std::thread::scope(|s| {
+            let shadow_pipeline = s.spawn(|| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("shadow_pipeline"),
+                layout: Some(&shadow_pl_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_shadow"),
+                    buffers: vbufs,
+                    compilation_options: Default::default(),
+                },
+                fragment: None,
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: Some(wgpu::Face::Front), // Front-face culling prevents peter-panning/acne
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0.0 },
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            }));
 
-        let ssgi_contact_pipeline = make_post("ssgi_contact", "fs_ssgi_contact", wgpu::TextureFormat::Rgba16Float);
-        let bilateral_gi_pipeline = make_post("bilateral_gi", "fs_bilateral_gi", wgpu::TextureFormat::Rgba16Float);
-        let volumetric_pipeline = make_post("volumetric", "fs_volumetric", wgpu::TextureFormat::Rgba16Float);
-        let lighting_composite_pipeline = make_post("lighting_composite", "fs_lighting_composite", wgpu::TextureFormat::Rgba16Float);
-        let taa_pipeline = make_post("taa", "fs_taa", wgpu::TextureFormat::Rgba16Float);
-        let dof_pipeline = make_post("dof", "fs_dof", wgpu::TextureFormat::Rgba16Float);
-        let bloom_extract_pipeline = make_post("bloom_extract", "fs_bloom_extract", wgpu::TextureFormat::Rgba16Float);
-        let bloom_blur_pipeline = make_post("bloom_blur", "fs_bloom_blur", wgpu::TextureFormat::Rgba16Float);
-        let tonemap_pipeline = make_post("tonemap", "fs_tonemap", wgpu::TextureFormat::Rgba8UnormSrgb);
+            let lamp_shadow_pipeline = s.spawn(|| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("lamp_shadow_pipeline"),
+                layout: Some(&shadow_pl_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_shadow"),
+                    buffers: vbufs,
+                    compilation_options: Default::default(),
+                },
+                fragment: None,
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0.0 },
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            }));
+
+            let alpha_shadow_pipeline = s.spawn(|| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("alpha_shadow_pipeline"),
+                layout: Some(&alpha_shadow_pl_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_shadow_alpha"),
+                    buffers: vbufs,
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_shadow_alpha"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0.0 },
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            }));
+
+            let sky_pipeline = s.spawn(|| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("sky_pipeline"),
+                layout: Some(&sky_pl_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_sky"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_sky"),
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                    ],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: false,
+                    depth_compare: wgpu::CompareFunction::Always,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: MSAA_SAMPLES,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview: None,
+                cache: None,
+            }));
+
+            let opaque_pipeline = s.spawn(|| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("opaque_pipeline"),
+                layout: Some(&main_pl_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: vbufs,
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                    ],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: MSAA_SAMPLES,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview: None,
+                cache: None,
+            }));
+
+            let decal_pipeline = s.spawn(|| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("decal_pipeline"),
+                layout: Some(&main_pl_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: vbufs,
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::COLOR,
+                        }),
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::empty(),
+                        }),
+                    ],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: false,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState { constant: -4, slope_scale: -1.0, clamp: 0.0 },
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: MSAA_SAMPLES,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview: None,
+                cache: None,
+            }));
+
+            let transparent_pipeline = s.spawn(|| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("transparent_pipeline"),
+                layout: Some(&main_pl_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: vbufs,
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::COLOR,
+                        }),
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::empty(),
+                        }),
+                    ],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: false,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: MSAA_SAMPLES,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview: None,
+                cache: None,
+            }));
+
+            let flame_pipeline = s.spawn(|| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("flame_pipeline"),
+                layout: Some(&main_pl_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_flame"),
+                    buffers: vbufs,
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_flame"),
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            blend: Some(wgpu::BlendState {
+                                // Premultiplied colour; the alpha plane keeps distances for the depth of field.
+                                color: wgpu::BlendComponent::OVER,
+                                alpha: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::Constant,
+                                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                            }),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::empty(),
+                        }),
+                    ],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: false,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState { constant: 0, slope_scale: 0.0, clamp: 0.0 },
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: MSAA_SAMPLES,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview: None,
+                cache: None,
+            }));
+
+            let accum_pipeline = s.spawn(|| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("accum_pipeline"),
+                layout: Some(&post_pl_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_fullscreen"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_accum"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            }));
+
+            let ssgi_contact_pipeline = s.spawn(|| make_post("ssgi_contact", "fs_ssgi_contact", wgpu::TextureFormat::Rgba16Float));
+            let bilateral_gi_pipeline = s.spawn(|| make_post("bilateral_gi", "fs_bilateral_gi", wgpu::TextureFormat::Rgba16Float));
+            let volumetric_pipeline = s.spawn(|| make_post("volumetric", "fs_volumetric", wgpu::TextureFormat::Rgba16Float));
+            let lighting_composite_pipeline = s.spawn(|| make_post("lighting_composite", "fs_lighting_composite", wgpu::TextureFormat::Rgba16Float));
+            let taa_pipeline = s.spawn(|| make_post("taa", "fs_taa", wgpu::TextureFormat::Rgba16Float));
+            let dof_pipeline = s.spawn(|| make_post("dof", "fs_dof", wgpu::TextureFormat::Rgba16Float));
+            let bloom_extract_pipeline = s.spawn(|| make_post("bloom_extract", "fs_bloom_extract", wgpu::TextureFormat::Rgba16Float));
+            let bloom_blur_pipeline = s.spawn(|| make_post("bloom_blur", "fs_bloom_blur", wgpu::TextureFormat::Rgba16Float));
+            let tonemap_pipeline = s.spawn(|| make_post("tonemap", "fs_tonemap", wgpu::TextureFormat::Rgba8UnormSrgb));
+            [shadow_pipeline, lamp_shadow_pipeline, alpha_shadow_pipeline, sky_pipeline, opaque_pipeline, decal_pipeline, transparent_pipeline, flame_pipeline, accum_pipeline, ssgi_contact_pipeline, bilateral_gi_pipeline, volumetric_pipeline, lighting_composite_pipeline, taa_pipeline, dof_pipeline, bloom_extract_pipeline, bloom_blur_pipeline, tonemap_pipeline].map(|p| p.join().expect("pipeline"))
+        });
 
         // Render targets
         let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -927,44 +1390,36 @@ impl Render3dEngine {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let shadow_frame_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow_frame_bg"),
-            layout: &shadow_frame_bgl,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: cam_buf.as_entire_binding() }],
-        });
-        let frame_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("frame_bg"),
-            layout: &frame_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: cam_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: lights_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&shadow_view) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&shadow_sampler) },
-                wgpu::BindGroupEntry { binding: 4, resource: contacts_buf.as_entire_binding() },
-            ],
-        });
-
-        let u_align = device.limits().min_uniform_buffer_offset_alignment.max(256);
-        let draw_stride = (std::mem::size_of::<DrawUniform>() as u32).div_ceil(u_align) * u_align;
-        let max_draws = 2048usize;
-        let draw_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("draw_buf"),
-            size: (draw_stride as usize * max_draws) as u64,
+        let shadow_view_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow_view_buf"),
+            size: VIEW_STRIDE * (1 + shade::CASCADES + shade::LAMP_SLOTS * 6) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let draw_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("draw_bg"),
-            layout: &draw_bgl,
+        let wide_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wide_buf"),
+            size: std::mem::size_of::<WideUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_frame_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow_frame_bg"),
+            layout: &shadow_frame_bgl,
             entries: &[wgpu::BindGroupEntry {
-                binding: 0,
+                binding: 8,
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &draw_buf,
+                    buffer: &shadow_view_buf,
                     offset: 0,
-                    size: wgpu::BufferSize::new(std::mem::size_of::<DrawUniform>() as u64),
+                    size: wgpu::BufferSize::new(80),
                 }),
             }],
         });
+        // Stand-ins until a scene asks for far shadows or lamps.
+        let no_wide = WideMaps::new(&device, 1, 1);
+        let frame_bg = frame_bind_group(
+            &device, &frame_bgl, [&cam_buf, &lights_buf, &contacts_buf, &wide_buf], &shadow_view, &shadow_sampler, &no_wide,
+        );
+        let instances = RefCell::new(Instances::new(&device, &draw_bgl, 0, 0));
 
         let post_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("post_sampler"),
@@ -1095,9 +1550,13 @@ impl Render3dEngine {
             height,
             adapter_name,
             shadow_pipeline,
+            lamp_shadow_pipeline,
+            alpha_shadow_pipeline,
             sky_pipeline,
             opaque_pipeline,
             decal_pipeline,
+            transparent_pipeline,
+            flame_pipeline,
             accum_pipeline,
             ssgi_contact_pipeline,
             bilateral_gi_pipeline,
@@ -1113,11 +1572,14 @@ impl Render3dEngine {
             contacts_buf,
             shadow_frame_bg,
             frame_bg,
-            _draw_bgl: draw_bgl,
-            draw_buf,
-            draw_bg,
-            draw_stride,
-            max_draws,
+            draw_bgl,
+            frame_bgl,
+            shadow_sampler,
+            stats: std::env::var_os("XRUST3D_DATOS").is_some(),
+            instances,
+            shadow_view_buf,
+            wide_buf,
+            wide: None,
             _post_bgl: post_bgl,
             _post_sampler: post_sampler,
             post_buf_accum,
@@ -1200,11 +1662,14 @@ impl Render3dEngine {
         &self.adapter_name
     }
 
-    fn build_gpu_scene(&mut self, ir: &SceneIr) -> Result<(Vec<GpuStage>, Vec<GpuActor>, Vec<GpuStageProp>, HashMap<String, usize>)> {
+    fn build_gpu_scene(&mut self, ir: &SceneIr) -> Result<GpuScene> {
         let assets_dir = self.paths.public_assets.clone();
         let ropa2d_dir = self.paths.work.join("ropa2d");
         let faces_dir = assets_dir.join("faces");
         let mut needed_textures: Vec<(String, PathBuf, bool)> = Vec::new();
+        for img in glb::load(&ir.models, &self.paths.root)? {
+            self.textures.upload_rgba_typed(&self.device, &self.queue, &img.key, img.size[0], img.size[1], &img.rgba, true, img.srgb);
+        }
 
         let mut stage_map = HashMap::new();
         let mut stages = Vec::with_capacity(ir.stages.len());
@@ -1219,11 +1684,15 @@ impl Render3dEngine {
                 ir.sky_strength as f32,
                 &assets_dir,
                 &mut needed_textures,
-            );
+                &ir.models,
+            )?;
             let static_meshes: Vec<GpuMesh> = built
                 .static_pieces
                 .iter()
-                .filter_map(|p| GpuMesh::from_piece(&self.device, p))
+                .filter_map(|p| {
+                    self.textures.ensure_material(&self.device, &p.mat);
+                    GpuMesh::from_piece(&self.device, p)
+                })
                 .collect();
             let statue = built.statue.map(|s| GpuStatue {
                 eye_meshes: s.eye_pieces.iter().filter_map(|p| GpuMesh::from_piece(&self.device, p)).collect(),
@@ -1261,7 +1730,7 @@ impl Render3dEngine {
         for (spec_idx, a) in ir.actors.iter().enumerate() {
             let stage_idx = *stage_map.get(&a.set).ok_or_else(|| anyhow::anyhow!("Set desconocido {}", a.set))?;
             let origin = stages[stage_idx].origin;
-            let built = build_actor_2d(a, origin, &self.rig_heads, &ropa2d_dir, &faces_dir, &mut needed_textures);
+            let built = build_actor(a, origin, &self.rig_heads, &ropa2d_dir, &faces_dir, &mut needed_textures, &ir.models);
             let pieces: Vec<(BoneId, GpuMesh)> = built
                 .pieces
                 .iter()
@@ -1324,12 +1793,50 @@ impl Render3dEngine {
             });
         }
 
+        let prop_pieces = ir
+            .stage_props
+            .iter()
+            .map(|sp| build_stage_prop_meshes(sp, &ir.models))
+            .collect::<Result<Vec<_>>>()?;
+        let motion = SceneMotion::new(ir, &prop_pieces)?;
+        let mut still_draws: Vec<DrawUniform> = Vec::new();
         let mut stage_props = Vec::with_capacity(ir.stage_props.len());
         for (spec_idx, sp) in ir.stage_props.iter().enumerate() {
             let stage_idx = *stage_map.get(&sp.set).ok_or_else(|| anyhow::anyhow!("Set desconocido {}", sp.set))?;
-            let pcs = build_stage_prop_meshes(sp);
-            let meshes: Vec<GpuMesh> = pcs.iter().filter_map(|p| GpuMesh::from_piece(&self.device, p)).collect();
-            stage_props.push(GpuStageProp { spec_idx, stage_idx, meshes });
+            let anim_glbs = sp
+                .kind
+                .strip_prefix("model:")
+                .and_then(|m| ir.models.get(m))
+                .map(|parts| models::animated_glb_parts(parts))
+                .unwrap_or_default();
+            for p in &prop_pieces[spec_idx] {
+                self.textures.ensure_material(&self.device, &p.mat);
+            }
+            if let Some(m) = &motion.props[spec_idx] {
+                for c in &m.chunks {
+                    for p in c {
+                        self.textures.ensure_material(&self.device, &p.mat);
+                    }
+                }
+            }
+            let upload = |pcs: &[MeshPiece]| -> Vec<GpuMesh> {
+                pcs.iter().filter_map(|p| GpuMesh::from_piece(&self.device, p)).collect()
+            };
+            let crowd = is_crowd(ir, sp);
+            let meshes = if crowd {
+                prop_pieces[spec_idx].iter().filter_map(|p| GpuMesh::for_crowd(&self.device, p)).collect()
+            } else {
+                upload(&prop_pieces[spec_idx])
+            };
+            let chunks = motion.props[spec_idx].as_ref().map_or(Vec::new(), |m| m.chunks.iter().map(|c| upload(c)).collect());
+            let glow = model_glow(ir, sp);
+            let still = motion.never_moves(ir, spec_idx).then(|| {
+                let at_origin = Mat4::from_translation(stages[stage_idx].origin);
+                let placed: Vec<Mat4> = motion.instances(ir, spec_idx, 0.0).iter().map(|p| at_origin * p.mat).collect();
+                let ready = meshes.iter().map(|gm| Still::new(gm, &placed, &mut still_draws)).collect();
+                (placed, ready)
+            });
+            stage_props.push(GpuStageProp { spec_idx, stage_idx, meshes, anim_glbs, chunks, glow, still });
         }
 
         // Upload every required PNG or procedural SVG texture (`acad_tex:*` / `acad_face:*` / `acad_hair:*`) to GPU once!
@@ -1352,11 +1859,27 @@ impl Render3dEngine {
             }
         }
 
-        Ok((stages, actors, stage_props, stage_map))
+        let far = ir.lights.values().flatten().any(|(_, k)| k.shadow_reach.is_some_and(|r| r > 0.0));
+        if self.wide.is_none() && (far || ir.stage_props.iter().any(|p| p.lamp.is_some())) {
+            let maps = WideMaps::new(&self.device, SHADOW_RES, shade::LAMP_RES);
+            self.frame_bg = frame_bind_group(
+                &self.device,
+                &self.frame_bgl,
+                [&self.cam_buf, &self.lights_buf, &self.contacts_buf, &self.wide_buf],
+                &self.shadow_view,
+                &self.shadow_sampler,
+                &maps,
+            );
+            self.wide = Some(maps);
+        }
+        static SCENES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = SCENES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(GpuScene { id, still: still_draws, stages, actors, stage_props, stage_map, motion, flames: flames::Flames::new(ir) })
     }
 
     /// Compute exact 2D anchor projections (`anclas.json`) for every frame 0..ir.end in pure Rust!
-    fn project_anchors(&self, ir: &SceneIr, stages: &[GpuStage], actors: &[GpuActor], stage_map: &HashMap<String, usize>) -> AnchorTrackFile {
+    fn project_anchors(&self, ir: &SceneIr, scene: &GpuScene) -> AnchorTrackFile {
+        let GpuScene { stages, actors, stage_map, motion, .. } = scene;
         let (cw, ch) = if ir.portrait { (1080u32, 1920u32) } else { (1920u32, 1080u32) };
         let mut tracks: HashMap<String, Vec<Option<[f64; 2]>>> = HashMap::new();
         for a in actors {
@@ -1378,7 +1901,7 @@ impl Render3dEngine {
             let st_idx = stage_map[&shot.set];
             let cam = eval_camera(shot, stages[st_idx].origin, f as f32, cw, ch);
 
-            for sp in &ir.stage_props {
+            for (idx, sp) in ir.stage_props.iter().enumerate() {
                 if sp.anchors.is_empty() || stage_map[&sp.set] != st_idx {
                     continue;
                 }
@@ -1387,8 +1910,13 @@ impl Render3dEngine {
                         continue;
                     }
                 }
-                let (loc, rot, sc) = eval_stage_prop_pose(sp, f as f32);
-                let m = Mat4::from_translation(stages[st_idx].origin + loc) * trs_deg([0.0; 3], rot, [sc; 3]);
+                let m = if sp.is_procedural() {
+                    let Some(first) = motion.instances(ir, idx, f as f32).into_iter().next() else { continue };
+                    Mat4::from_translation(stages[st_idx].origin) * first.mat
+                } else {
+                    let (loc, rot, sc) = eval_stage_prop_pose(sp, f as f32);
+                    Mat4::from_translation(stages[st_idx].origin + loc) * trs_deg([0.0; 3], rot, [sc; 3])
+                };
                 for (aname, off) in &sp.anchors {
                     let wp = m.transform_point3(Vec3::new(off[0] as f32, off[1] as f32, off[2] as f32));
                     if let Some(vec_t) = tracks.get_mut(aname) {
@@ -1410,22 +1938,7 @@ impl Render3dEngine {
                     continue;
                 }
                 let pose = eval_actor_pose_ik(&ir.actors[a.spec_idx], &stages[st_idx].components, f as f32, shot.start as f32, ir.ik);
-                let bones = compute_r6_bones(
-                    a.built.stage_origin,
-                    pose.loc,
-                    pose.yaw,
-                    pose.root_rot,
-                    a.built.size,
-                    pose.torso,
-                    pose.head,
-                    pose.head_scale,
-                    pose.arm_l,
-                    pose.arm_r,
-                    pose.legs,
-                    pose.foot_lift,
-                    [0.0; 3],
-                    [0.0; 3],
-                );
+                let bones = compute_bones(a.built.stage_origin, &pose, SecondaryPose::default());
                 for (aname, (bone, off)) in &a.built.anchors {
                     let wp = bones.get(*bone).transform_point3(*off);
                     if let Some(vec_t) = tracks.get_mut(aname) {
@@ -1438,36 +1951,69 @@ impl Render3dEngine {
         AnchorTrackFile { start: 0, end: Some(ir.end), width: Some(cw), height: Some(ch), tracks }
     }
 
+    fn draw_batches<'b>(&self, rp: &mut wgpu::RenderPass, list: &DrawList, batches: impl Iterator<Item = &'b Batch>, textured: bool) {
+        for b in batches {
+            let c = &list.cmds[b.cmd];
+            if textured {
+                rp.set_bind_group(2, self.textures.get_material(c.mat()), &[]);
+            }
+            let (vbuf, ibuf, n) = c.mesh.level(b.level);
+            rp.set_vertex_buffer(0, vbuf.slice(..));
+            rp.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            rp.draw_indexed(0..n, 0, b.first..b.first + b.count);
+        }
+    }
+
     fn render_frame_rgb(
         &self,
         ir: &SceneIr,
-        stages: &[GpuStage],
-        actors: &[GpuActor],
-        stage_props: &[GpuStageProp],
-        stage_map: &HashMap<String, usize>,
+        scene: &GpuScene,
         frame: u32,
         sample_center: f32,
         sample_span: f32,
         rgb_out: &mut Vec<u8>,
     ) -> Result<()> {
+        let GpuScene { stages, actors, stage_props, stage_map, motion, flames, .. } = scene;
         let shot = ir.shots.iter().find(|s| frame >= s.start && frame < s.end).unwrap_or(&ir.shots[0]);
         let st_idx = stage_map[&shot.set];
         let st = &stages[st_idx];
 
         // Tight orthographic shadow frustum centered on active stage
+        let light_keys = ir.lights.get(&ir.stages[st_idx].name);
+        let (lighting, extra_exposure, storm, haze, cinema) = weather::light_at(&st.lighting, light_keys, sample_center);
         let shadow_center = st.origin + Vec3::new(0.0, 1.5, 1.5);
-        let sun_dir = st.lighting.sun_dir.normalize_or_zero();
-        let light_eye = shadow_center + sun_dir * 26.0;
+        let sun_dir = lighting.sun_dir.normalize_or_zero();
+        let ease = |a: f32, b: f32| a + (b - a) * cinema;
+        let sh_half = ease(15.0, 20.0);
+        let light_eye = shadow_center + sun_dir * ease(26.0, 34.0);
         let light_view = Mat4::look_at_rh(light_eye, shadow_center, Vec3::Z);
-        let light_proj = Mat4::orthographic_rh(-15.0, 15.0, -15.0, 15.0, 1.0, 56.0);
-        let light_view_proj = light_proj * light_view;
+        let light_proj = Mat4::orthographic_rh(-sh_half, sh_half, -sh_half, sh_half, 1.0, ease(56.0, 76.0));
+        let mut light_view_proj = light_proj * light_view;
+        let (reach, lamp_level) = weather::large_set(light_keys, sample_center);
 
         // Exposure multiplier: crisp sunlit anime daylight vs rich dramatic twilight contrast!
         let is_daylight = st.lighting.sky_color[2] > 0.62 && st.lighting.sun_energy >= 1.65;
         let exp_bias = if is_daylight { 0.14 } else { 0.12 };
-        let exp_mult = (2.0_f32).powf(ir.exposure as f32 + exp_bias);
+        let exp_mult = (2.0_f32).powf(ir.exposure as f32 + exp_bias + extra_exposure);
         let center_cam = eval_camera(shot, st.origin, sample_center, self.width, self.height);
         let focus_dist = (center_cam.target - center_cam.eye).length().clamp(1.6, 18.0);
+        let mut wide_base = WideUniform::default();
+        let sun_views = if reach > 0.0 {
+            let views = shade::sun_views(center_cam.eye, center_cam.target, sun_dir, reach, SHADOW_RES, &mut wide_base);
+            light_view_proj = views[0].view_proj;
+            views
+        } else {
+            vec![ShadowView {
+                view_proj: light_view_proj,
+                frustum: Frustum::new(&light_view_proj, false),
+                target: Target::Sharp,
+                skip: None,
+                around: None,
+                texel: 0.0,
+            }]
+        };
+        // Pixels covered by one metre at one metre, to choose the detail of far copies.
+        let px = center_cam.proj.y_axis.y * self.height as f32 * 0.5;
 
         // V38 Temporal Anti-Aliasing (TAA) continuity check — resets cleanly on cuts & storyboard jumps!
         let dt_center = sample_center - self.taa_prev_center.get();
@@ -1481,7 +2027,7 @@ impl Render3dEngine {
         let prev_vp = if is_continuous { self.taa_prev_vp.get() } else { center_cam.view_proj };
         let v38_flags = [
             if ir.gi { 1.0 } else { 0.0 },
-            if ir.volumetrics { 1.0 } else { 0.0 },
+            if ir.volumetrics { haze } else { 0.0 },
             if ir.ssr { 1.0 } else { 0.0 },
             if ir.taa && is_continuous { 0.22 } else { 1.0 },
         ];
@@ -1491,7 +2037,7 @@ impl Render3dEngine {
             lights: [PointLightGpu { pos_radius: [0.0; 4], color_energy: [0.0; 4] }; 32],
         };
         let mut stage_lights = 0usize;
-        for l in st.lighting.lights.iter().take(20) {
+        for l in lighting.lights.iter().take(20) {
             lights_gpu.lights[stage_lights] = PointLightGpu {
                 pos_radius: [l.pos.x, l.pos.y, l.pos.z, l.radius],
                 color_energy: [l.color[0], l.color[1], l.color[2], l.energy],
@@ -1504,7 +2050,7 @@ impl Render3dEngine {
                 if stage_lights >= 26 {
                     break;
                 }
-                let l = &st.lighting.lights[i];
+                let l = &lighting.lights[i];
                 if l.energy >= 1.75 && l.pos.z > st.origin.z + 0.85 {
                     lights_gpu.lights[stage_lights] = PointLightGpu {
                         pos_radius: [l.pos.x, l.pos.y, st.origin.z + 0.24, (l.radius * 1.25).min(14.0)],
@@ -1521,7 +2067,7 @@ impl Render3dEngine {
         }
 
         // Adaptive 180°-shutter GPU linear-HDR temporal motion blur (strictly clamped within shot!)
-        let num_samples = estimate_shutter_samples(
+        let mut num_samples = estimate_shutter_samples(
             shot,
             st.origin,
             &ir.actors,
@@ -1531,6 +2077,16 @@ impl Render3dEngine {
             self.height,
             ir.motion_blur,
         );
+        if ir.motion_blur && shot.end > shot.start + 1 {
+            let (lo, hi) = (shot.start as f32, (shot.end - 1) as f32);
+            let ends = [-0.24, 0.24].map(|k| (sample_center + k * sample_span).clamp(lo, hi));
+            let travel = stage_props
+                .iter()
+                .filter(|sp| sp.stage_idx == st_idx && prop_visible(ir, sp, frame))
+                .map(|sp| motion.travel(ir, sp.spec_idx, ends[0], ends[1]))
+                .fold(0.0, f32::max);
+            num_samples = num_samples.max(shutter_samples_for(travel * 2.2));
+        }
         const S1: &[(f32, f32)] = &[(0.0, 1.0)];
         const S3: &[(f32, f32)] = &[(-0.20, 0.25), (0.0, 0.50), (0.20, 0.25)];
         const S5: &[(f32, f32)] = &[
@@ -1561,21 +2117,69 @@ impl Render3dEngine {
         let f_min = shot.start as f32;
         let f_max = shot.end.saturating_sub(1) as f32;
 
-        // Pre-allocate draw command scratch buffers
-        let mut opaque_cmds: Vec<DrawCmd> = Vec::with_capacity(128);
-        let mut decal_cmds: Vec<DrawCmd> = Vec::with_capacity(16);
         let mut center_lights_gpu = lights_gpu;
         let mut center_light_count = stage_lights;
+        let mut center_wide = wide_base;
 
         for (sample_idx, &(dt_off, weight)) in shutter.iter().enumerate() {
+            let started = Instant::now();
             let sub_f = (sample_center + dt_off * sample_span).clamp(f_min, f_max);
             let cam = eval_camera_jittered(shot, st.origin, sub_f, self.width, self.height, jitter);
 
-            opaque_cmds.clear();
-            decal_cmds.clear();
+            // Evaluate animated/skinned GLB stage props at exact sub-frame time before building draw commands.
+            let anim_t = sub_f / ir.fps.max(1) as f32;
+            let mut anim_prop_gpu: Vec<(usize, Mat4, Vec<GpuMesh>)> = Vec::new();
+            for sp in stage_props {
+                if sp.stage_idx != st_idx || sp.anim_glbs.is_empty() || !prop_visible(ir, sp, frame) {
+                    continue;
+                }
+                let spec = &ir.stage_props[sp.spec_idx];
+                let mats: Vec<Mat4> = if spec.is_procedural() {
+                    motion.instances(ir, sp.spec_idx, sub_f).into_iter().map(|p| Mat4::from_translation(st.origin) * p.mat).collect()
+                } else {
+                    let (loc, rot, sc) = eval_stage_prop_pose(spec, sub_f);
+                    vec![Mat4::from_translation(st.origin + loc) * trs_deg([0.0; 3], rot, [sc; 3])]
+                };
+                for wm in mats {
+                    let mut gms = Vec::new();
+                    for (clip, local_m) in &sp.anim_glbs {
+                        for p in clip.eval(anim_t, *local_m) {
+                            if let Some(gm) = GpuMesh::from_piece(&self.device, &p) {
+                                gms.push(gm);
+                            }
+                        }
+                    }
+                    anim_prop_gpu.push((sp.spec_idx, wm, gms));
+                }
+            }
+
+            let mut opaque_cmds: Vec<DrawCmd> = Vec::with_capacity(128);
+            let mut decal_cmds: Vec<DrawCmd> = Vec::with_capacity(16);
+            let mut transparent_cmds: Vec<DrawCmd> = Vec::with_capacity(16);
+            let mut light_count = stage_lights;
+            let mut lamps: Vec<Lamp> = Vec::new();
 
             for sm in &st.static_meshes {
-                opaque_cmds.push(DrawCmd { mesh: sm, world_mat: sm.local_mat, mat_override: None });
+                let cmd = DrawCmd::one(sm, sm.local_mat, None);
+                if sm.mat.is_transparent {
+                    transparent_cmds.push(cmd);
+                } else {
+                    opaque_cmds.push(cmd);
+                }
+            }
+
+            for (spec_idx, wm, gms) in &anim_prop_gpu {
+                let spec = &ir.stage_props[*spec_idx];
+                for gm in gms {
+                    let mat_ov = weather::paint(spec, sub_f, &gm.mat);
+                    let is_tr = mat_ov.as_ref().unwrap_or(&gm.mat).is_transparent;
+                    let cmd = DrawCmd::one(gm, *wm * gm.local_mat, mat_ov);
+                    if is_tr {
+                        transparent_cmds.push(cmd);
+                    } else {
+                        opaque_cmds.push(cmd);
+                    }
+                }
             }
 
             // Animated 6-eyed statue eyes & lids
@@ -1590,16 +2194,16 @@ impl Render3dEngine {
                 for idx in 0..stat.eye_meshes.len().min(6) {
                     if (n_open - 0.5).abs() < 0.05 && idx == 0 {
                         let em = &stat.eye_meshes[0];
-                        opaque_cmds.push(DrawCmd { mesh: em, world_mat: em.local_mat, mat_override: None });
+                        opaque_cmds.push(DrawCmd::one(em, em.local_mat, None));
                         let (lm, half_pos) = &stat.lid_meshes[0];
                         let half_mat = Mat4::from_translation(*half_pos) * Mat4::from_scale(Vec3::new(1.0, 1.0, 0.52));
-                        opaque_cmds.push(DrawCmd { mesh: lm, world_mat: half_mat, mat_override: None });
+                        opaque_cmds.push(DrawCmd::one(lm, half_mat, None));
                     } else if (idx as f32) < n_open {
                         let em = &stat.eye_meshes[idx];
-                        opaque_cmds.push(DrawCmd { mesh: em, world_mat: em.local_mat, mat_override: None });
+                        opaque_cmds.push(DrawCmd::one(em, em.local_mat, None));
                     } else {
                         let (lm, _) = &stat.lid_meshes[idx];
-                        opaque_cmds.push(DrawCmd { mesh: lm, world_mat: lm.local_mat, mat_override: None });
+                        opaque_cmds.push(DrawCmd::one(lm, lm.local_mat, None));
                     }
                 }
             }
@@ -1611,7 +2215,7 @@ impl Render3dEngine {
                         continue;
                     }
                 }
-                opaque_cmds.push(DrawCmd { mesh: tl, world_mat: tl.local_mat, mat_override: None });
+                opaque_cmds.push(DrawCmd::one(tl, tl.local_mat, None));
             }
 
             // Animated Stage Props at exact sub-frame `sub_f` (+ pendulum wind sway on hanging lanterns!)
@@ -1620,10 +2224,97 @@ impl Render3dEngine {
                     continue;
                 }
                 let spec = &ir.stage_props[sp.spec_idx];
-                if let Some([ws, we]) = spec.window {
-                    if frame < ws || frame >= we {
-                        continue;
+                if !prop_visible(ir, sp, frame) {
+                    continue;
+                }
+                if !sp.anim_glbs.is_empty() {
+                    continue;
+                }
+                let placed = if sp.still.is_some() {
+                    Vec::new()
+                } else if spec.is_procedural() {
+                    motion.instances(ir, sp.spec_idx, sub_f)
+                } else {
+                    Vec::new()
+                };
+                let at_origin = Mat4::from_translation(st.origin);
+                if let Some(l) = &spec.lamp {
+                    let [r, g, b, _] = materials::hex_linear(&l.color);
+                    let bulb = Vec3::from(l.at.map(|v| v as f32));
+                    let mut hang = |copy: usize, m: Mat4| {
+                        lamps.push(Lamp {
+                            pos: m.transform_point3(bulb),
+                            range: l.range as f32,
+                            color: [r, g, b],
+                            // Lights up as it grows.
+                            energy: l.energy as f32 * lamp_level * m.x_axis.truncate().length().min(1.0),
+                            shadows: l.shadows,
+                            owner: (sp.spec_idx, copy),
+                        })
+                    };
+                    if let Some((all, _)) = &sp.still {
+                        all.iter().enumerate().for_each(|(k, m)| hang(k, *m));
+                    } else if spec.is_procedural() {
+                        placed.iter().enumerate().for_each(|(k, p)| hang(k, at_origin * p.mat));
+                    } else {
+                        let (loc, rot, sc) = eval_stage_prop_pose(spec, sub_f);
+                        hang(0, at_origin * Mat4::from_translation(loc) * trs_deg([0.0; 3], rot, [sc; 3]));
                     }
+                }
+                if let Some((_, ready)) = &sp.still {
+                    for (gm, s) in sp.meshes.iter().zip(ready) {
+                        let cmd = DrawCmd { mesh: gm, mats: Vec::new(), still: Some(s), mat_override: None, owner: Some(sp.spec_idx), crowd: true };
+                        if gm.mat.is_transparent {
+                            transparent_cmds.push(cmd);
+                        } else {
+                            opaque_cmds.push(cmd);
+                        }
+                    }
+                    continue;
+                }
+                let whole = !placed.is_empty() && placed.iter().all(|p| p.chunk.is_none());
+                if whole {
+                    let crowd = is_crowd(ir, spec);
+                    for gm in &sp.meshes {
+                        let mat_override = weather::paint(spec, sub_f, &gm.mat);
+                        let mats = placed.iter().map(|p| at_origin * p.mat * gm.local_mat).collect();
+                        let cmd = DrawCmd { mesh: gm, mats, still: None, mat_override, owner: Some(sp.spec_idx), crowd };
+                        if cmd.mat().is_transparent {
+                            transparent_cmds.push(cmd);
+                        } else {
+                            opaque_cmds.push(cmd);
+                        }
+                    }
+                }
+                for p in placed.iter().filter(|_| !whole) {
+                    let world = at_origin * p.mat;
+                    for gm in p.chunk.map_or(&sp.meshes, |c| &sp.chunks[c]) {
+                        let mat_ov = weather::paint(spec, sub_f, &gm.mat);
+                        let is_tr = mat_ov.as_ref().unwrap_or(&gm.mat).is_transparent;
+                        let cmd = DrawCmd::one(gm, world * gm.local_mat, mat_ov);
+                        if is_tr {
+                            transparent_cmds.push(cmd);
+                        } else {
+                            opaque_cmds.push(cmd);
+                        }
+                    }
+                }
+                if let Some((color, energy, at)) = sp.glow {
+                    let (loc, rot, sc) = eval_stage_prop_pose(spec, sub_f);
+                    let keyed = Mat4::from_translation(loc) * trs_deg([0.0; 3], rot, [sc; 3]);
+                    let lit = if spec.is_procedural() { placed.first().map(|p| p.mat) } else { Some(keyed) };
+                    if let Some(m) = lit.filter(|_| light_count < lights_gpu.lights.len()) {
+                        let p = st.origin + m.transform_point3(at);
+                        let size = m.x_axis.truncate().length().min(3.0);
+                        lights_gpu.lights[light_count] = PointLightGpu {
+                            pos_radius: [p.x, p.y, p.z, 2.0 + 2.2 * size],
+                            color_energy: [color[0], color[1], color[2], energy * size],
+                        };
+                        light_count += 1;
+                    }
+                }
+                if spec.is_procedural() {
+                    continue;
                 }
                 let (loc, mut rot, sc) = eval_stage_prop_pose(spec, sub_f);
                 if ir.secondary_physics && spec.poses.is_empty() && spec.kind == "lantern_bulb" {
@@ -1633,14 +2324,21 @@ impl Render3dEngine {
                 }
                 let m = Mat4::from_translation(st.origin + loc) * trs_deg([0.0; 3], rot, [sc; 3]);
                 for gm in &sp.meshes {
-                    opaque_cmds.push(DrawCmd { mesh: gm, world_mat: m * gm.local_mat, mat_override: None });
+                    let mat_ov = weather::paint(spec, sub_f, &gm.mat);
+                    let is_tr = mat_ov.as_ref().unwrap_or(&gm.mat).is_transparent;
+                    let mut cmd = DrawCmd::one(gm, m * gm.local_mat, mat_ov);
+                    cmd.owner = Some(sp.spec_idx);
+                    if is_tr {
+                        transparent_cmds.push(cmd);
+                    } else {
+                        opaque_cmds.push(cmd);
+                    }
                 }
             }
 
             // Animated Actors + V38 IK + V38 Secondary Physics + Analytic Ground Contact Shadow Discs
             let mut contacts = ContactsUniform { discs: [[0.0; 4]; 24] };
             let mut contact_count: usize = 0;
-            let mut light_count = stage_lights;
 
             for a in actors {
                 if a.stage_idx != st_idx {
@@ -1657,40 +2355,30 @@ impl Render3dEngine {
                 } else {
                     SecondaryPose::default()
                 };
-                let bones = compute_r6_bones(
-                    a.built.stage_origin,
-                    pose.loc,
-                    pose.yaw,
-                    pose.root_rot,
-                    a.built.size,
-                    pose.torso,
-                    pose.head,
-                    pose.head_scale,
-                    pose.arm_l,
-                    pose.arm_r,
-                    pose.legs,
-                    pose.foot_lift,
-                    sec.hair_rot,
-                    sec.scarf_rot,
-                );
+                let bones = compute_bones(a.built.stage_origin, &pose, sec);
                 // Project the shadow from each moving boot, plus soft body occlusion.
                 let root = a.built.stage_origin + pose.loc;
-                let size = a.built.size;
+                let size = pose.size;
+                let feet = if ir.actors[a.spec_idx].rig == Rig::Articulated {
+                    [bones.shin_l, bones.shin_r].map(|m| m.transform_point3(Vec3::new(0.0, -0.035, (rig::THIGH - 0.86) * pose.build.leg + 0.03)))
+                } else {
+                    [bones.leg_l, bones.leg_r].map(|m| m.transform_point3(Vec3::new(0.0, -0.035, -0.83 - 0.86 * (pose.build.leg - 1.0))))
+                };
                 for (wp, radius) in [
                     (root + Vec3::new(0.14, 0.11, 0.22) * size, 1.0),
-                    (bones.leg_l.transform_point3(Vec3::new(0.0, -0.035, -0.83)), 0.49),
-                    (bones.leg_r.transform_point3(Vec3::new(0.0, -0.035, -0.83)), 0.49),
+                    (feet[0], 0.49),
+                    (feet[1], 0.49),
                 ] {
                     if contact_count == contacts.discs.len() { break; }
                     contacts.discs[contact_count] = [wp.x, wp.y, wp.z.max(st.origin.z), radius * size];
                     contact_count += 1;
                 }
                 for (bone, gm) in &a.pieces {
-                    opaque_cmds.push(DrawCmd { mesh: gm, world_mat: bones.get(*bone) * gm.local_mat, mat_override: None });
+                    opaque_cmds.push(DrawCmd::one(gm, bones.get(*bone) * gm.local_mat, None));
                 }
                 if let Some((until_f, burn_gm, clean_gm)) = &a.arm_r_burn_swap {
                     let gm = if frame < *until_f { burn_gm } else { clean_gm };
-                    opaque_cmds.push(DrawCmd { mesh: gm, world_mat: bones.arm_r * gm.local_mat, mat_override: None });
+                    opaque_cmds.push(DrawCmd::one(gm, bones.arm_r * gm.local_mat, None));
                 }
                 for (bone, win, gm) in &a.timed_pieces {
                     if let Some([ws, we]) = win {
@@ -1698,7 +2386,7 @@ impl Render3dEngine {
                             continue;
                         }
                     }
-                    opaque_cmds.push(DrawCmd { mesh: gm, world_mat: bones.get(*bone) * gm.local_mat, mat_override: None });
+                    opaque_cmds.push(DrawCmd::one(gm, bones.get(*bone) * gm.local_mat, None));
                 }
                 // Dynamic 3D Glowing Chest Star attached cleanly to torso front!
                 if let Some(cs) = &a.chest_star {
@@ -1748,11 +2436,11 @@ impl Render3dEngine {
                             let burst = if age < 14.0 { 1.0 + 0.35 * (age * std::f32::consts::PI / 14.0).sin() } else { 1.0 };
                             let sm = star_base * Mat4::from_scale(Vec3::splat(burst));
                             for gm in &cs.revived {
-                                opaque_cmds.push(DrawCmd { mesh: gm, world_mat: sm * gm.local_mat, mat_override: None });
+                                opaque_cmds.push(DrawCmd::one(gm, sm * gm.local_mat, None));
                             }
                         } else {
                             for gm in &cs.main {
-                                opaque_cmds.push(DrawCmd { mesh: gm, world_mat: star_base * gm.local_mat, mat_override: None });
+                                opaque_cmds.push(DrawCmd::one(gm, star_base * gm.local_mat, None));
                             }
                             if let Some(bm) = &cs.blue {
                                 let blue_hidden = match (cs.blue_off_at, cs.blue_back_at) {
@@ -1761,7 +2449,7 @@ impl Render3dEngine {
                                     _ => false,
                                 };
                                 if !blue_hidden {
-                                    opaque_cmds.push(DrawCmd { mesh: bm, world_mat: star_base * bm.local_mat, mat_override: None });
+                                    opaque_cmds.push(DrawCmd::one(bm, star_base * bm.local_mat, None));
                                 }
                             }
                         }
@@ -1778,10 +2466,10 @@ impl Render3dEngine {
                         }
                     }
                     let dm_world = bones.get(wd.bone) * wd.base_local * trs_deg([0.0; 3], [0.0, rot_y, 0.0], [1.0; 3]);
-                    opaque_cmds.push(DrawCmd { mesh: dm, world_mat: dm_world, mat_override: None });
+                    opaque_cmds.push(DrawCmd::one(dm, dm_world, None));
                     if let (Some(cf), Some(cm)) = (wd.cracked_at, cm_opt) {
                         if frame >= cf {
-                            opaque_cmds.push(DrawCmd { mesh: cm, world_mat: dm_world * cm.local_mat, mat_override: None });
+                            opaque_cmds.push(DrawCmd::one(cm, dm_world * cm.local_mat, None));
                         }
                     }
                 }
@@ -1797,11 +2485,11 @@ impl Render3dEngine {
                         if matches!(pr.model.as_str(), "baby_bundle" | "umbrella_prop" | "star_shard" | "ceramic_mug") {
                             let yaw = if pr.model == "star_shard" { 0.0 } else { pose.yaw.to_radians() };
                             bm = Mat4::from_translation(bm.transform_point3(Vec3::ZERO))
-                                * Mat4::from_rotation_z(yaw) * Mat4::from_scale(Vec3::splat(a.built.size));
+                                * Mat4::from_rotation_z(yaw) * Mat4::from_scale(Vec3::splat(pose.size));
                         }
                     }
                     for gm in plist {
-                        opaque_cmds.push(DrawCmd { mesh: gm, world_mat: bm * gm.local_mat, mat_override: None });
+                        opaque_cmds.push(DrawCmd::one(gm, bm * gm.local_mat, None));
                     }
                 }
                 if let Some(fgm) = &a.face_gpu {
@@ -1813,12 +2501,8 @@ impl Render3dEngine {
                         .find(|(kf, _)| *kf <= frame)
                         .or_else(|| a.built.face_keys.first())
                         .map(|(_, k)| k.clone());
-                    if let Some(tk) = active_tex {
-                        decal_cmds.push(DrawCmd {
-                            mesh: fgm,
-                            world_mat: bones.head * fgm.local_mat,
-                            mat_override: Some(MaterialSpec::face_decal(&tk)),
-                        });
+                    if let Some(tk) = active_tex.filter(|k| k != vecino::NO_FACE) {
+                        decal_cmds.push(DrawCmd::one(fgm, bones.head * fgm.local_mat, Some(MaterialSpec::face_decal(&tk))));
                     }
                 }
             }
@@ -1838,6 +2522,7 @@ impl Render3dEngine {
                     star_village::WeatherKind::Snow => 230usize,
                     star_village::WeatherKind::Sparks => 36usize,
                 };
+                let mut mats = Vec::with_capacity(count);
                 for idx in 0..count {
                     let fi = idx as f32;
                     let h1 = ((fi * 12.9898 + 1.23).sin() * 43758.5453).fract().abs();
@@ -1871,20 +2556,52 @@ impl Render3dEngine {
                     let wm = Mat4::from_translation(Vec3::new(px, py, pz))
                         * Mat4::from_scale(Vec3::splat(sc))
                         * pmesh.local_mat;
-                    opaque_cmds.push(DrawCmd { mesh: pmesh, world_mat: wm, mat_override: None });
+                    mats.push(wm);
                 }
+                opaque_cmds.push(DrawCmd { mesh: pmesh, mats, still: None, mat_override: None, owner: None, crowd: false });
             }
 
-            let total_draws = opaque_cmds.len() + decal_cmds.len();
-            if total_draws > self.max_draws {
-                bail!("Demasiados draw calls ({total_draws} > {}) en f{frame}", self.max_draws);
+            let fires = flames.draws(ir, &shot.set, st.origin, [f_min, f_max], sub_f, &cam);
+            for (p, energy, color) in fires.iter().filter_map(|f| f.light) {
+                if light_count < lights_gpu.lights.len() {
+                    lights_gpu.lights[light_count] = PointLightGpu { pos_radius: [p.x, p.y, p.z, 6.5], color_energy: [color[0], color[1], color[2], energy] };
+                    light_count += 1;
+                }
             }
+            let fire_bufs: Vec<wgpu::Buffer> = fires
+                .iter()
+                .map(|f| {
+                    self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("flames"),
+                        contents: bytemuck::cast_slice(&f.vertices),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    })
+                })
+                .collect();
 
             if sample_idx == center_sample_idx {
                 center_lights_gpu = lights_gpu;
                 center_light_count = light_count;
             }
 
+            // Opaque, then faces, then transparent: every pass keeps this order.
+            let n_opaque = opaque_cmds.len();
+            let n_solid = n_opaque + decal_cmds.len();
+            opaque_cmds.append(&mut decal_cmds);
+            opaque_cmds.append(&mut transparent_cmds);
+            let list = DrawList::new(opaque_cmds, scene.still.len(), cam.eye, px);
+            let n_all = list.cmds.len();
+            let eye_view = Frustum::new(&cam.view_proj, false);
+            let mut wide_u = wide_base;
+            let lamp_views = shade::lamp_views(lamps, cam.eye, cam.target, &eye_view, &mut wide_u);
+            // The wide maps are drawn once: nothing far away moves enough within one shutter.
+            let suns = if sample_idx == 0 { sun_views.len() } else { 1 };
+            let views: Vec<&ShadowView> = sun_views[..suns].iter().chain(&lamp_views).collect();
+            if sample_idx == center_sample_idx {
+                center_wide = wide_u;
+            }
+
+            let fog_p = [ease(11.5, 6.0), ease(0.022, 0.030), ease(0.30, 0.56) * haze, contact_count as f32];
             self.queue.write_buffer(&self.lights_buf, 0, bytemuck::bytes_of(&lights_gpu));
             let cam_u = CameraUniform {
                 view_proj: cam.view_proj.to_cols_array_2d(),
@@ -1892,47 +2609,83 @@ impl Render3dEngine {
                 prev_view_proj: prev_vp.to_cols_array_2d(),
                 light_view_proj: light_view_proj.to_cols_array_2d(),
                 eye_pos: [cam.eye.x, cam.eye.y, cam.eye.z, sub_f / 30.0],
-                sky_color: [st.lighting.sky_color[0], st.lighting.sky_color[1], st.lighting.sky_color[2], st.lighting.sky_strength],
-                ground_color: [st.lighting.ground_color[0], st.lighting.ground_color[1], st.lighting.ground_color[2], exp_mult],
-                sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, st.lighting.sun_energy],
-                sun_color: [st.lighting.sun_color[0], st.lighting.sun_color[1], st.lighting.sun_color[2], light_count as f32],
-                shadow_params: [0.0014, 1.0 / SHADOW_RES as f32, st.lighting.shadow_strength, focus_dist],
-                fog_params: [11.5, 0.022, 0.30, contact_count as f32],
+                sky_color: [lighting.sky_color[0], lighting.sky_color[1], lighting.sky_color[2], lighting.sky_strength],
+                ground_color: [lighting.ground_color[0], lighting.ground_color[1], lighting.ground_color[2], exp_mult],
+                sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, lighting.sun_energy],
+                sun_color: [lighting.sun_color[0], lighting.sun_color[1], lighting.sun_color[2], light_count as f32],
+                shadow_params: [0.0014, 1.0 / SHADOW_RES as f32, lighting.shadow_strength, focus_dist],
+                fog_params: fog_p,
                 v38_flags,
+                style: [if lighting.day { 1.0 } else { 0.0 }, storm, 1.0 - haze, cinema],
             };
             self.queue.write_buffer(&self.cam_buf, 0, bytemuck::bytes_of(&cam_u));
             self.queue.write_buffer(&self.contacts_buf, 0, bytemuck::bytes_of(&contacts));
 
-            let mut staged = vec![0u8; total_draws * self.draw_stride as usize];
-            let write_draw = |buf: &mut [u8], idx: usize, cmd: &DrawCmd| {
-                let mat = cmd.mat_override.as_ref().unwrap_or(&cmd.mesh.mat);
-                let n_mat = cmd.world_mat.inverse().transpose();
-                let u = DrawUniform {
-                    model: cmd.world_mat.to_cols_array_2d(),
-                    normal_mat: n_mat.to_cols_array_2d(),
-                    base_color: mat.base_color,
-                    emissive: mat.emissive,
-                    pbr: [
-                        mat.roughness,
-                        mat.metallic,
-                        if mat.texture.is_some() { 1.0 } else { 0.0 },
-                        if mat.is_decal { 1.0 } else { 0.0 },
-                    ],
-                    surface_fx: [mat.surface as f32, mat.detail_scale, mat.wetness, mat.clearcoat],
+            let mut draws = list.uniforms();
+            let mut ids: Vec<u32> = Vec::new();
+            let (main_seen, shadow_seen) = {
+                use rayon::prelude::*;
+                // The six faces of a lamp share the casters around it.
+                let near: Vec<Option<Vec<(u32, u32)>>> = views
+                    .par_iter()
+                    .map(|v| match v.target {
+                        Target::Lamp { face: 0, .. } => v.around.map(|s| list.touching(s, (0, n_opaque))),
+                        _ => None,
+                    })
+                    .collect();
+                let near_of = |i: usize| match views[i].target {
+                    Target::Lamp { face, .. } => near[i - face].as_deref(),
+                    _ => None,
                 };
-                let off = idx * self.draw_stride as usize;
-                let bytes = bytemuck::bytes_of(&u);
-                buf[off..off + bytes.len()].copy_from_slice(bytes);
+                rayon::join(
+                    || [(0, n_opaque), (n_opaque, n_solid), (n_solid, n_all)].map(|part| list.view(&eye_view, part)),
+                    || (0..views.len()).into_par_iter().map(|i| list.casters(views[i], n_opaque, near_of(i))).collect::<Vec<_>>(),
+                )
             };
-            for (i, c) in opaque_cmds.iter().enumerate() {
-                write_draw(&mut staged, i, c);
+            let [opaque_seen, decal_seen, transparent_seen] = main_seen.map(|v| v.join(&mut ids));
+            let shadow_seen: Vec<Vec<Batch>> = shadow_seen.into_iter().map(|v| v.join(&mut ids)).collect();
+            let fire_base = ids.len() as u32;
+            for f in &fires {
+                ids.push((scene.still.len() + draws.len()) as u32);
+                let [edge, mid, core] = f.colors;
+                draws.push(DrawUniform {
+                    model: Mat4::IDENTITY.to_cols_array_2d(),
+                    normal_mat: Mat4::IDENTITY.to_cols_array_2d(),
+                    base_color: [mid[0], mid[1], mid[2], f.cover],
+                    emissive: [core[0], core[1], core[2], f.bright],
+                    pbr: [edge[0], edge[1], edge[2], 1.0],
+                    surface_fx: [0.0; 4],
+                    pbr2: [0.0; 4],
+                    look: [0.0; 4],
+                });
             }
-            for (i, c) in decal_cmds.iter().enumerate() {
-                write_draw(&mut staged, opaque_cmds.len() + i, c);
+            if self.stats && sample_idx == 0 {
+                let sum = |b: &[Batch]| {
+                    let tris: u64 = b.iter().map(|b| u64::from(list.cmds[b.cmd].mesh.level(b.level).2 / 3) * u64::from(b.count)).sum();
+                    (b.iter().map(|b| b.count).sum::<u32>(), tris / 1000)
+                };
+                let part = |f: fn(&Target) -> bool| {
+                    views.iter().zip(&shadow_seen).filter(|(v, _)| f(&v.target)).map(|(_, s)| sum(s)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+                };
+                eprintln!(
+                    "[datos] f{frame} muestras {num_samples} | piezas {} | (piezas, miles de triángulos) cámara {:?} sombra {:?} lejos {:?} faroles {:?} | preparar {:.1} ms",
+                    list.instances,
+                    sum(&opaque_seen),
+                    part(|t| *t == Target::Sharp),
+                    part(|t| matches!(t, Target::Cascade(_))),
+                    part(|t| matches!(t, Target::Lamp { .. })),
+                    started.elapsed().as_secs_f64() * 1000.0,
+                );
             }
-            if !staged.is_empty() {
-                self.queue.write_buffer(&self.draw_buf, 0, &staged);
+            let mut instances = self.instances.borrow_mut();
+            instances.upload(&self.device, &self.queue, &self.draw_bgl, (scene.id, &scene.still), &draws, &ids);
+            self.queue.write_buffer(&self.wide_buf, 0, bytemuck::bytes_of(&wide_u));
+            let mut view_data = vec![0.0f32; views.len() * VIEW_STRIDE as usize / 4];
+            for (v, out) in views.iter().zip(view_data.chunks_exact_mut(VIEW_STRIDE as usize / 4)) {
+                out[..16].copy_from_slice(&v.view_proj.to_cols_array());
+                out[16] = if reach > 0.0 && !matches!(v.target, Target::Lamp { .. }) { 1.0 } else { 0.0 };
             }
+            self.queue.write_buffer(&self.shadow_view_buf, 0, bytemuck::cast_slice(&view_data));
 
             let accum_u = PostParams { dir_and_thresh: [0.0; 4], tone: [weight, 1.0, 0.0, 0.0] };
             self.queue.write_buffer(&self.post_buf_accum, 0, bytemuck::bytes_of(&accum_u));
@@ -1940,34 +2693,37 @@ impl Render3dEngine {
             let mut sub_enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("subframe_enc") });
 
             // 1) 4096x4096 Shadow Depth Pass (PCSS Blocker Search + Soft Penumbra + Volumetric God Rays)
-            {
+            for (i, (v, seen)) in views.iter().zip(&shadow_seen).enumerate() {
+                let (map, pipeline) = match (v.target, &self.wide) {
+                    (Target::Cascade(k), Some(w)) => (&w.far_layers[k], &self.shadow_pipeline),
+                    (Target::Lamp { slot, face }, Some(w)) => (&w.lamp_faces[slot * 6 + face], &self.lamp_shadow_pipeline),
+                    _ => (&self.shadow_view, &self.shadow_pipeline),
+                };
                 let mut rp = sub_enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("shadow_pass"),
                     color_attachments: &[],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.shadow_view,
+                        view: map,
                         depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
                         stencil_ops: None,
                     }),
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
-                rp.set_pipeline(&self.shadow_pipeline);
-                rp.set_bind_group(0, &self.shadow_frame_bg, &[]);
-                for (i, c) in opaque_cmds.iter().enumerate() {
-                    if c.mesh.mat.emissive[3] > 0.45 {
-                        continue;
-                    }
-                    rp.set_bind_group(1, &self.draw_bg, &[(i as u32) * self.draw_stride]);
-                    rp.set_vertex_buffer(0, c.mesh.vbuf.slice(..));
-                    rp.set_index_buffer(c.mesh.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    rp.draw_indexed(0..c.mesh.index_count, 0, 0..1);
+                let cut_out = |b: &&Batch| list.cmds[b.cmd].mat().alpha_cutoff > 0.0;
+                rp.set_pipeline(pipeline);
+                rp.set_bind_group(0, &self.shadow_frame_bg, &[i as u32 * VIEW_STRIDE as u32]);
+                rp.set_bind_group(1, &instances.bind, &[]);
+                self.draw_batches(&mut rp, &list, seen.iter().filter(|b| !cut_out(b)), false);
+                if seen.iter().any(|b| cut_out(&b)) {
+                    rp.set_pipeline(&self.alpha_shadow_pipeline);
+                    self.draw_batches(&mut rp, &list, seen.iter().filter(cut_out), true);
                 }
             }
 
             // 2) Main HDR + G-Buffer MRT MSAA 4x PBR Pass (Sky Dome -> Multi-Lobe PBR Opaque -> Face Decals)
             {
-                let bg_c = st.lighting.sky_color;
+                let bg_c = lighting.sky_color;
                 let mut rp = sub_enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("main_pbr_pass"),
                     color_attachments: &[
@@ -2007,27 +2763,27 @@ impl Render3dEngine {
                 rp.set_bind_group(0, &self.frame_bg, &[]);
                 rp.draw(0..3, 0..1);
 
-                rp.set_pipeline(&self.opaque_pipeline);
-                rp.set_bind_group(0, &self.frame_bg, &[]);
-                for (i, c) in opaque_cmds.iter().enumerate() {
-                    let mat = c.mat_override.as_ref().unwrap_or(&c.mesh.mat);
-                    rp.set_bind_group(1, &self.draw_bg, &[(i as u32) * self.draw_stride]);
-                    rp.set_bind_group(2, self.textures.get(mat.texture.as_deref()), &[]);
-                    rp.set_vertex_buffer(0, c.mesh.vbuf.slice(..));
-                    rp.set_index_buffer(c.mesh.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    rp.draw_indexed(0..c.mesh.index_count, 0, 0..1);
+                rp.set_bind_group(1, &instances.bind, &[]);
+                for (pipeline, seen) in [
+                    (&self.opaque_pipeline, &opaque_seen),
+                    (&self.decal_pipeline, &decal_seen),
+                    (&self.transparent_pipeline, &transparent_seen),
+                ] {
+                    if !seen.is_empty() {
+                        rp.set_pipeline(pipeline);
+                        self.draw_batches(&mut rp, &list, seen.iter(), true);
+                    }
                 }
 
-                if !decal_cmds.is_empty() {
-                    rp.set_pipeline(&self.decal_pipeline);
+                if !fires.is_empty() {
+                    rp.set_pipeline(&self.flame_pipeline);
                     rp.set_bind_group(0, &self.frame_bg, &[]);
-                    for (i, c) in decal_cmds.iter().enumerate() {
-                        let mat = c.mat_override.as_ref().unwrap_or(&c.mesh.mat);
-                        rp.set_bind_group(1, &self.draw_bg, &[((opaque_cmds.len() + i) as u32) * self.draw_stride]);
-                        rp.set_bind_group(2, self.textures.get(mat.texture.as_deref()), &[]);
-                        rp.set_vertex_buffer(0, c.mesh.vbuf.slice(..));
-                        rp.set_index_buffer(c.mesh.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                        rp.draw_indexed(0..c.mesh.index_count, 0, 0..1);
+                    rp.set_bind_group(2, self.textures.get(None), &[]);
+                    for (i, f) in fires.iter().enumerate() {
+                        rp.set_blend_constant(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: f.distance as f64 });
+                        let id = fire_base + i as u32;
+                        rp.set_vertex_buffer(0, fire_bufs[i].slice(..));
+                        rp.draw(0..f.vertices.len() as u32, id..id + 1);
                     }
                 }
             }
@@ -2082,19 +2838,22 @@ impl Render3dEngine {
 
         // Upload clean unjittered center-frame camera & lights for V38 screen-space passes (SSGI, Volumetrics, SSR, TAA)!
         self.queue.write_buffer(&self.lights_buf, 0, bytemuck::bytes_of(&center_lights_gpu));
+        self.queue.write_buffer(&self.wide_buf, 0, bytemuck::bytes_of(&center_wide));
+        let fog_post = [ease(11.5, 6.0), ease(0.022, 0.030), ease(0.30, 0.56) * haze, 0.0];
         let cam_post = CameraUniform {
             view_proj: center_cam.view_proj.to_cols_array_2d(),
             inv_view_proj: center_cam.inv_view_proj.to_cols_array_2d(),
             prev_view_proj: prev_vp.to_cols_array_2d(),
             light_view_proj: light_view_proj.to_cols_array_2d(),
             eye_pos: [center_cam.eye.x, center_cam.eye.y, center_cam.eye.z, sample_center / 30.0],
-            sky_color: [st.lighting.sky_color[0], st.lighting.sky_color[1], st.lighting.sky_color[2], st.lighting.sky_strength],
-            ground_color: [st.lighting.ground_color[0], st.lighting.ground_color[1], st.lighting.ground_color[2], exp_mult],
-            sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, st.lighting.sun_energy],
-            sun_color: [st.lighting.sun_color[0], st.lighting.sun_color[1], st.lighting.sun_color[2], center_light_count as f32],
-            shadow_params: [0.0014, 1.0 / SHADOW_RES as f32, st.lighting.shadow_strength, focus_dist],
-            fog_params: [11.5, 0.022, 0.30, 0.0],
+            sky_color: [lighting.sky_color[0], lighting.sky_color[1], lighting.sky_color[2], lighting.sky_strength],
+            ground_color: [lighting.ground_color[0], lighting.ground_color[1], lighting.ground_color[2], exp_mult],
+            sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, lighting.sun_energy],
+            sun_color: [lighting.sun_color[0], lighting.sun_color[1], lighting.sun_color[2], center_light_count as f32],
+            shadow_params: [0.0014, 1.0 / SHADOW_RES as f32, lighting.shadow_strength, focus_dist],
+            fog_params: fog_post,
             v38_flags,
+            style: [if lighting.day { 1.0 } else { 0.0 }, storm, 1.0 - haze, cinema],
         };
         self.queue.write_buffer(&self.cam_buf, 0, bytemuck::bytes_of(&cam_post));
 
@@ -2235,11 +2994,11 @@ impl Render3dEngine {
     ) -> Result<(usize, f64)> {
         let t0 = Instant::now();
         std::fs::create_dir_all(out_dir)?;
-        let (stages, actors, stage_props, stage_map) = self.build_gpu_scene(ir)?;
+        let scene = self.build_gpu_scene(ir)?;
 
         let cuts: Vec<ShotCut> = ir.shots.iter().map(|s| ShotCut { name: s.name.clone(), start: s.start, end: s.end }).collect();
         std::fs::write(out_dir.join("cuts.json"), serde_json::to_string_pretty(&cuts)?)?;
-        let anchors = self.project_anchors(ir, &stages, &actors, &stage_map);
+        let anchors = self.project_anchors(ir, &scene);
         std::fs::write(out_dir.join("anclas.json"), serde_json::to_string(&anchors)?)?;
 
         let mut frames = Vec::new();
@@ -2252,7 +3011,7 @@ impl Render3dEngine {
         let mut rgb = Vec::new();
         let mut tiles: Vec<Vec<u8>> = Vec::with_capacity(frames.len());
         for &f in &frames {
-            self.render_frame_rgb(ir, &stages, &actors, &stage_props, &stage_map, f, f as f32, 1.0, &mut rgb)?;
+            self.render_frame_rgb(ir, &scene, f, f as f32, 1.0, &mut rgb)?;
             let img = image::RgbImage::from_raw(self.width, self.height, rgb.clone())
                 .ok_or_else(|| anyhow::anyhow!("Buffer RGB inválido"))?;
             img.save_with_format(out_dir.join(format!("f{f:04}.jpg")), image::ImageFormat::Jpeg)?;
@@ -2290,9 +3049,9 @@ impl Render3dEngine {
         subtitles: bool,
     ) -> Result<f64> {
         let t0 = Instant::now();
-        let (stages, actors, stage_props, stage_map) = self.build_gpu_scene(ir)?;
+        let scene = self.build_gpu_scene(ir)?;
         let mut rgb = Vec::new();
-        self.render_frame_rgb(ir, &stages, &actors, &stage_props, &stage_map, frame, frame as f32, 1.0, &mut rgb)?;
+        self.render_frame_rgb(ir, &scene, frame, frame as f32, 1.0, &mut rgb)?;
 
         if track.is_some() || subtitles {
             let ov = OverlayRenderer::new()?;
@@ -2325,12 +3084,12 @@ impl Render3dEngine {
     ) -> Result<(u32, f64, u64)> {
         let t0 = Instant::now();
         std::fs::create_dir_all(work_meta_dir)?;
-        let (stages, actors, stage_props, stage_map) = self.build_gpu_scene(ir)?;
+        let scene = self.build_gpu_scene(ir)?;
 
         // Write cuts.json + exact 3D->2D projected anclas.json
         let cuts: Vec<ShotCut> = ir.shots.iter().map(|s| ShotCut { name: s.name.clone(), start: s.start, end: s.end }).collect();
         std::fs::write(work_meta_dir.join("cuts.json"), serde_json::to_string_pretty(&cuts)?)?;
-        let anchors = self.project_anchors(ir, &stages, &actors, &stage_map);
+        let anchors = self.project_anchors(ir, &scene);
         std::fs::write(work_meta_dir.join("anclas.json"), serde_json::to_string(&anchors)?)?;
 
         // Compile 2D overlays & word timings using the freshly projected anchors!
@@ -2394,10 +3153,7 @@ impl Render3dEngine {
                         let center = (index as f32 + 0.5) * span - 0.5;
                         self.render_frame_rgb(
                             ir,
-                            &stages,
-                            &actors,
-                            &stage_props,
-                            &stage_map,
+                            &scene,
                             source,
                             center,
                             span,
@@ -2460,4 +3216,17 @@ impl Render3dEngine {
 
         Ok((total, t0.elapsed().as_secs_f64(), stats.bytes_written))
     }
+}
+
+/// Build every set and object on the CPU, so `validate` reports unknown names before rendering.
+pub fn check_scene(ir: &SceneIr, paths: &StudioPaths) -> Result<()> {
+    glb::load(&ir.models, &paths.root)?;
+    let mut textures = Vec::new();
+    for st in &ir.stages {
+        build_stage(&st.name, Vec3::ZERO, &st.components, &ir.sky_color, 1.0, &paths.public_assets, &mut textures, &ir.models)?;
+    }
+    for sp in &ir.stage_props {
+        build_stage_prop_meshes(sp, &ir.models)?;
+    }
+    Ok(())
 }

@@ -7,7 +7,7 @@ const GOLD: &str = "#ffd365";
 const GREEN: &str = "#4effb4";
 const RED: &str = "#ff4253";
 const CYAN: &str = "#4ef2ff";
-const FONT_FAMILY: &str = "'Segoe UI Black', 'Segoe UI', 'Arial Black', Arial, sans-serif";
+pub(crate) const FONT_FAMILY: &str = "'Segoe UI Black', 'Segoe UI', 'Arial Black', Arial, sans-serif";
 
 #[inline]
 fn ease(t: f64, in_min: f64, in_max: f64) -> f64 {
@@ -1273,6 +1273,7 @@ fn emit_subtitle(
     canvas: [u32; 2],
     cinema: bool,
     y_override: Option<f64>,
+    text_scale: f64,
 ) {
     let [cw, ch] = canvas;
     let portrait = ch > cw;
@@ -1292,7 +1293,7 @@ fn emit_subtitle(
         } else {
             102.0
         };
-        let px = base_px.min(max_w / (chars * 0.62));
+        let px = (base_px * text_scale).min(max_w / (chars * 0.62));
         let _ = write!(
             s,
             r##"<g transform="translate({:.1} {cy:.1}) scale({size:.4})">"##,
@@ -1389,7 +1390,8 @@ pub fn build_frame_svg(
             .map(|st| st == "cinema")
             .unwrap_or(false);
         let y_override = track.and_then(|tr| tr.caption.y);
-        emit_subtitle(&mut s, w, f, canvas, cinema, y_override);
+        let text_scale = track.and_then(|tr| tr.caption.scale).unwrap_or(1.0).clamp(0.5, 2.0);
+        emit_subtitle(&mut s, w, f, canvas, cinema, y_override, text_scale);
     }
 
     s.push_str("</svg>");

@@ -1,5 +1,6 @@
 pub mod ayudas;
 pub mod coherence;
+pub mod motion;
 pub mod paths;
 pub mod plan;
 pub mod time;

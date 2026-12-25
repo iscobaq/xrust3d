@@ -217,6 +217,44 @@ pub fn catalog_json() -> Value {
             "action_props": ["katana_cyan", "training_block", "dust_puff", "cyan_shards"],
             "pose_extensions": ["root_rot: [pitch_deg, roll_deg]", "look_at: [x,y,z]", "hand_l_target: [x,y,z]", "hand_r_target: [x,y,z]"]
         },
+        "living_scenes": {
+            "guide": "docs/MOTOR_VIVO.md",
+            "example": "examples/motor_vivo/plan.json",
+            "actor": {
+                "isco": "kind isco_v4 (official look, use with rig articulated); faces baam_* (default baam_classic_happy); opts {outfit: hoodie} for street clothes",
+                "rig": ["r6 (default, one-piece limbs)", "articulated (elbows, knees, automatic walk/run)"],
+                "pose": ["elbows: [L,R] 0..150", "knees: [L,R] 0..150", "scale: number"],
+                "actions": ["{do: knock, at, frames, side, target: [x,y,z], reps}", "{do: kneel, at, frames, side}"],
+                "auras": "[{style: fire|energy, amount: track 0..6, color (hex), on: [head, body, hands, feet], size, light, sparks, seed}]",
+                "solid": "true = pushes physics props"
+            },
+            "models": {
+                "use": "stage_props kind \"model:<name>\", sets [\"model:<name>\"], hand props",
+                "shape": ["box", "sphere", "cylinder", "cone", "torus", "gem", "glb"],
+                "glb": "{shape: glb, file: path from the studio root, size: optional, 0 keeps proportions}; new props are modelled in Bob and saved in assets/models/bob",
+                "material": ["plain", "metal", "wood", "stone", "cobble", "stucco", "shingles", "cloth", "foliage", "water", "glass", "snow", "tile", "skin"],
+                "fields": ["size", "loc", "rot", "color (hex)", "bevel", "glow", "taper"]
+            },
+            "set_components": ["day (blue sky, clouds)", "sky", "studio", "model:<name>"],
+            "stage_prop": {
+                "grow / vanish": "{mode: pop|rise|stretch|sprout, at, frames, depth}",
+                "copies": "{pattern: line|grid|ring|scatter|stack, count (max 20000; 600 with physics), size: [x,y,z], stagger, jitter, vary, face: same|out|in|random, seed}",
+                "swarm": "[{mode: stream|orbit|vortex|burst, at, frames, to: [x,y,z] or \"Actor.root|torso|head|palmL|palmR|hands\", radius, turns, arc, absorb}]",
+                "physics": "{body: dynamic|solid, shape: box|ball|hull, at, velocity, spin (deg/s), bounce, friction, density}",
+                "shatter": "{at, pieces (2..160), force, reverse, frames, seed}",
+                "bob": "{height, period, tilt}",
+                "follow": "{to: \"Actor.root|torso|head|palmL|palmR|hands\", lag}; loc becomes the offset from that bone",
+                "tint / glow": "tracks: [[frame, \"hex\"]] / [[frame, number]]",
+                "rain": "kind rain + rain {size, drops, speed, drop, slant, color, glow, splash, amount: track 0..1, flow: track (0 freezes, negative rises)}",
+                "bolt": "kind bolt + opts {to: [x,y,z] relative, width, branches, seed, color, glow}",
+                "label": "kind label + label {count: track | says: [[frame, text]], prefix, suffix, decimals, height, depth, color, edge, glow, billboard, pop}",
+                "lamp": "{color, energy, range (m), at: [x,y,z] in the prop, shadows}: light carried by the prop and by each copy",
+                "smooth": "opts {smooth: true} eases rotations"
+            },
+            "neighbour": "actor kind vecino + opts {skin, hair, hair_color, top, top_color, trim_color, bottom_color, shoes, belly, apron, shawl, glasses, beard, cap, crowd_pack}",
+            "lights": "plan root: {Set: [[frame, {sky, sky_strength, ground, sun, sun_energy, sun_dir, exposure, storm, haze, cinema, shadow_reach (40..400 m: sun shadows across large sets), lamps (0..1 level of every lamp)}]]}",
+            "shake": "per shot track: 1 handheld, 3 earthquake"
+        },
         "non_modal_2d_cues": [
             { "kind": "sello", "description": "Tilted corner sticker badge with colored border & shadow (e.g. LOSS #7)" },
             { "kind": "cinta", "description": "Clean flush corner editorial ribbon tag (e.g. REPLAY)" },
@@ -340,7 +378,7 @@ fn tool_definitions() -> Value {
 
 fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
     match name {
-        "engine_info" => match Render3dEngine::new(paths, 320, 180) {
+        "engine_info" => match Render3dEngine::quick(paths, 320, 180) {
             Ok(eng) => tool_ok(json!({
                 "engine": "xRust3D",
                 "version": env!("CARGO_PKG_VERSION"),

@@ -20,6 +20,9 @@ pub fn try_generate_academy_texture(
     key: &str,
     renderer: &OverlayRenderer,
 ) -> Result<Option<(u32, u32, Vec<u8>)>> {
+    if let Some((px, svg)) = crate::isco::texture_svg(key) {
+        return Ok(Some((px, px, renderer.render_svg_to_rgba(&svg, px, px)?)));
+    }
     if let Some(name) = key.strip_prefix("acad_tex:") {
         let (w, h, svg) = match name {
             "sign_practice_hall" => (1024, 256, svg_sign_practice_hall()),

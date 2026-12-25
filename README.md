@@ -14,7 +14,12 @@ It compiles declarative JSON scene plans into 60 fps rendered MP4 videos with PB
   - Screen-space global illumination (SSGI) with depth-aware bilateral filtering and 32 dynamic scene/bounce lights.
   - 20-step hierarchical screen-space reflections (SSR) with binary refinement.
   - Shadow-occluded volumetric lighting (Henyey-Greenstein scattering, Mie halos, height fog).
-  - Temporal Anti-Aliasing (Halton 2,3 sub-pixel jitter + YCoCg neighborhood variance clipping) + bokeh depth of field + ACES filmic tonemapping.
+  - Temporal Anti-Aliasing (Halton 2,3 sub-pixel jitter + YCoCg neighborhood variance clipping), bokeh depth of field, sky-dome specular IBL, and ACES / AgX filmic tonemapping.
+  - Full glTF 2.0 / GLB PBR materials (`baseColor`, OpenGL `normal` maps via cotangent frame, metallic-roughness/AO, `emissive` textures + `KHR_materials_emissive_strength`, alpha-masked foliage shadow pass, and alpha-blended transparency) plus skeletal skinning & animation clip playback.
+- **Living scenes** ([docs/MOTOR_VIVO.md](docs/MOTOR_VIVO.md), in Spanish)
+  - Articulated characters (`rig: "articulated"`): elbows, knees, attached shoulders, automatic walk/run with planted feet, knock and kneel actions, animated scale.
+  - Models built from primitives in the plan, growth (`pop`, `rise`, `stretch`, `sprout`), up to 600 staggered copies, and swarms that stream, orbit, spiral or burst around a character.
+  - Deterministic rigid-body physics (Rapier) and real fracture that also plays in reverse.
 - **Animation & Rigging**
   - Analytical inverse kinematics (foot grounding, hand aim IK, head look-at IK with anatomical clamps).
   - Deterministic 60 Hz damped-spring secondary physics for hair, accessories, and wind-driven props.
@@ -38,9 +43,15 @@ xrust3d/
 ├── Cargo.toml                  # Rust workspace (7 crates)
 ├── README.md
 ├── docs/
-│   └── ARCHITECTURE.md         # GPU FrameGraph, IK, physics, and pipeline internals
+│   ├── ARCHITECTURE.md         # GPU FrameGraph, IK, physics, and pipeline internals
+│   └── MOTOR_VIVO.md           # Characters, growth, swarms, physics, fracture (Spanish)
 ├── examples/
-│   └── academia_practica/      # Sample scene (plan.json, ayudas.json, words.json)
+│   ├── academia_practica/      # Sample scene (plan.json, ayudas.json, words.json)
+│   ├── ciudad_viva/            # Live interactive scene preview example
+│   ├── isco_v4/                # ISCO's official look in motion
+│   ├── llamas/                 # Fire and energy aura demo
+│   ├── motor_vivo/             # Demo of growth, swarms, physics and the articulated rig
+│   └── nino_luna_bosque/       # 12s 4-shot nocturnal forest + approaching moon PBR/skinned GLB scene
 ├── mcp/
 │   └── mcp_config.example.json # MCP client configuration template
 └── crates/
@@ -89,6 +100,11 @@ The compiled binary is generated at `target/release/xrust3d` (`target/release/xr
 ### Validate 3D coherence, timings, and 2D cues
 ```bash
 ./target/release/xrust3d --root ./studio validate my_scene
+```
+
+### Watch an episode live while editing its plan
+```bash
+./target/release/xrust3d --root ./studio vivo my_scene
 ```
 
 ### Render a fast storyboard contact sheet

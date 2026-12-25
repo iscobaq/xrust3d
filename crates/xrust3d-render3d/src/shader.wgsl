@@ -29,6 +29,7 @@ struct CameraUniform {
     shadow_params: vec4<f32>,  // x = bias, y = 1/shadow_res, z = shadow_strength, w = focus_dist
     fog_params: vec4<f32>,     // x = fog_start, y = fog_density, z = max_fog, w = contact_count
     v38_flags: vec4<f32>,      // x = gi_str, y = vol_str, z = ssr_str, w = taa_alpha
+    style: vec4<f32>,          // x = clear daytime sky, y = storm, z = clear air (1 - haze), w = cinema night (0..1)
 };
 
 struct PointLight {
@@ -49,8 +50,10 @@ struct DrawUniform {
     normal_mat: mat4x4<f32>,
     base_color: vec4<f32>,     // rgba linear
     emissive: vec4<f32>,       // rgb linear * glow, w = glow scalar
-    pbr: vec4<f32>,            // x = roughness, y = metallic, z = use_tex (0/1), w = alpha_mode (0=opaque, 1=decal)
-    surface_fx: vec4<f32>,     // x = surface_id (0..13), y = detail_scale, z = wetness, w = clearcoat
+    pbr: vec4<f32>,            // x = roughness, y = metallic, z = tex_mode (0..3), w = alpha_mode (0=opaque, 1=decal, 2=transparent)
+    surface_fx: vec4<f32>,     // x = surface_id (0..14), y = detail_scale, z = wetness, w = clearcoat
+    pbr2: vec4<f32>,           // x = use_normal_tex, y = normal_scale, z = use_orm_tex, w = alpha_cutoff
+    look: vec4<f32>,           // x = realistic material (brings its own PBR maps), y = celestial body
 };
 
 @group(0) @binding(0) var<uniform> cam: CameraUniform;
@@ -59,26 +62,90 @@ struct DrawUniform {
 @group(0) @binding(3) var shadow_sampler: sampler_comparison;
 @group(0) @binding(4) var<uniform> contacts_buf: ContactsBuffer;
 
-@group(1) @binding(0) var<uniform> draw_u: DrawUniform;
+// Light for large sets (shade.rs): street lamps and sun shadows beyond the sharp map.
+struct Lamp {
+    pos_range: vec4<f32>,
+    color_energy: vec4<f32>,
+    extra: vec4<f32>,          // x = shadow slot (-1 none), y = shadow strength, z = halo strength
+};
+struct WideBuffer {
+    lamps: array<Lamp, 256>,
+    cascades: array<mat4x4<f32>, 2>,
+    info: vec4<f32>,           // x = lamp count, y = halo count, z = far sun shadows on
+    texel: vec4<f32>,          // metres per texel of each cascade
+};
+@group(0) @binding(5) var<uniform> wide: WideBuffer;
+@group(0) @binding(6) var far_shadow_tex: texture_depth_2d_array;
+@group(0) @binding(7) var lamp_shadow_tex: texture_depth_cube_array;
+
+// Shadow passes: the view being filled. x = 1 flattens what stands between the sun and the map.
+struct ShadowView {
+    view_proj: mat4x4<f32>,
+    opts: vec4<f32>,
+};
+@group(0) @binding(8) var<uniform> shadow_view: ShadowView;
+
+// Every object of the frame, and which of them each draw shows.
+@group(1) @binding(0) var<storage, read> draws: array<DrawUniform>;
+@group(1) @binding(1) var<storage, read> draw_ids: array<u32>;
+var<private> draw_u: DrawUniform;
 @group(2) @binding(0) var albedo_tex: texture_2d<f32>;
-@group(2) @binding(1) var albedo_sampler: sampler;
+@group(2) @binding(1) var normal_tex: texture_2d<f32>;
+@group(2) @binding(2) var orm_tex: texture_2d<f32>;
+@group(2) @binding(3) var emissive_tex: texture_2d<f32>;
+@group(2) @binding(4) var albedo_sampler: sampler;
 
 struct VertexIn {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @builtin(instance_index) inst: u32,
 };
 
 struct ShadowOut {
     @builtin(position) pos: vec4<f32>,
 };
 
+fn shadow_pos(p: vec3<f32>) -> vec4<f32> {
+    let world_p = draw_u.model * vec4<f32>(p, 1.0);
+    var q = shadow_view.view_proj * world_p;
+    if shadow_view.opts.x > 0.5 {
+        q.z = max(q.z, 0.0);
+    }
+    return q;
+}
+
 @vertex
 fn vs_shadow(v: VertexIn) -> ShadowOut {
     var out: ShadowOut;
-    let world_p = draw_u.model * vec4<f32>(v.pos, 1.0);
-    out.pos = cam.light_view_proj * world_p;
+    draw_u = draws[draw_ids[v.inst]];
+    out.pos = shadow_pos(v.pos);
     return out;
+}
+
+struct ShadowAlphaOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) id: u32,
+};
+
+@vertex
+fn vs_shadow_alpha(v: VertexIn) -> ShadowAlphaOut {
+    var out: ShadowAlphaOut;
+    out.id = draw_ids[v.inst];
+    draw_u = draws[out.id];
+    out.pos = shadow_pos(v.pos);
+    out.uv = v.uv;
+    return out;
+}
+
+@fragment
+fn fs_shadow_alpha(in: ShadowAlphaOut) {
+    draw_u = draws[in.id];
+    let a = textureSample(albedo_tex, albedo_sampler, in.uv).a;
+    if a < draw_u.pbr2.w {
+        discard;
+    }
 }
 
 // =============================================================================
@@ -237,6 +304,70 @@ fn vs_sky(@builtin(vertex_index) idx: u32) -> SkyOut {
     return out;
 }
 
+// Night sky of the `cinema` look: deep zenith, Milky Way, round stars and moonlit wisps.
+fn cinema_sky(ray: vec3<f32>, elev: f32, t_sec: f32) -> vec3<f32> {
+    // Hyperrealistic A24/IMAX midnight alpine sky: deep velvety obsidian zenith -> subtle misty indigo horizon + Milky Way + crisp jewel stars!
+    let hor = exp(-max(elev, 0.0) * 8.2);
+    let sky_base = mix(
+        vec3<f32>(0.0005, 0.0012, 0.0038),
+        cam.sky_color.rgb * vec3<f32>(0.55, 0.85, 1.45),
+        hor,
+    ) * max(cam.sky_color.w, 0.25);
+    var col = sky_base;
+
+    if ray.z > 0.015 {
+        // Subtle diagonal Milky Way stardust band
+        let sph_u = atan2(ray.y, ray.x) * 0.159155 + 0.5;
+        let mw_band = exp(-abs(sin((sph_u * 2.0 + ray.z * 0.85 - 0.52) * PI)) * 5.0);
+        let mw_tex = clamp(fbm2(vec2<f32>(sph_u * 14.0, ray.z * 8.0)) - 0.32, 0.0, 1.0);
+        col = col + vec3<f32>(0.009, 0.018, 0.044) * mw_band * mw_tex * smoothstep(0.04, 0.26, ray.z);
+
+        // Multi-scale crisp circular pinpoint stars (high-dynamic-range astronomical sparkle!)
+        let sky_proj = ray.xy / (ray.z + 0.34);
+        var star_col = vec3<f32>(0.0);
+        for (var layer = 0; layer < 3; layer = layer + 1) {
+            let scale = select(select(44.0, 84.0, layer == 1), 148.0, layer == 2);
+            let p_s = sky_proj * scale + vec2<f32>(f32(layer) * 19.3, f32(layer) * 41.7);
+            let cell = floor(p_s);
+            let f = fract(p_s);
+            let rnd = hash22(cell + vec2<f32>(f32(layer) * 7.1, 3.7));
+            let prob = hash21(cell + vec2<f32>(13.9, f32(layer) * 29.3));
+            let thr = select(select(0.942, 0.928, layer == 1), 0.916, layer == 2);
+            if prob > thr {
+                let center = vec2<f32>(0.22) + rnd * 0.56;
+                let d_s = length(f - center);
+                let r_s = select(select(0.115, 0.088, layer == 1), 0.068, layer == 2);
+                let dot_m = smoothstep(r_s, 0.0, d_s);
+                let mag = pow((prob - thr) / (1.0 - thr), 1.65) * select(4.8, 2.2, layer == 2) + 0.45;
+                let tw = 0.85 + 0.15 * sin(t_sec * (1.8 + rnd.x * 2.5) + prob * 90.0);
+                let tint = select(
+                    select(vec3<f32>(0.72, 0.88, 1.0), vec3<f32>(1.0, 0.99, 0.96), rnd.y > 0.34),
+                    vec3<f32>(1.0, 0.86, 0.64),
+                    rnd.y > 0.80,
+                );
+                star_col = star_col + tint * dot_m * dot_m * mag * tw;
+            }
+        }
+        col = col + star_col * smoothstep(0.03, 0.20, ray.z);
+
+        // Drifting ethereal high-altitude moonlit night cirrus wisps catching pale silver lunar rim light!
+        let c_uv = ray.xy / (ray.z + 0.28) * 1.15 + vec2<f32>(t_sec * 0.0085, -t_sec * 0.0025);
+        let cn = fbm2(c_uv * 1.6) * 0.65 + fbm2(c_uv * 3.9 + vec2<f32>(5.1, -3.4)) * 0.35;
+        let wisp = smoothstep(0.56, 0.84, cn) * smoothstep(0.05, 0.22, ray.z) * smoothstep(0.75, 0.24, ray.z);
+        let s_dot_c = max(dot(ray, safe_norm(cam.sun_dir.xyz, vec3<f32>(0.0, -1.0, 0.4))), 0.0);
+        let cloud_silver = mix(vec3<f32>(0.006, 0.012, 0.028), cam.sun_color.rgb * 0.14, safe_pow(s_dot_c, 4.5));
+        col = mix(col, cloud_silver, wisp * 0.44);
+    }
+
+    // Soft ethereal atmospheric lunar corona right behind our 3D cratered Moon
+    if cam.sun_dir.w > 0.05 {
+        let s_dot = max(dot(ray, safe_norm(cam.sun_dir.xyz, vec3<f32>(0.0, 0.0, 1.0))), 0.0);
+        let halo = safe_pow(s_dot, 8.0) * 0.032 + safe_pow(s_dot, 30.0) * 0.085;
+        col = col + cam.sun_color.rgb * halo;
+    }
+    return finite_rgb(col);
+}
+
 @fragment
 fn fs_sky(in: SkyOut) -> MainFragOut {
     let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
@@ -254,6 +385,12 @@ fn fs_sky(in: SkyOut) -> MainFragOut {
     let horizon_col = mix(cam.sky_color.rgb * 1.18, cam.sun_color.rgb * vec3<f32>(1.32, 1.05, 0.86), 0.54);
     var col = mix(zenith_col, mid_col, h_mid);
     col = mix(col, horizon_col, h_low);
+    let day = cam.style.x > 0.5;
+    if day {
+        let blue = cam.sky_color.rgb;
+        col = mix(blue * vec3<f32>(0.42, 0.62, 1.08), blue * vec3<f32>(0.92, 1.02, 1.12), h_mid);
+        col = mix(col, mix(blue, vec3<f32>(1.0), 0.55 * (1.0 - cam.style.z * 0.75)), h_low * h_low);
+    }
 
     // Layered sunlit twilight clouds
     if ray.z > 0.025 {
@@ -261,12 +398,31 @@ fn fs_sky(in: SkyOut) -> MainFragOut {
         let c1 = fbm2(cloud_uv * 1.8);
         let c2 = fbm2(cloud_uv * 3.8 + vec2<f32>(4.2, -2.8));
         let cloud = smoothstep(0.45, 0.78, c1 * 0.65 + c2 * 0.35) * smoothstep(0.025, 0.22, ray.z) * smoothstep(0.86, 0.34, ray.z);
-        let cloud_lit = mix(cam.sky_color.rgb * 1.15, cam.sun_color.rgb * 1.42, h_low * 0.78 + 0.22);
-        col = mix(col, cloud_lit, cloud * 0.42);
+        var cloud_lit = mix(cam.sky_color.rgb * 1.15, cam.sun_color.rgb * 1.42, h_low * 0.78 + 0.22);
+        var cover = cloud * 0.42;
+        if day {
+            // In clear air the clouds take the colour of a night sky instead of glowing white.
+            let night = 1.0 - smoothstep(0.50, 0.85, cam.sky_color.b);
+            cloud_lit = mix(vec3<f32>(1.25), cam.sky_color.rgb * 1.7, cam.style.z * night);
+            cover = cloud * 0.80;
+        }
+        col = mix(col, cloud_lit, cover);
     }
 
-    // Crisp twinkling stars in upper dusk dome
-    if ray.z > 0.14 {
+    // Storm: dark clouds wheeling around a point overhead.
+    let storm = cam.style.y;
+    if storm > 0.0 {
+        let d = ray.xy / (max(ray.z, 0.0) + 0.24);
+        let wind = 2.6 / (length(d) + 0.45) + t_sec * 0.35;
+        let q = vec2<f32>(d.x * cos(wind) - d.y * sin(wind), d.x * sin(wind) + d.y * cos(wind));
+        let n = fbm2(q * 1.5) * 0.62 + fbm2(q * 4.1 + vec2<f32>(3.1, 7.7)) * 0.38;
+        var dark = cam.sky_color.rgb * mix(0.10, 1.25, smoothstep(0.26, 0.80, n));
+        dark = mix(dark, cam.sky_color.rgb * vec3<f32>(1.25, 1.12, 1.05), h_low * h_low * 0.75);
+        col = mix(col, dark, storm);
+    }
+
+    if ray.z > 0.14 && !day && storm < 0.5 {
+        // Crisp twinkling stars in upper dusk dome
         let star_uv = floor(ray.xy / (ray.z + 0.15) * 95.0);
         let sh = hash21(star_uv);
         if sh > 0.985 {
@@ -282,8 +438,14 @@ fn fs_sky(in: SkyOut) -> MainFragOut {
         col = col + cam.sun_color.rgb * halo;
     }
 
+    var sky = finite_rgb(col * max(cam.sky_color.w, 0.20));
+    let cinema = cam.style.w * (1.0 - clamp(storm * 2.0, 0.0, 1.0));
+    if cinema > 0.0 {
+        sky = mix(sky, cinema_sky(ray, elev, t_sec), cinema);
+    }
+
     var out: MainFragOut;
-    out.hdr = vec4<f32>(finite_rgb(col * max(cam.sky_color.w, 0.20)), 80.0);
+    out.hdr = vec4<f32>(sky, 80.0);
     out.gbuf = vec4<f32>(oct_encode(-ray), 0.0, 0.0);
     return out;
 }
@@ -298,15 +460,20 @@ struct MainOut {
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) shadow_coord: vec4<f32>,
+    @location(4) object_pos: vec3<f32>,
+    @location(5) @interpolate(flat) id: u32,
 };
 
 @vertex
 fn vs_main(v: VertexIn) -> MainOut {
     var out: MainOut;
+    out.id = draw_ids[v.inst];
+    draw_u = draws[out.id];
     let world_p = draw_u.model * vec4<f32>(v.pos, 1.0);
     let n = safe_norm((draw_u.normal_mat * vec4<f32>(v.normal, 0.0)).xyz, vec3<f32>(0.0, 0.0, 1.0));
     out.clip_pos = cam.view_proj * world_p;
     out.world_pos = world_p.xyz;
+    out.object_pos = v.pos;
     out.world_normal = n;
     out.uv = v.uv;
     let sp = cam.light_view_proj * vec4<f32>(world_p.xyz + n * 0.018, 1.0);
@@ -456,6 +623,64 @@ fn sample_shadow_pcss(sc: vec4<f32>, pixel_xy: vec2<f32>) -> f32 {
     return mix(1.0, vis, cam.shadow_params.z);
 }
 
+fn cascade_shadow(c: i32, world_p: vec3<f32>, n: vec3<f32>, phi: f32) -> vec2<f32> {
+    // x = light that gets through, y = 1 inside the map, fading at its border.
+    let p = (wide.cascades[c] * vec4<f32>(world_p + (n * 1.7 + normalize(cam.sun_dir.xyz)) * wide.texel[c], 1.0)).xyz;
+    let inside = 1.0 - smoothstep(0.86, 0.98, max(abs(p.x), abs(p.y)));
+    if inside <= 0.0 || p.z >= 1.0 {
+        return vec2<f32>(1.0, 0.0);
+    }
+    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    // About 6 cm of softness, and never less than the texels need.
+    let r = max(1.6 * cam.shadow_params.y, 0.06 * cam.shadow_params.y / wide.texel[c]);
+    var sum = 0.0;
+    for (var i = 0; i < 12; i = i + 1) {
+        sum = sum + textureSampleCompareLevel(far_shadow_tex, shadow_sampler, uv + vogel_disk(i, 12, phi) * r, c, p.z);
+    }
+    return vec2<f32>(sum / 12.0, inside);
+}
+
+// Sun shadow of a large set: the sharp map near the subject, then wider and wider ones.
+fn sun_shadow_wide(sharp: vec4<f32>, world_p: vec3<f32>, n: vec3<f32>, pixel_xy: vec2<f32>) -> f32 {
+    let edge = max(max(abs(sharp.x), abs(sharp.y)), smoothstep(0.9, 1.0, sharp.z));
+    let w = smoothstep(0.80, 0.96, edge);
+    var vis = 1.0;
+    if w < 1.0 {
+        vis = sample_shadow_pcss(sharp, pixel_xy);
+    }
+    if w > 0.0 {
+        let phi = ign(pixel_xy) * 6.2831853;
+        let a = cascade_shadow(0, world_p, n, phi);
+        var beyond = a.x;
+        if a.y < 1.0 {
+            let b = cascade_shadow(1, world_p, n, phi);
+            beyond = mix(mix(1.0, b.x, b.y), a.x, a.y);
+        }
+        vis = mix(vis, mix(1.0, beyond, cam.shadow_params.z), w);
+    }
+    return vis;
+}
+
+const LAMP_NEAR: f32 = 0.1;
+
+fn lamp_shadow(l: Lamp, world_p: vec3<f32>, n: vec3<f32>, pixel_xy: vec2<f32>) -> f32 {
+    let d0 = distance(world_p, l.pos_range.xyz);
+    let to = world_p + n * (0.012 + d0 * 0.005) - l.pos_range.xyz;
+    let dist = length(to);
+    let z = max(max(abs(to.x), max(abs(to.y), abs(to.z))) * 0.996 - 0.01, LAMP_NEAR);
+    let depth = l.pos_range.w / (l.pos_range.w - LAMP_NEAR) * (1.0 - LAMP_NEAR / z);
+    let dir = to / max(dist, 0.0001);
+    let side = normalize(cross(dir, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir.z) > 0.9)));
+    let up = cross(dir, side);
+    let phi = ign(pixel_xy) * 6.2831853;
+    var sum = 0.0;
+    for (var i = 0; i < 9; i = i + 1) {
+        let o = vogel_disk(i, 9, phi) * 0.011;
+        sum = sum + textureSampleCompareLevel(lamp_shadow_tex, shadow_sampler, dir + side * o.x + up * o.y, i32(l.extra.x), depth);
+    }
+    return mix(1.0, sum / 9.0, l.extra.y);
+}
+
 fn compute_contact_ao(world_p: vec3<f32>, n: vec3<f32>) -> f32 {
     if n.z < 0.35 {
         return 1.0;
@@ -496,6 +721,37 @@ fn tangent_frame(n: vec3<f32>) -> mat3x3<f32> {
     let t = normalize(cross(up, n));
     let b = cross(n, t);
     return mat3x3<f32>(t, b, n);
+}
+
+// Per-pixel screen-space cotangent frame for exact OpenGL normal maps on static & skinned GLBs!
+fn cotangent_frame(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>) -> mat3x3<f32> {
+    let dp1 = dpdx(p);
+    let dp2 = dpdy(p);
+    let duv1 = dpdx(uv);
+    let duv2 = dpdy(uv);
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let t = dp2perp * duv1.x + dp1perp * duv2.x;
+    let b = dp2perp * duv1.y + dp1perp * duv2.y;
+    let max_l2 = max(dot(t, t), dot(b, b));
+    if max_l2 < 1e-10 {
+        return tangent_frame(n);
+    }
+    let invmax = inverseSqrt(max_l2);
+    return mat3x3<f32>(t * invmax, b * invmax, n);
+}
+
+// Analytic physical sky-dome specular IBL for realistic reflections on water, wet bark, needles & metals!
+fn eval_sky_ibl(r_dir: vec3<f32>, rough: f32) -> vec3<f32> {
+    let elev = clamp(r_dir.z, -0.2, 1.0);
+    let hor = exp(-max(elev, 0.0) * 4.5);
+    let sky_c = mix(cam.sky_color.rgb * 0.48, cam.sky_color.rgb * 1.45, hor);
+    let gnd_c = cam.ground_color.rgb * 0.45;
+    let env = mix(gnd_c, sky_c, smoothstep(-0.12, 0.14, elev)) * max(cam.sky_color.w, 0.25);
+    let s_dir = safe_norm(cam.sun_dir.xyz, vec3<f32>(0.0, 0.0, 1.0));
+    let lobe_p = mix(96.0, 5.0, rough * rough);
+    let spec_spot = safe_pow(max(dot(r_dir, s_dir), 0.0), lobe_p) * cam.sun_dir.w * mix(0.65, 0.06, rough);
+    return env + cam.sun_color.rgb * spec_spot;
 }
 
 struct SurfEval {
@@ -732,14 +988,21 @@ fn eval_surface(
 
 @fragment
 fn fs_main(in: MainOut) -> MainFragOut {
+    draw_u = draws[in.id];
     var albedo = draw_u.base_color.rgb;
     var alpha = draw_u.base_color.a;
-    if draw_u.pbr.z > 0.5 {
+    let tex_mode = draw_u.pbr.z;
+    let has_albedo_tex = tex_mode > 0.5 && tex_mode < 2.5;
+    let has_emissive_tex = tex_mode > 1.5;
+    if has_albedo_tex {
         let t = textureSample(albedo_tex, albedo_sampler, in.uv);
         albedo = albedo * t.rgb;
         alpha = alpha * t.a;
     }
-    if draw_u.pbr.w > 0.5 {
+    if draw_u.pbr2.w > 0.001 && alpha < draw_u.pbr2.w {
+        discard;
+    }
+    if draw_u.pbr.w > 0.5 && draw_u.pbr.w < 1.5 {
         if alpha < 0.04 {
             discard;
         }
@@ -748,33 +1011,77 @@ fn fs_main(in: MainOut) -> MainFragOut {
     let raw_n = safe_norm(in.world_normal, vec3<f32>(0.0, 0.0, 1.0));
     let to_eye = cam.eye_pos.xyz - in.world_pos;
     let cam_dist = length(to_eye);
+    // Raindrops (alpha 2) right in front of the lens would fill the frame.
+    if draw_u.base_color.a > 1.5 {
+        if cam_dist < 1.7 { discard; }
+        alpha = 1.0;
+    }
     let v = to_eye / max(cam_dist, 0.0001);
-    let metallic = clamp(draw_u.pbr.y, 0.0, 1.0);
-    let sid = i32(draw_u.surface_fx.x + 0.5);
+    var metallic = clamp(draw_u.pbr.y, 0.0, 1.0);
+    // The realistic recipe belongs to models with their own PBR maps and to the `cinema` night.
+    // Everything else keeps the studio look, so earlier episodes render the same.
+    let cinema = cam.style.w;
+    let hd = max(cinema, draw_u.look.x);
+    let is_celestial = draw_u.look.y > 0.5;
+    // An emissive map lights only its own texels: the rest of the surface is shaded as usual.
+    let glow_w = select(draw_u.emissive.w, 0.0, has_emissive_tex && !is_celestial);
+    let rough_min = mix(0.06, 0.05, hd);
+    var rough = clamp(draw_u.pbr.x, rough_min, 0.98);
+    var mat_ao = 1.0;
 
+    // Sample glTF ORM map (`.r` = AO, `.g` = roughness, `.b` = metallic) when present!
+    if draw_u.pbr2.z > 0.5 {
+        let orm = textureSample(orm_tex, albedo_sampler, in.uv);
+        mat_ao = mix(1.0, orm.r, 0.85);
+        rough = clamp(rough * orm.g, rough_min, 0.98);
+        metallic = clamp(metallic * orm.b, 0.0, 1.0);
+    }
+
+    // Sample glTF OpenGL tangent-space Normal Map via exact cotangent frame!
     var n = raw_n;
-    var rough = clamp(draw_u.pbr.x, 0.06, 0.98);
+    if draw_u.pbr2.x > 0.5 {
+        let nm = textureSample(normal_tex, albedo_sampler, in.uv).xyz * 2.0 - vec3<f32>(1.0);
+        let n_ts = normalize(vec3<f32>(nm.x * draw_u.pbr2.y, -nm.y * draw_u.pbr2.y, max(nm.z, 0.05)));
+        let tbn = cotangent_frame(raw_n, in.world_pos, in.uv);
+        n = safe_norm(tbn * n_ts, raw_n);
+    }
+
+    let sid = i32(draw_u.surface_fx.x + 0.5);
     var extra_spec = vec3<f32>(0.0);
     var wrap_rgb = vec3<f32>(0.18);
     var clearcoat = draw_u.surface_fx.w;
     var cloth_sheen = 0.0;
     var ssr_mask = clamp(metallic * (1.0 - rough) * 0.85, 0.0, 0.9);
 
-    if draw_u.pbr.w < 0.5 && draw_u.emissive.w < 0.5 {
-        let se = eval_surface(
+    if draw_u.pbr.w < 0.5 && glow_w < 0.5 && draw_u.pbr2.x < 0.5 {
+        // Moving objects carry their own texture space: evaluate there and rotate the normal back.
+        let anchored = draw_u.surface_fx.y < 0.0;
+        let to_world = mat3x3<f32>(draw_u.model[0].xyz, draw_u.model[1].xyz, draw_u.model[2].xyz);
+        var s_pos = in.world_pos;
+        var s_n = raw_n;
+        var s_v = v;
+        if anchored {
+            s_pos = in.object_pos;
+            s_n = safe_norm(transpose(to_world) * raw_n, raw_n);
+            s_v = safe_norm(transpose(to_world) * v, v);
+        }
+        var se = eval_surface(
             albedo,
-            raw_n,
+            s_n,
             rough,
             clearcoat,
-            in.world_pos,
+            s_pos,
             in.uv,
-            draw_u.pbr.z,
-            v,
+            select(0.0, 1.0, has_albedo_tex),
+            s_v,
             sid,
-            max(draw_u.surface_fx.y, 0.25),
+            max(abs(draw_u.surface_fx.y), 0.25),
             draw_u.surface_fx.z,
             cam.eye_pos.w,
         );
+        if anchored {
+            se.normal = safe_norm((draw_u.normal_mat * vec4<f32>(se.normal, 0.0)).xyz, raw_n);
+        }
         albedo = se.albedo;
         n = se.normal;
         rough = se.rough;
@@ -783,17 +1090,46 @@ fn fs_main(in: MainOut) -> MainFragOut {
         clearcoat = se.clearcoat;
         cloth_sheen = se.cloth_sheen;
         ssr_mask = max(ssr_mask, se.ssr_mask);
+    } else if draw_u.pbr2.x > 0.5 {
+        // Preserve organic BRDF lobes (subsurface foliage/skin, cloth sheen, hair rim) alongside real PBR normal maps!
+        if sid == 11 {
+            wrap_rgb = vec3<f32>(0.24, 0.34, 0.22);
+        } else if sid == 9 {
+            wrap_rgb = vec3<f32>(0.42, 0.26, 0.18);
+        } else if sid == 7 {
+            cloth_sheen = 0.78;
+            wrap_rgb = vec3<f32>(0.24);
+        } else if sid == 6 {
+            clearcoat = 1.0;
+            ssr_mask = 0.96;
+        }
     }
 
-    let f0 = mix(vec3<f32>(0.032), albedo, metallic);
-    let contact_ao = compute_contact_ao(in.world_pos, raw_n);
+    let f0 = mix(vec3<f32>(mix(0.032, 0.036, hd)), albedo, metallic);
+    let contact_ao = compute_contact_ao(in.world_pos, raw_n) * mat_ao;
     var color = vec3<f32>(0.0);
 
     // 1. Primary Key Sun/Moon Light with 4096x4096 PCSS Soft Shadows!
-    if cam.sun_dir.w > 0.001 {
+    if is_celestial {
+        // Raking oblique 3/4 solar light across textured celestial bodies (NASA-LRO cratered Moon!)
+        let l_solar = normalize(vec3<f32>(-0.74, 0.50, 0.44));
+        let ndl = max(dot(n, l_solar), 0.0);
+        // Subtle Lommel-Seeliger lunar regolith scattering + deep dark Mare basalt contrast!
+        let contrast_alb = vec3<f32>(safe_pow(albedo.r, 1.22), safe_pow(albedo.g, 1.22), safe_pow(albedo.b, 1.20));
+        let lunar_diff = contrast_alb * (ndl / (ndl + max(dot(n, v), 0.08) * 0.44 + 0.08)) * vec3<f32>(1.02, 0.99, 0.95) * 1.95;
+        let terminator_rim = smoothstep(0.0, 0.26, ndl);
+        color = color + lunar_diff * (0.14 + 0.86 * terminator_rim);
+    } else if cam.sun_dir.w > 0.001 {
         let l_sun = normalize(cam.sun_dir.xyz);
-        let sh = sample_shadow_pcss(in.shadow_coord, in.clip_pos.xy) * mix(0.42, 1.0, contact_ao);
-        let sh_lit = mix(0.14, 1.0, sh);
+        var sh_sun: f32;
+        if wide.info.z > 0.5 {
+            sh_sun = sun_shadow_wide(in.shadow_coord, in.world_pos, raw_n, in.clip_pos.xy);
+        } else {
+            sh_sun = sample_shadow_pcss(in.shadow_coord, in.clip_pos.xy);
+        }
+        let sh_cast = sh_sun * mix(0.42, 1.0, contact_ao);
+        let sh = mix(sh_cast, 1.0, select(0.0, hd, glow_w > 0.20));
+        let sh_lit = mix(mix(0.14, 0.10, hd), 1.0, sh);
         color = color + pbr_direct_v38(
             n, v, l_sun, cam.sun_color.rgb * cam.sun_dir.w, albedo, rough, metallic, f0, wrap_rgb, clearcoat, cloth_sheen
         ) * sh_lit;
@@ -816,37 +1152,156 @@ fn fs_main(in: MainOut) -> MainFragOut {
         }
     }
 
-    // 3. 6-Axis Directional Indirect Irradiance Probe (Sky Zenith + Warm Sun-Side Bounce + Cool Shadow Fill + Ground Bounce!)
+    // Street lamps of large sets, the nearest ones with their own shadows.
+    let lamp_count = i32(wide.info.x + 0.5);
+    for (var i = 0; i < lamp_count; i = i + 1) {
+        let to_l = wide.lamps[i].pos_range.xyz - in.world_pos;
+        let dist2 = dot(to_l, to_l);
+        let range = wide.lamps[i].pos_range.w;
+        if dist2 < range * range {
+            let dist = sqrt(max(dist2, 0.0001));
+            var rad = wide.lamps[i].color_energy.rgb * (wide.lamps[i].color_energy.w / (1.0 + 0.14 * dist2) * (1.0 - safe_pow(dist / range, 2.8)));
+            if wide.lamps[i].extra.y > 0.001 {
+                rad = rad * lamp_shadow(wide.lamps[i], in.world_pos, raw_n, in.clip_pos.xy);
+            }
+            color = color + pbr_direct_v38(n, v, to_l / dist, rad, albedo, rough, metallic, f0, wrap_rgb, clearcoat, cloth_sheen);
+        }
+    }
+
+    // 3. 6-Axis Directional Indirect Irradiance Probe + Specular Sky-Dome IBL!
     let hemi = n.z * 0.5 + 0.5;
     let sun_side = clamp(dot(n.xy, normalize(cam.sun_dir.xy + vec2<f32>(0.0001))) * 0.5 + 0.5, 0.0, 1.0);
     let side_gi = mix(cam.sky_color.rgb * vec3<f32>(0.85, 0.82, 1.15), cam.sun_color.rgb * vec3<f32>(1.08, 0.95, 0.85), sun_side);
     let base_irr = mix(cam.ground_color.rgb, cam.sky_color.rgb, hemi);
     let ambient_light = mix(base_irr, side_gi, 0.28 * (1.0 - abs(n.z))) * cam.sky_color.w;
     let floor_ao = clamp(0.72 + 0.28 * clamp(in.world_pos.z * 0.85, 0.0, 1.0), 0.72, 1.0);
-    let ambient = albedo * ambient_light * (1.0 - metallic * 0.52) * floor_ao * contact_ao;
+    let ambient = albedo * ambient_light * (1.0 - metallic * mix(0.52, 0.58, hd)) * floor_ao * contact_ao;
 
-    // Creamy twilight rim highlight separating character silhouettes cleanly
+    // Physical Fresnel specular IBL reflection from sky dome (physically attenuated on rough diffuse surfaces!)
+    let n_dot_v = max(dot(n, v), 0.001);
+    let smoothness = clamp(1.0 - rough, 0.0, 1.0);
+    let f_ibl = f0 + (max(vec3<f32>(smoothness), f0) - f0) * safe_pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 4.5);
+    let spec_ibl = eval_sky_ibl(reflect(-v, n), rough) * f_ibl * safe_pow(smoothness, 2.3) * contact_ao * hd;
+
+    // Creamy rim highlight separating character & pine silhouettes cleanly
     let rim = safe_pow(clamp(1.0 - dot(n, v), 0.0, 1.0), 3.0) * 0.15;
     let rim_tint = mix(cam.sky_color.rgb * 1.05, cam.sun_color.rgb * 1.05, 0.40);
     let rim_col = rim_tint * max(cam.sky_color.w, 0.25) * rim * (1.0 - rough * 0.45);
 
-    color = color + ambient + rim_col + extra_spec + draw_u.emissive.rgb;
+    var em_rgb = draw_u.emissive.rgb;
+    if has_emissive_tex {
+        em_rgb = em_rgb * textureSample(emissive_tex, albedo_sampler, in.uv).rgb * select(1.0, 0.22, is_celestial);
+    }
 
-    // 4. Layered Atmospheric Twilight Distance Mist
-    if cam.fog_params.z > 0.001 && draw_u.emissive.w < 0.75 {
+    if is_celestial {
+        // Celestial body: solar crater lighting + subtle deep-blue Earthshine on dark terminator limb!
+        let earthshine = albedo * vec3<f32>(0.022, 0.038, 0.075) + em_rgb * 0.55;
+        let limb = safe_pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 4.0) * vec3<f32>(0.42, 0.58, 0.88) * 0.38;
+        color = color + earthshine + limb;
+    } else {
+        color = color + ambient + spec_ibl + rim_col + extra_spec + em_rgb;
+    }
+
+    // 4. Layered Atmospheric Twilight / Moonlit Mist (skip luminous celestial bodies!)
+    if cam.fog_params.z > 0.001 && glow_w < 0.75 {
         let d_over = max(cam_dist - cam.fog_params.x, 0.0);
-        let h_atten = exp(-max(in.world_pos.z - 0.5, 0.0) * 0.032);
-        let fog_f = clamp((1.0 - exp(-d_over * cam.fog_params.y)) * h_atten, 0.0, cam.fog_params.z);
-        let fog_col = mix(cam.sky_color.rgb * 1.06, cam.sun_color.rgb * 1.04, 0.36) * max(cam.sky_color.w, 0.28);
+        let h_atten = exp(-max(in.world_pos.z - 0.5, 0.0) * mix(0.032, 0.11, cinema));
+        let fog_f = clamp((1.0 - exp(-d_over * cam.fog_params.y)) * h_atten, 0.0, cam.fog_params.z) * select(1.0, 1.0 - hd, glow_w >= 0.20);
+        let fog_col = mix(
+            mix(cam.sky_color.rgb * 1.06, cam.sun_color.rgb * 1.04, 0.36) * max(cam.sky_color.w, 0.28),
+            mix(cam.sky_color.rgb * 1.15, cam.sun_color.rgb * 0.22, 0.35) * max(cam.sky_color.w, 0.30),
+            cinema,
+        );
         color = mix(color, fog_col, fog_f);
     }
 
-    let out_a = select(clamp(cam_dist, 0.15, 80.0), alpha, draw_u.pbr.w > 0.5);
-    let surf_class = select(select(1.0, 2.0, ssr_mask > 0.35), 0.0, draw_u.emissive.w > 0.65);
+    let is_blend = draw_u.pbr.w > 0.5;
+    let fres_alpha = select(alpha, clamp(alpha + safe_pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 3.0) * 0.55, 0.08, 0.96), draw_u.pbr.w > 1.5);
+    let out_a = select(clamp(cam_dist, 0.15, 80.0), fres_alpha, is_blend);
+    let surf_class = select(select(1.0, 2.0, ssr_mask > 0.35), 0.0, glow_w > mix(0.65, 0.20, hd));
 
     var out: MainFragOut;
     out.hdr = vec4<f32>(finite_rgb(color), out_a);
     out.gbuf = vec4<f32>(oct_encode(n), ssr_mask, surf_class);
+    return out;
+}
+
+// =============================================================================
+// FIRE AND ENERGY (flames.rs): base_color = middle + cover, emissive = heart + brightness, pbr = outside
+// =============================================================================
+
+struct FlameOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    // x = age + seed, y = opacity, z = 0 flame, 1 halo, 2 spark, 3 arc, 4 floor ring
+    @location(1) @interpolate(flat) data: vec3<f32>,
+    @location(2) @interpolate(flat) id: u32,
+};
+
+@vertex
+fn vs_flame(v: VertexIn) -> FlameOut {
+    var out: FlameOut;
+    out.pos = cam.view_proj * vec4<f32>(v.pos, 1.0);
+    out.uv = v.uv;
+    out.data = v.normal;
+    out.id = draw_ids[v.inst];
+    return out;
+}
+
+@fragment
+fn fs_flame(in: FlameOut) -> MainFragOut {
+    draw_u = draws[in.id];
+    let mid = draw_u.base_color.rgb;
+    let cover = draw_u.base_color.a;
+    let core = draw_u.emissive.rgb;
+    let edge = draw_u.pbr.rgb;
+    let bright = draw_u.emissive.w;
+    var col = vec3<f32>(0.0);
+    var a = 0.0;
+    if in.data.z > 3.5 {
+        // Rings of energy running outwards over the floor.
+        let r = length(in.uv);
+        let turn = atan2(in.uv.y, in.uv.x);
+        let t = cam.eye_pos.w;
+        let torn = fbm2(vec2<f32>(cos(turn), sin(turn)) * 2.4 + vec2<f32>(t * 0.9, -t * 0.7)) - 0.47;
+        let wave = fract(r * 1.7 - t * 1.5 + torn * 0.5);
+        let line = smoothstep(0.62, 0.92, wave) * smoothstep(1.0, 0.95, wave);
+        let fade = smoothstep(1.0, 0.45, r) * smoothstep(0.10, 0.30, r);
+        a = clamp((line * 0.9 + 0.16) * fade * in.data.x, 0.0, 1.0);
+        col = mix(edge, mix(mid, core, 0.35), line) * bright * a;
+    } else if in.data.z > 2.5 {
+        let x = abs(in.uv.x);
+        a = pow(1.0 - x, 2.0) * in.data.x;
+        col = mix(mid, core, smoothstep(0.75, 0.35, x)) * bright * 1.5 * a;
+    } else if in.data.z > 1.5 {
+        let r = length(in.uv);
+        a = smoothstep(1.0, 0.3, r) * smoothstep(0.0, 0.25, in.data.x);
+        col = mix(mid, core, 0.6) * bright * 1.5 * a;
+    } else if in.data.z > 0.5 {
+        let r = min(length(in.uv), 1.0);
+        let g = (1.0 - r) * (1.0 - r);
+        col = mix(edge, mid, g) * g * in.data.x * bright * 1.4;
+        a = g * in.data.x * 0.5;
+    } else {
+        let seed = in.data.x * 91.0;
+        let t = cam.eye_pos.w;
+        let y = in.uv.y;
+        // Two noises climbing at different speeds: big licks and torn edges.
+        let big = fbm2(vec2<f32>(in.uv.x * 0.9 + seed, y * 1.5 - t * 1.9 + seed * 1.7)) - 0.47;
+        let fine = fbm2(vec2<f32>(in.uv.x * 2.6 - seed, y * 3.4 - t * 3.6)) - 0.47;
+        let x = in.uv.x + big * 1.9 * y;
+        let shape = pow(max(1.0 - y, 0.0), 0.85) * smoothstep(-0.10, 0.30, y) * 0.86;
+        let d = shape - abs(x) - fine * (0.35 + 0.75 * y);
+        // The foot melts into the flames around it.
+        let foot = smoothstep(0.0, 0.34, y);
+        let heat = clamp(d * 1.15, 0.0, 1.0) * (1.0 - 0.55 * y);
+        a = smoothstep(0.0, 0.26, d) * foot * in.data.y;
+        col = mix(edge, mid, smoothstep(0.04, 0.42, heat));
+        col = mix(col, core, smoothstep(0.40, 0.95, heat)) * mix(0.62, 1.0, heat) * bright * a;
+    }
+    var out: MainFragOut;
+    out.hdr = vec4<f32>(finite_rgb(col) * cover, a * cover);
+    out.gbuf = vec4<f32>(0.0);
     return out;
 }
 
@@ -1043,7 +1498,8 @@ fn fs_volumetric(in: FullscreenOut) -> @location(0) vec4<f32> {
 
     let jitter = ign(in.pos.xy + vec2<f32>(3.7, 19.3));
     let sun_l = normalize(cam.sun_dir.xyz);
-    let phase = hg_phase(dot(ray_dir, sun_l), 0.58);
+    let cinema = cam.style.w;
+    let phase = hg_phase(dot(ray_dir, sun_l), mix(0.58, 0.42, cinema));
     let steps = 16;
     let step_len = max_d / f32(steps);
 
@@ -1054,8 +1510,12 @@ fn fs_volumetric(in: FullscreenOut) -> @location(0) vec4<f32> {
     for (var s = 0; s < steps; s = s + 1) {
         let t = (f32(s) + jitter) * step_len;
         let p = cam.eye_pos.xyz + ray_dir * t;
-        // Height-layered valley mist density (richer near street/river, airy overhead!)
-        let density = 0.022 * exp(-max(p.z - 0.8, 0.0) * 0.15) + 0.006;
+        // Height-layered valley mist density (richer near forest floor/stream, crisp clear night sky overhead!)
+        let density = mix(
+            0.022 * exp(-max(p.z - 0.8, 0.0) * 0.15) + 0.006,
+            0.011 * exp(-max(p.z - 0.5, 0.0) * 0.24) + 0.0012,
+            cinema,
+        );
 
         // 1) Shadow-Map-Occluded Directional Sun/Moon Volumetric God Rays!
         if cam.sun_dir.w > 0.25 {
@@ -1077,12 +1537,28 @@ fn fs_volumetric(in: FullscreenOut) -> @location(0) vec4<f32> {
             let rad = max(pl.pos_radius.w, 1.5);
             if dist2 < rad * rad * 1.4 {
                 let att = 1.0 / (1.0 + 0.55 * dist2);
-                point_scatter = point_scatter + pl.color_energy.rgb * (pl.color_energy.w * att * density * step_len * 0.36);
+                point_scatter = point_scatter + pl.color_energy.rgb * (pl.color_energy.w * att * density * step_len * mix(0.36, 0.10, cinema));
             }
         }
     }
 
-    let total_vol = min((sun_scatter * 0.72 + point_scatter * 0.64) * vol_str, vec3<f32>(0.42));
+    // The same halos around street lamps, integrated in closed form: they are many and small.
+    let halo_count = i32(wide.info.y + 0.5);
+    let d_halo = clamp(textureSampleLevel(post_tex0, post_sampler, in.uv, 0.0).a, 0.2, 80.0);
+    for (var i = 0; i < halo_count; i = i + 1) {
+        let l = wide.lamps[i];
+        let to_l = l.pos_range.xyz - cam.eye_pos.xyz;
+        let mid = dot(to_l, ray_dir);
+        let k = sqrt(1.0 + 0.55 * max(dot(to_l, to_l) - mid * mid, 0.0));
+        let s = 0.7416;
+        let seen = (atan(s * (d_halo - mid) / k) - atan(s * (0.2 - mid) / k)) / (s * k);
+        point_scatter = point_scatter + l.color_energy.rgb * (l.color_energy.w * l.extra.z * max(seen, 0.0) * 0.016 * mix(0.36, 0.10, cinema));
+    }
+
+    let vol_cap = mix(vec3<f32>(0.42), vec3<f32>(0.032), cinema);
+    // Keep upper midnight starry sky crystal-clear (attenuate volumetric mist sharply above the forest canopy!)
+    let sky_clear = mix(1.0, select(1.0, exp(-max(ray_dir.z, 0.0) * 11.0), d_scene > 34.0), cinema);
+    let total_vol = min((sun_scatter * mix(0.72, 0.22, cinema) + point_scatter * mix(0.64, 0.12, cinema)) * vol_str * sky_clear, vol_cap);
     return vec4<f32>(total_vol, 1.0);
 }
 
@@ -1110,7 +1586,9 @@ fn fs_lighting_composite(in: FullscreenOut) -> @location(0) vec4<f32> {
     if d0 < 38.0 && g0.a >= 0.25 {
         let daylight = smoothstep(0.60, 0.85, cam.sky_color.b) * smoothstep(1.50, 1.90, cam.sun_dir.w);
         let shadow_tint = mix(vec3<f32>(0.54, 0.48, 0.76), vec3<f32>(0.76, 0.78, 0.86), daylight);
-        let ao_tint = mix(shadow_tint, vec3<f32>(1.0), gi.a);
+        // Sets marked `day` keep neutral shadows whatever the colour of their sky.
+        let day_tint = mix(shadow_tint, vec3<f32>(0.74, 0.74, 0.77), step(0.5, cam.style.x));
+        let ao_tint = mix(day_tint, vec3<f32>(1.0), gi.a);
         col = col * ao_tint + gi.rgb;
     }
 
@@ -1273,10 +1751,10 @@ fn fs_taa(in: FullscreenOut) -> @location(0) vec4<f32> {
 fn fs_dof(in: FullscreenOut) -> @location(0) vec4<f32> {
     let inv_res = post_u.dir_and_thresh.xy;
     let focus_d = max(post_u.dir_and_thresh.z, 1.5);
-    let dof_str = post_u.dir_and_thresh.w;
-
     let c0 = textureSample(post_tex0, post_sampler, in.uv);
     let d0 = clamp(c0.a, 0.2, 80.0);
+    // The cinema night keeps its stars and far trees sharp.
+    let dof_str = post_u.dir_and_thresh.w * select(1.0, 1.0 - cam.style.w, d0 >= 28.0);
     var col = c0.rgb;
 
     if dof_str > 0.01 {
@@ -1346,28 +1824,62 @@ fn aces_filmic(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Blender / OpenColorIO AgX highlight-preserving cinema curve converted back to linear for Rgba8UnormSrgb!
+fn agx_filmic(val: vec3<f32>) -> vec3<f32> {
+    let agx_in = mat3x3<f32>(
+        vec3<f32>(0.84247906, 0.04232824, 0.04237565),
+        vec3<f32>(0.07843360, 0.87846864, 0.07843360),
+        vec3<f32>(0.07922375, 0.07916613, 0.87914297),
+    );
+    let agx_out = mat3x3<f32>(
+        vec3<f32>( 1.1968790, -0.0528969, -0.0529716),
+        vec3<f32>(-0.0980209,  1.1519031, -0.0980435),
+        vec3<f32>(-0.0990297, -0.0989612,  1.1510737),
+    );
+    var x = max(agx_in * max(val, vec3<f32>(1e-6)), vec3<f32>(1e-6));
+    x = clamp((log2(x) + 12.47393) / 16.5, vec3<f32>(0.0), vec3<f32>(1.0));
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    let y = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+    let srgb_out = clamp(agx_out * clamp(y, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.0), vec3<f32>(1.0));
+    // Convert AgX sRGB display output back to linear so hardware Rgba8UnormSrgb encodes ONCE (velvety deep blacks!)
+    return vec3<f32>(safe_pow(srgb_out.r, 2.2), safe_pow(srgb_out.g, 2.2), safe_pow(srgb_out.b, 2.2));
+}
+
+// Adaptive cinema grade: lush lavender shadows at twilight, clean bright neutral-sky shadows in anime daylight!
+fn studio_grade(c: vec3<f32>) -> vec3<f32> {
+    let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let sh_mask = safe_pow(clamp(1.0 - luma, 0.0, 1.0), 2.2);
+    let hi_mask = safe_pow(clamp(luma, 0.0, 1.0), 1.6);
+    let daylight = smoothstep(0.60, 0.85, cam.sky_color.b) * smoothstep(1.50, 1.90, cam.sun_dir.w);
+    let sh_tint = mix(vec3<f32>(0.012, 0.004, 0.034), vec3<f32>(0.003, 0.006, 0.014), daylight);
+    var mapped = c + mix(sh_tint, vec3<f32>(0.002, 0.002, 0.003), step(0.5, cam.style.x)) * sh_mask;
+    mapped = mapped * mix(vec3<f32>(1.0), vec3<f32>(1.035, 1.010, 0.975), hi_mask);
+    let lum2 = dot(mapped, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return clamp(mix(vec3<f32>(lum2), mapped, 1.12), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Subtle cinema night split-grade: cool obsidian shadows, clean silver highlights and film grain.
+fn cinema_grade(c: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
+    let sh_mask = safe_pow(clamp(1.0 - dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0), 2.2);
+    let grain = (ign(px + vec2<f32>(cam.eye_pos.w * 47.0, cam.eye_pos.w * 83.0)) - 0.5) * 0.011;
+    return clamp(c + vec3<f32>(0.001, 0.003, 0.009) * sh_mask + vec3<f32>(grain), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 @fragment
 fn fs_tonemap(in: FullscreenOut) -> @location(0) vec4<f32> {
     let hdr = finite_rgb(textureSample(post_tex0, post_sampler, in.uv).rgb) * post_u.tone.x;
     let bloom = finite_rgb(textureSample(post_tex1, post_sampler, in.uv).rgb) * post_u.dir_and_thresh.w;
-    var mapped = aces_filmic(hdr + bloom);
-
-    let luma = dot(mapped, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let sh_mask = safe_pow(clamp(1.0 - luma, 0.0, 1.0), 2.2);
-    let hi_mask = safe_pow(clamp(luma, 0.0, 1.0), 1.6);
-    // Adaptive cinema grade: lush lavender shadows at twilight, clean bright neutral-sky shadows in anime daylight!
-    let daylight = smoothstep(0.60, 0.85, cam.sky_color.b) * smoothstep(1.50, 1.90, cam.sun_dir.w);
-    let sh_tint = mix(vec3<f32>(0.012, 0.004, 0.034), vec3<f32>(0.003, 0.006, 0.014), daylight);
-    mapped = mapped + sh_tint * sh_mask;
-    mapped = mapped * mix(vec3<f32>(1.0), vec3<f32>(1.035, 1.010, 0.975), hi_mask);
-
-    let lum2 = dot(mapped, vec3<f32>(0.2126, 0.7152, 0.0722));
-    mapped = clamp(mix(vec3<f32>(lum2), mapped, 1.12), vec3<f32>(0.0), vec3<f32>(1.0));
+    let cinema = cam.style.w;
+    var mapped = studio_grade(aces_filmic(hdr + bloom));
+    if cinema > 0.0 {
+        mapped = mix(mapped, cinema_grade(agx_filmic(hdr + bloom), in.pos.xy), cinema);
+    }
 
     let vig_str = post_u.tone.z;
     if vig_str > 0.001 {
         let d = (in.uv - vec2<f32>(0.5, 0.5)) * vec2<f32>(1.32, 1.12);
-        let vig = 1.0 - clamp(dot(d, d) * vig_str, 0.0, 0.17);
+        let vig = 1.0 - clamp(dot(d, d) * vig_str, 0.0, mix(0.17, 0.28, cinema));
         mapped = mapped * vig;
     }
 

@@ -196,28 +196,15 @@ pub fn eval_pendulum_sway(seed: f32, t_sec: f32, wind: StageWind) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
     use xrust3d_core::plan::ActorPose;
 
     fn sample_running_actor() -> ResolvedActor {
-        ResolvedActor {
-            name: "IscoRunner".into(),
-            kind: "star_isco".into(),
-            set: "PuebloLluvia".into(),
-            loc: [0.0, 0.0, 0.0],
-            yaw: -90.0,
-            size: 1.0,
-            window: None,
-            opts: HashMap::new(),
-            anchors: HashMap::new(),
-            faces: vec![],
-            poses: vec![
-                (0, ActorPose { loc: Some([4.0, 0.0, 0.0]), yaw: Some(-90.0), ..Default::default() }),
-                (20, ActorPose { loc: Some([0.0, 0.0, 0.0]), yaw: Some(-90.0), ..Default::default() }),
-                (35, ActorPose { loc: Some([-3.0, 0.0, 0.0]), yaw: Some(45.0), ..Default::default() }),
-            ],
-            props: vec![],
-        }
+        let at = |loc: [f64; 3], yaw: f64| ActorPose { loc: Some(loc), yaw: Some(yaw), ..Default::default() };
+        let mut a = crate::anim::test_actor();
+        a.name = "IscoRunner".into();
+        a.kind = "star_isco".into();
+        a.poses = vec![(0, at([4.0, 0.0, 0.0], -90.0)), (20, at([0.0; 3], -90.0)), (35, at([-3.0, 0.0, 0.0], 45.0))];
+        a
     }
 
     #[test]

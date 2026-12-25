@@ -11,6 +11,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 hound.workspace = true
+image.workspace = true
 serde.workspace = true
 xrust3d-audio.workspace = true
 xrust3d-blender.workspace = true

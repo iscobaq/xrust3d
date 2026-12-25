@@ -1,4 +1,5 @@
 use crate::ayudas::{AnchorTrackFile, CompiledTrack};
+use crate::motion::ActionKind;
 use crate::plan::{ActorPose, ResolvedActor, ResolvedShot, SceneIr};
 use anyhow::Result;
 use serde::Serialize;
@@ -60,6 +61,22 @@ fn eval_actor_loc(actor: &ResolvedActor, f: u32) -> [f64; 3] {
         }
     }
     actor.loc
+}
+
+/// Animated `scale` multiplier at frame `f`.
+fn eval_actor_scale(actor: &ResolvedActor, f: u32) -> f64 {
+    let keys: Vec<(u32, f64)> = actor.poses.iter().filter_map(|(k, p)| p.scale.map(|s| (*k, s))).collect();
+    let Some(first) = keys.first() else { return 1.0 };
+    if f <= first.0 {
+        return first.1;
+    }
+    for w in keys.windows(2) {
+        if f <= w[1].0 {
+            let t = (f - w[0].0) as f64 / (w[1].0 - w[0].0).max(1) as f64;
+            return w[0].1 + (w[1].1 - w[0].1) * t;
+        }
+    }
+    keys[keys.len() - 1].1
 }
 
 fn actor_visible_at(actor: &ResolvedActor, f: u32) -> bool {
@@ -249,6 +266,30 @@ pub fn audit_scene_coherence(ir: &SceneIr) -> CoherenceReport {
                     message: format!(
                         "'{}' desliza {:.2}m (f{f0}..f{f1}) sin animar piernas (`legs`)",
                         actor.name, horiz
+                    ),
+                });
+            }
+        }
+    }
+
+    // ---------- GATE C5: a knock must be able to touch its target ----------
+    for actor in &ir.actors {
+        for act in &actor.actions {
+            let (ActionKind::Knock, Some(t)) = (act.kind, act.target) else { continue };
+            let f = act.at + act.frames / 2;
+            let size = actor.size * eval_actor_scale(actor, f);
+            let loc = eval_actor_loc(actor, f);
+            let shoulder = [loc[0], loc[1], loc[2] + 1.68 * size];
+            let dist = len3(sub3(t, shoulder));
+            // Arm (0.83) + shoulder half-width (0.635) in any direction + torso lean.
+            if dist > 1.22 * size {
+                rep.issues.push(CoherenceIssue {
+                    gate: "C5_OUT_OF_REACH".into(),
+                    severity: "WARN".into(),
+                    frame: act.at,
+                    message: format!(
+                        "'{}' no alcanza el punto que golpea: está a {:.2}m del hombro. Acércalo o mueve `target`",
+                        actor.name, dist
                     ),
                 });
             }

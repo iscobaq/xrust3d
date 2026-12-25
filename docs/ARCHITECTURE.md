@@ -61,7 +61,18 @@ flowchart TD
 
 ---
 
-## 5. Native MCP Server (`crates/xrust3d-cli/src/mcp.rs`)
+## 5. Moving Objects and the Articulated Rig
+
+- **`rig.rs`**: splits each limb mesh at the elbow/knee and closes the cut with a cylinder that follows the limb's outline; two-bone IK, distance-driven gait, knock and kneel. Only runs for `rig: "articulated"`, so one-piece actors keep their exact output.
+- **`models.rs`**: primitives to meshes with object-space procedural surfaces (a texture never swims when its object moves), plus Voronoi fracture into closed chunks.
+- **`batch.rs`**: every copy is an instance. Copies that never move are uploaded once per scene; frustum culling and, for crowds only, lighter meshes pick what each view draws.
+- **`shade.rs`**: opt-in lighting for large sets: two texel-snapped far cascades (`shadow_reach`) and up to 256 lamps, the nearest six with cube shadows (`lamp`). A plan without them renders as before.
+- **`live.rs`** and `xrust3d-cli/src/vivo.rs`: the live view. One render thread, a server bound to 127.0.0.1 and a single page; files are watched by modification time.
+- **`objects.rs`**: growth, layouts and swarms are closed-form functions of the frame. Rigid bodies run once in Rapier (`enhanced-determinism`, 4 substeps) when the scene is built and are replayed from two samples per frame, so `--board`, `preview` and full renders agree.
+
+---
+
+## 6. Native MCP Server (`crates/xrust3d-cli/src/mcp.rs`)
 
 - Speaks standard JSON-RPC 2.0 over `stdio`.
 - Fast read/validation commands execute directly in-process; GPU rendering commands spawn isolated child invocations of the `xrust3d` binary with captured output so rendering logs never interfere with the JSON-RPC `stdout` transport.

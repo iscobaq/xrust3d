@@ -1,11 +1,12 @@
+use crate::rig;
 use crate::ik::{solve_foot_grounding, solve_hand_aim_ik, solve_head_look_at};
 use glam::{Mat4, Vec3, Vec4};
-use xrust3d_core::plan::{ActorPose, ResolvedActor, ResolvedShot, ResolvedStageProp, StagePropPose};
+use xrust3d_core::plan::{ActorPose, ResolvedActor, ResolvedShot, ResolvedStageProp, Rig, StagePropPose};
 use std::f32::consts::PI;
 
 /// Quintic S-curve `t³(t(6t - 15) + 10)` — silky zero-jerk acceleration & settle.
 #[inline]
-fn smootherstep(t: f32) -> f32 {
+pub(crate) fn smootherstep(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
@@ -35,7 +36,7 @@ fn pose_ease(u: f32, dt: f32) -> f32 {
 }
 
 /// Deterministic actor phase offset in `[0, 2π)` from actor name.
-fn name_phase(name: &str) -> f32 {
+pub(crate) fn name_phase(name: &str) -> f32 {
     let mut h: u32 = 2166136261;
     for b in name.as_bytes() {
         h ^= *b as u32;
@@ -54,7 +55,7 @@ fn shortest_deg_delta(from: f32, to: f32) -> f32 {
 /// Monotone-clamped cubic Hermite spline for continuous 3D paths (`loc`, camera `eye`/`target`).
 /// Maintains continuous velocity across middle keyframes (no robotic stop-and-go!) while
 /// guaranteeing zero rubber-banding overshoot at holds, reversals, or cut teleports (`dt <= 2`).
-fn eval_spline_vec3(pts: &[(f32, [f32; 3])], frame_f: f32, default: [f32; 3]) -> [f32; 3] {
+pub(crate) fn eval_spline_vec3(pts: &[(f32, [f32; 3])], frame_f: f32, default: [f32; 3]) -> [f32; 3] {
     let n = pts.len();
     if n == 0 {
         return default;
@@ -166,7 +167,7 @@ where
     }
 }
 
-fn eval_pose_vec2<T, F>(keys: &[(u32, T)], frame_f: f32, default: [f32; 2], extract: F) -> [f32; 2]
+pub(crate) fn eval_pose_vec2<T, F>(keys: &[(u32, T)], frame_f: f32, default: [f32; 2], extract: F) -> [f32; 2]
 where
     F: Fn(&T) -> Option<[f64; 2]>,
 {
@@ -266,6 +267,27 @@ pub struct EvalActorPose {
     pub arm_r: [f32; 3],
     pub legs: [f32; 2],
     pub foot_lift: [f32; 2],
+    /// `size` of the actor times its animated `scale`.
+    pub size: f32,
+    /// Flexion in degrees `[L, R]`; always zero on the one-piece rig.
+    pub elbows: [f32; 2],
+    pub knees: [f32; 2],
+    /// How much of the pose is the articulated walk/run cycle, and how far it lowers the hips (m).
+    pub gait: f32,
+    pub gait_drop: f32,
+    /// Offset of each shoulder `[L, R]`: slim torsos bring it in and raised articulated arms slide it.
+    pub shoulders: [Vec3; 2],
+    pub build: rig::Build,
+}
+
+/// Actor size at `frame_f`, including the animated `scale` track.
+pub fn eval_actor_size(spec: &ResolvedActor, frame_f: f32) -> f32 {
+    let base = spec.size as f32;
+    if spec.poses.iter().all(|(_, p)| p.scale.is_none()) {
+        return base;
+    }
+    let k = eval_pose_vec3(&spec.poses, frame_f, [1.0; 3], |p: &ActorPose| p.scale.map(|s| [s; 3]));
+    base * k[0].max(1e-3)
 }
 
 /// Evaluate base kinematic actor pose without terrain IK (used internally by secondary physics).
@@ -285,20 +307,25 @@ pub fn eval_actor_pose_ik(
     ik_enabled: bool,
 ) -> EvalActorPose {
     let mut p = eval_actor_pose(spec, frame_f, shot_start_f);
+    if spec.rig == Rig::Articulated {
+        // Floor contact is part of this rig, not an optional extra.
+        rig::ground(&mut p, spec, stage_components);
+    }
     if !ik_enabled {
         return p;
     }
 
     // 1) Terrain-aware Grounded Foot IK (locks shoes cleanly onto thresholds, rugs, bridge camber!)
     // Skipped automatically while actor is tumbling or lying flat on the floor (`root_rot > 25 deg`).
-    if p.root_rot[0].abs() < 25.0 && p.root_rot[1].abs() < 25.0 {
+    let size = p.size;
+    if spec.rig == Rig::R6 && p.root_rot[0].abs() < 25.0 && p.root_rot[1].abs() < 25.0 {
         let foot = solve_foot_grounding(
             stage_components,
             p.loc,
             p.yaw,
             p.legs,
             p.foot_lift,
-            spec.size as f32,
+            size * p.build.leg,
         );
         p.loc.z += foot.pelvis_z_delta;
         p.torso[1] += foot.hip_roll_deg * 0.55;
@@ -333,22 +360,26 @@ pub fn eval_actor_pose_ik(
     };
 
     // 2) Hand-Reach Aim IK (left & right)
-    if let Some(tgt_r) = eval_opt_target(|ap| ap.hand_r_target) {
-        let ik_r = solve_hand_aim_ik(p.loc, p.yaw, p.torso, spec.size as f32, true, tgt_r, 0.92);
-        p.arm_r = ik_r.arm_rot;
-        p.torso[0] += ik_r.torso_assist[0];
-        p.torso[2] += ik_r.torso_assist[2];
-    }
-    if let Some(tgt_l) = eval_opt_target(|ap| ap.hand_l_target) {
-        let ik_l = solve_hand_aim_ik(p.loc, p.yaw, p.torso, spec.size as f32, false, tgt_l, 0.92);
-        p.arm_l = ik_l.arm_rot;
-        p.torso[0] += ik_l.torso_assist[0] * 0.5;
-        p.torso[2] += ik_l.torso_assist[2] * 0.5;
+    if spec.rig == Rig::Articulated {
+        rig::hands(&mut p, spec, frame_f);
+    } else {
+        if let Some(tgt_r) = eval_opt_target(|ap| ap.hand_r_target) {
+            let ik_r = solve_hand_aim_ik(p.loc, p.yaw, p.torso, size, p.build, true, tgt_r, 0.92);
+            p.arm_r = ik_r.arm_rot;
+            p.torso[0] += ik_r.torso_assist[0];
+            p.torso[2] += ik_r.torso_assist[2];
+        }
+        if let Some(tgt_l) = eval_opt_target(|ap| ap.hand_l_target) {
+            let ik_l = solve_hand_aim_ik(p.loc, p.yaw, p.torso, size, p.build, false, tgt_l, 0.92);
+            p.arm_l = ik_l.arm_rot;
+            p.torso[0] += ik_l.torso_assist[0] * 0.5;
+            p.torso[2] += ik_l.torso_assist[2] * 0.5;
+        }
     }
 
     // 3) Head Look-At IK
     if let Some(look_tgt) = eval_opt_target(|ap| ap.look_at) {
-        let look_rot = solve_head_look_at(p.loc, p.yaw, p.torso, spec.size as f32, look_tgt);
+        let look_rot = solve_head_look_at(p.loc, p.yaw, p.torso, size, p.build, look_tgt);
         p.head[0] = p.head[0] * 0.25 + look_rot[0] * 0.75;
         p.head[2] = p.head[2] * 0.25 + look_rot[2] * 0.75;
     }
@@ -401,7 +432,8 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
 
     let mut foot_lift = [0.0; 2];
     // Keep an explicit kick, crouch, or knockdown tumble intact without triggering walk cycle.
-    if upright_w > 0.5 && loc_pts.len() >= 2 && loc.z.abs() < 0.08 && legs[0].abs() < 8.0 && legs[1].abs() < 8.0 {
+    let size = eval_actor_size(spec, frame_f);
+    if spec.rig == Rig::R6 && upright_w > 0.5 && loc_pts.len() >= 2 && loc.z.abs() < 0.08 && legs[0].abs() < 8.0 && legs[1].abs() < 8.0 {
         let fa = (frame_f - 0.5).max(shot_start_f);
         let fb = frame_f + 0.5;
         let dtf = (fb - fa).max(0.25);
@@ -431,7 +463,7 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
                 * smootherstep(1.0 - legs[0].abs().max(legs[1].abs()) / 8.0)
                 * smootherstep(1.0 - loc.z.abs() / 0.08);
             let run = smootherstep((horiz_speed - 1.8) / 2.0);
-            let size = (spec.size as f32).max(0.1);
+            let size = size.max(0.1);
             let phase = dist * (2.0 * PI / (2.02 * size)) + phi;
             let facing = Vec3::new(yaw.to_radians().sin(), -yaw.to_radians().cos(), 0.0);
             let along = (pb - pa).normalize_or_zero().dot(facing);
@@ -472,7 +504,7 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
         }
     }
 
-    EvalActorPose {
+    let mut pose = EvalActorPose {
         loc,
         yaw,
         root_rot,
@@ -483,7 +515,18 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
         arm_r,
         legs,
         foot_lift,
+        size,
+        elbows: [0.0; 2],
+        knees: [0.0; 2],
+        gait: 0.0,
+        gait_drop: 0.0,
+        shoulders: [1.0, -1.0].map(|s| Vec3::X * s * crate::isco::shoulder_inset(&spec.kind)),
+        build: rig::Build::of(&spec.kind),
+    };
+    if spec.rig == Rig::Articulated {
+        rig::animate(&mut pose, spec, frame_f, shot_start_f);
     }
+    pose
 }
 
 pub fn eval_stage_prop_pose(spec: &ResolvedStageProp, frame_f: f32) -> (Vec3, [f32; 3], f32) {
@@ -495,7 +538,14 @@ pub fn eval_stage_prop_pose(spec: &ResolvedStageProp, frame_f: f32) -> (Vec3, [f
         .filter_map(|(kf, p)| p.loc.map(|l| (*kf as f32, [l[0] as f32, l[1] as f32, l[2] as f32])))
         .collect();
     let loc = eval_spline_vec3(&loc_pts, frame_f, base_loc);
-    let rot = eval_pose_vec3(&spec.poses, frame_f, base_rot, |p: &StagePropPose| p.rot);
+    // `"opts": {"smooth": true}`: turns flow through their keys like positions do, for things that fly.
+    let rot = if spec.opts.get("smooth").is_some_and(|v| v == true) {
+        let keys: Vec<(f32, [f32; 3])> =
+            spec.poses.iter().filter_map(|(kf, p)| p.rot.map(|r| (*kf as f32, r.map(|v| v as f32)))).collect();
+        eval_spline_vec3(&keys, frame_f, base_rot)
+    } else {
+        eval_pose_vec3(&spec.poses, frame_f, base_rot, |p: &StagePropPose| p.rot)
+    };
     let sc = eval_track_f32(&spec.poses, frame_f, spec.scale as f32, |p: &StagePropPose| p.scale);
     (Vec3::from(loc), rot, sc)
 }
@@ -602,8 +652,18 @@ pub fn eval_camera(
         (t * 1.68 + 1.9).cos() * drift_amp * 0.72,
     );
 
-    let eye = stage_origin + eye_l + drift;
-    let target = stage_origin + tgt_l;
+    let mut eye = stage_origin + eye_l + drift;
+    let mut target = stage_origin + tgt_l;
+    let mut roll = roll;
+    if !shot.shake.is_empty() {
+        // Several unrelated swings read as a hand, not as a vibration.
+        let amp = crate::weather::number(&shot.shake, frame_f, 0.0);
+        let wave = |k: f32| (t * 11.3 + k * 2.1).sin() * 0.45 + (t * 19.7 + k * 4.7).sin() * 0.33 + (t * 31.1 + k * 7.9).sin() * 0.22;
+        let push = Vec3::new(wave(1.0), wave(2.0) * 0.4, wave(3.0)) * amp;
+        eye += push * 0.012 * dist.min(8.0);
+        target -= push * 0.007 * dist.min(8.0);
+        roll += wave(5.0) * amp * 0.7;
+    }
     let fwd = (target - eye).normalize_or_zero();
     let right0 = fwd.cross(Vec3::Z).normalize_or_zero();
     let up0 = right0.cross(fwd).normalize_or_zero();
@@ -683,10 +743,19 @@ pub fn estimate_shutter_samples(
             + (p1.torso[0] - p0.torso[0]).abs()
             + (p1.legs[0] - p0.legs[0]).abs())
             * 0.012;
-        actor_move = actor_move.max(loc_d + yaw_d + limb_d);
+        let joint_d = (0..2)
+            .map(|i| (p1.elbows[i] - p0.elbows[i]).abs() + (p1.knees[i] - p0.knees[i]).abs())
+            .sum::<f32>()
+            * 0.008
+            + (p1.size - p0.size).abs() * 3.0;
+        actor_move = actor_move.max(loc_d + yaw_d + limb_d + joint_d);
     }
 
-    let activity = cam_move.max(actor_move);
+    shutter_samples_for(cam_move.max(actor_move))
+}
+
+/// Shutter samples for a displacement (metres) during one exposure.
+pub fn shutter_samples_for(activity: f32) -> usize {
     if activity > 0.28 {
         9
     } else if activity > 0.12 {
@@ -716,10 +785,31 @@ pub fn project_world_to_canvas(
 }
 
 #[cfg(test)]
+pub(crate) fn test_actor() -> ResolvedActor {
+    ResolvedActor {
+        name: "Isco".into(),
+        kind: "isco_2d".into(),
+        set: "Arena".into(),
+        loc: [0.0; 3],
+        yaw: 0.0,
+        size: 1.0,
+        window: None,
+        opts: Default::default(),
+        anchors: Default::default(),
+        faces: vec![(0, "isco_v2_smile".into())],
+        poses: vec![],
+        props: vec![],
+        rig: Rig::R6,
+        actions: vec![],
+        solid: false,
+        auras: Vec::new(),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use xrust3d_core::plan::ResolvedCameraKey;
-    use std::collections::HashMap;
 
     #[test]
     fn spline_is_continuous_and_monotone_through_middle_waypoints() {
@@ -737,23 +827,12 @@ mod tests {
 
     #[test]
     fn auto_locomotion_drives_legs_and_shutter_blur_when_running() {
-        let actor = ResolvedActor {
-            name: "Isco".into(),
-            kind: "isco_2d".into(),
-            set: "Arena".into(),
-            loc: [0.0, 0.0, 0.0],
-            yaw: 90.0,
-            size: 1.0,
-            window: None,
-            opts: HashMap::new(),
-            anchors: HashMap::new(),
-            faces: vec![(0, "isco_v2_smile".into())],
-            poses: vec![
-                (0, ActorPose { loc: Some([0.0, 0.0, 0.0]), ..Default::default() }),
-                (30, ActorPose { loc: Some([4.5, 0.0, 0.0]), ..Default::default() }),
-            ],
-            props: vec![],
-        };
+        let mut actor = test_actor();
+        actor.yaw = 90.0;
+        actor.poses = vec![
+            (0, ActorPose { loc: Some([0.0, 0.0, 0.0]), ..Default::default() }),
+            (30, ActorPose { loc: Some([4.5, 0.0, 0.0]), ..Default::default() }),
+        ];
         let shot = ResolvedShot {
             name: "Run".into(),
             set: "Arena".into(),
@@ -764,6 +843,7 @@ mod tests {
                 ResolvedCameraKey { frame: 0, eye: [0.0, -5.0, 1.7], target: [0.0, 0.0, 1.4], lens_mm: 35.0, roll_deg: 0.0 },
                 ResolvedCameraKey { frame: 30, eye: [4.5, -5.0, 1.7], target: [4.5, 0.0, 1.4], lens_mm: 35.0, roll_deg: 0.0 },
             ],
+            shake: vec![],
         };
         let p = eval_actor_pose(&actor, 15.0, 0.0);
         assert!(p.legs[0].abs() > 5.0 || p.legs[1].abs() > 5.0, "auto stride should animate legs: {:?}", p.legs);
