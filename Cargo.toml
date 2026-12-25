@@ -11,10 +11,15 @@ members = [
 ]
 
 [workspace.package]
-version = "0.38.0"
+version = "0.40.0"
 edition = "2021"
 license = "MIT"
-authors = ["IscoBox Studio"]
+authors = ["iscobaq"]
+repository = "https://github.com/iscobaq/xrust3d"
+homepage = "https://github.com/iscobaq/xrust3d"
+description = "All-in-one programmable 3D, 2D vector, audio, and 60 fps video production engine in pure Rust"
+keywords = ["3d", "video", "wgpu", "rendering", "mcp"]
+categories = ["graphics", "multimedia::video", "rendering::engine"]
 
 [workspace.dependencies]
 anyhow = "1.0"

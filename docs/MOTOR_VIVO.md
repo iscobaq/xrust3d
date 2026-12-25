@@ -44,15 +44,15 @@ Las manos son siempre de Roblox, sin dedos.
 - **`actions`**: `knock` (llamar: necesita `target`; `reps` golpes) y `kneel` (rodilla al suelo). `side`: `L` o `R`.
 - **`"solid": true`**: el personaje empuja los objetos con física.
 
-### ISCO (`isco_v4`)
+### Personaje preconfigurado (`isco_v4`)
 
-Su aspecto oficial: cuerpo liso de Roblox gris muy claro, gorro verde de punto acanalado, pelo blanco plateado por mechones y tirantes verdes con hebilla dorada; mide un poco más que el resto.
-Ejemplo: [`examples/isco_v4/plan.json`](../examples/isco_v4/plan.json).
+Cuerpo liso de estilo bloque con gorro de punto acanalado, pelo plateado por mechones y tirantes con hebilla dorada.
 
-- **Caras**: las de Baam, de `remotion/public/faces`: `"faces": [[0, "baam_classic_happy"], [60, "baam_crying_laugh"]]`. Sin `faces` sale `baam_classic_happy`. Los nombres `isco_v2_*` y `isco_v4_*` dan la equivalente.
-- **Ropa opcional**: `"opts": {"outfit": "hoodie"}` le pone sudadera verde, pantalón y zapatillas negros.
-- **Estatura**: unos 28 cm más que el resto. Para primeros planos, apuntar la cámara a `z` 2.32. Sus piernas están en `ISCO` y el resto de proporciones en `BUILD` (`crates/xrust3d-render3d/src/isco.rs`).
-- **Luz**: con `day` en el escenario las sombras son neutras. En los demás siguen siendo lavanda.
+- **Caras**: admite expresiones `faces: [[0, "baam_classic_happy"], [60, "baam_crying_laugh"]]` (o expresiones procedurales SVG `acad_face:*`).
+- **Ropa opcional**: `"opts": {"outfit": "hoodie"}` activa sudadera, pantalón y zapatillas.
+- **Gorro a medida**: `"opts": {"beanie_fit": 1.1}` agranda o achica solo el gorro (1 = normal). Sirve para que le quede grande cuando la historia lo pide.
+- **Estatura**: ~28 cm más alto que el resto del elenco base; para primeros planos apuntar la cámara a `z` 2.32 (`crates/xrust3d-render3d/src/isco.rs`).
+- **Luz**: con `day` en el escenario las sombras son neutras; en el resto mantienen tinte ambiental.
 
 ## 2. Modelos propios
 
@@ -71,29 +71,29 @@ Se dibujan con piezas en `models` y se usan como `"kind": "model:nombre"`, tambi
 
 ### Modelos de Bob, Blender u otro programa (`.glb`)
 
-Con Bob, desde `roblox3d/assets/models/bob` (ejemplo: [`cofre.pipe`](../../roblox3d/assets/models/bob/cofre.pipe)):
+Con [Bob](https://github.com/Bndrwe/bob), guarda tus modelos exportados en `assets/models/bob/` dentro de tu workspace:
 
-```powershell
-..\..\..\..\tools\bob\bob.exe eval --scene --out cofre.glb --render cofre.png cofre.pipe
+```bash
+bob eval --scene --out cofre.glb --render cofre.png cofre.pipe
 ```
 
-- `bob.exe spec` enseña el lenguaje; `spec materials`, `spec scene` y `spec sculta`, el resto.
+- `bob spec` enseña el lenguaje; `spec materials`, `spec scene` y `spec sculta`, el resto.
 - `--scene` guarda todas las piezas; sin él solo sale la última. `--render` saca una foto para revisar.
 - Metros, Z arriba, frente hacia `-Y` y base en `z=0`, como en xrust3d.
-- Un material por pieza y colores lisos: las vetas, ladrillos y demás dibujos de Bob, y el pelo de `fur()`, no pasan al `.glb`.
+- Un material por pieza y colores lisos (si necesitas mapas de textura PBR, normal/ORM/emissive o skinning, también puedes importarlos directamente en `.glb` estándar de Blender o cualquier herramienta glTF 2.0).
 - Leer su informe: `WT=ok` indica pieza cerrada, y `bbox` delata las piezas fuera de sitio.
 
 En el plan:
 
 ```json
-"models": {"arcade": [{"shape": "glb", "file": "assets/models/forma/arcade_cabinet.glb", "size": [0, 0, 2]}]}
+"models": {"arcade": [{"shape": "glb", "file": "assets/models/bob/arcade_cabinet.glb", "size": [0, 0, 2]}]}
 ```
 
-- **`file`**: ruta desde la carpeta `roblox3d`. Los modelos nuevos van en `assets/models/bob/`.
+- **`file`**: ruta relativa desde la raíz del workspace (`--root`).
 - **`size`**: tamaño final. Un eje a `0` conserva las proporciones: `[0, 0, 2]` es "2 m de alto". Sin `size` queda como se exportó.
-- El `.glb` trae sus colores, su textura de color y su brillo, así que no admite `color`, `material`, `bevel`, `glow` ni `taper`. Se puede combinar con otras piezas en el mismo modelo.
-- Crece, se copia, cae y se rompe como los demás. Si trae animación o esqueleto, se reproduce una vez contando desde el inicio del video.
-- **Aspecto realista**: solo lo usan los `.glb` con mapas propios (relieve, rugosidad/metal, brillo o transmisión). Los de colores lisos conservan el aspecto del estudio.
+- El `.glb` conserva sus materiales PBR completos (`baseColor`, mapas de normales OpenGL, `metallicRoughness` + `occlusion`, `emissive` + `KHR_materials_emissive_strength`, recortes `MASK` y transparencia `BLEND`). Se puede combinar con otras piezas en el mismo modelo.
+- Crece, se copia, cae y se rompe como los demás. Si trae animación o esqueleto (`skins` + `animations`), se reproduce sincronizado con el tiempo del video.
+- **Aspecto realista**: se activa automáticamente en `.glb` con mapas PBR propios (`normal`, `metallicRoughness`, `emissive` o transparencia). Los de colores lisos conservan el acabado estilizado del estudio.
 - Una textura de brillo enciende solo sus zonas pintadas. Una luna o planeta con luz propia necesita que su material empiece por `luna`, `lunar`, `moon` o `planet` y tenga textura de brillo.
 
 ## 3. Crecer y desaparecer
@@ -148,8 +148,6 @@ Con `"reverse": true` los trozos vuelan y lo montan. Para romper y después reco
 
 ## 8. Clima, luz y objetos que acompañan
 
-Ejemplo completo: [`episodes/el_nino_que_nunca_llueve/plan.py`](../../roblox3d/episodes/el_nino_que_nunca_llueve/plan.py), que escribe su `plan.json`.
-
 ```json
 {"kind": "rain", "loc": [0, 0, 3], "follow": {"to": "Isco.root", "lag": 4},
  "rain": {"size": [0.95, 0.6, 3], "drops": 320, "speed": 7, "splash": true, "amount": [[0, 0], [10, 1]]}}
@@ -197,6 +195,10 @@ Las llamas nacen del cuerpo en su postura real y se quedan atrás cuando corre. 
 ### Personajes secundarios (`vecino`)
 
 `"kind": "vecino"` con `"rig": "articulated"` hace a cualquier otra persona del mundo de ISCO. Se viste con `opts`: `skin`, `hair`, `hair_color`, `top` (`hoodie`, `sueter`, `camiseta`, `camisa`, `vestido`), `top_color`, `trim_color`, `bottom_color`, `shoes`, `belly`, `apron`, `shawl`, `glasses`, `beard` y `cap`.
+
+- **El gorro de ISCO en otro personaje**: `"opts": {"beanie": "1f6b43"}` le pone a un `vecino` el mismo gorro de punto, del color que se pida.
+- **Sin cara**: la cara `nada` deja la cabeza lisa. Ejemplo de los dos: la cosa de `episodes/noche_100`.
+
 `"opts": {"crowd_pack": true}` en los dos personajes permite que se abracen o se sienten juntos sin que `validate` proteste.
 
 ### Relieve en los modelos de Bob
@@ -209,4 +211,4 @@ En `ayudas.json`, `"caption": {"style": "cinema", "y": 1400, "scale": 1.25}`. `s
 
 ## 9. Lo que todavía no hace
 
-Personajes que se derriten, trepar, ropa y pelo que ondeen con el viento, agua que fluya y cristal transparente.
+Personajes que se derriten, trepar, simulación física de tela/agua fluida en tiempo real y trazado de rayos por hardware (ray tracing). (Los cristales transparentes con `alphaMode: BLEND` en `.glb` ya están soportados.)

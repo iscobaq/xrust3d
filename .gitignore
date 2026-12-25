@@ -10,8 +10,15 @@
 *.wav
 *.mp3
 *.avi
+board_*.jpg
+decoded_*.jpg
 _tmp*/
 scratch/
+
+# Keep lightweight showcase media for README
+!docs/media/*.gif
+!docs/media/*.jpg
+!docs/media/*.png
 
 # OS & Editor files
 .DS_Store

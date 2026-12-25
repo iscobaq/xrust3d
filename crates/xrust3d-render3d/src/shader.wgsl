@@ -1,7 +1,7 @@
 // =============================================================================
-// xRust3D (V38 IscoBox Cinema Engine) — Commercial Pure-Rust wgpu Shader Suite
+// xrust3d — Pure-Rust wgpu 3D PBR / glTF 2.0 Cinema Shader Suite
 //
-// Full V38 Cinema Graphics Pipeline:
+// Full GPU Graphics Pipeline:
 //   1. Multi-Lobe PBR (Charlie Cloth Sheen, Dual-Lobe Anisotropic Hair,
 //      RGB Subsurface Skin Wrap, Wet Clearcoat, 13 Procedural Normal Surfaces)
 //   2. 4096x4096 PCSS Soft Shadows (Blocker Search + Variable Penumbra Vogel Disk)

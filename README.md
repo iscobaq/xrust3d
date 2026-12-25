@@ -1,139 +1,168 @@
+<div align="center">
+
 # xrust3d
 
-**xrust3d** is a native 3D animation, rendering, and video production engine written in pure Rust (`wgpu` DX12/Vulkan + `resvg` + FFmpeg/NVENC), with a built-in **Model Context Protocol (MCP)** server.
+**Programmable 3D, 2D vector, audio, and 60 fps video production engine in a single pure-Rust binary.**
 
-It compiles declarative JSON scene plans into 60 fps rendered MP4 videos with PBR shading, global illumination, soft shadows, inverse kinematics, secondary physics, procedural 2D vector overlays, EBU R128 audio mixing, and automated decoded video QA.
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Rust-Edition%202021-orange.svg)](Cargo.toml)
+[![GPU](https://img.shields.io/badge/GPU-wgpu%20DX12%20%7C%20Vulkan%20%7C%20Metal-2ea44f.svg)](docs/ARCHITECTURE.md)
+[![MCP](https://img.shields.io/badge/MCP-Native%20JSON--RPC%202.0-6f42c1.svg)](#mcp-server-xrust3d-mcp)
 
----
+<br />
 
-## Features
+<img src="docs/media/demo.gif" alt="xrust3d real-time 3D + 2D video demo reel" width="760" />
 
-- **GPU PBR Renderer (`wgpu` DX12 / Vulkan)**
-  - Multi-lobe BRDF with Charlie cloth sheen, dual-lobe anisotropic hair, RGB subsurface skin scattering, dielectric clearcoat, and procedural surface normal mapping.
-  - 4096×4096 PCSS soft shadows (Vogel disk PCF) + screen-space micro-contact shadows + horizon ambient occlusion (HBAO).
-  - Screen-space global illumination (SSGI) with depth-aware bilateral filtering and 32 dynamic scene/bounce lights.
-  - 20-step hierarchical screen-space reflections (SSR) with binary refinement.
-  - Shadow-occluded volumetric lighting (Henyey-Greenstein scattering, Mie halos, height fog).
-  - Temporal Anti-Aliasing (Halton 2,3 sub-pixel jitter + YCoCg neighborhood variance clipping), bokeh depth of field, sky-dome specular IBL, and ACES / AgX filmic tonemapping.
-  - Full glTF 2.0 / GLB PBR materials (`baseColor`, OpenGL `normal` maps via cotangent frame, metallic-roughness/AO, `emissive` textures + `KHR_materials_emissive_strength`, alpha-masked foliage shadow pass, and alpha-blended transparency) plus skeletal skinning & animation clip playback.
-- **Living scenes** ([docs/MOTOR_VIVO.md](docs/MOTOR_VIVO.md), in Spanish)
-  - Articulated characters (`rig: "articulated"`): elbows, knees, attached shoulders, automatic walk/run with planted feet, knock and kneel actions, animated scale.
-  - Models built from primitives in the plan, growth (`pop`, `rise`, `stretch`, `sprout`), up to 600 staggered copies, and swarms that stream, orbit, spiral or burst around a character.
-  - Deterministic rigid-body physics (Rapier) and real fracture that also plays in reverse.
-- **Animation & Rigging**
-  - Analytical inverse kinematics (foot grounding, hand aim IK, head look-at IK with anatomical clamps).
-  - Deterministic 60 Hz damped-spring secondary physics for hair, accessories, and wind-driven props.
-  - glTF / GLB mesh import (`gltf`) alongside built-in procedural character, hair, outfit, and environment generators.
-- **2D Vector Compositor & Audio**
-  - In-memory SVG rasterization (`resvg`) for crisp word-by-word captions, non-modal corner badges, world-anchored callouts, and procedural GPU textures.
-  - Direct FFmpeg/NVENC (`h264_nvenc` / `libx264`) streaming encoder without intermediate JPEG frames on disk.
-  - Multi-track audio synthesis/mixing normalized to EBU R128 (`-14.5 LUFS`).
-- **Built-in QA & Validation**
-  - Static 3D coherence checks (actor collisions, cropped heads, sightline blocking, duplicate setups, audio↔subtitle sync).
-  - Decoded video QA (motion deltas, frozen-frame detection, cut rhythm, luma/contrast, black/blown frame checks).
-- **Native MCP Server (`xrust3d mcp`)**
-  - JSON-RPC 2.0 over `stdio` compiled directly into the `xrust3d` binary for integration with AI coding/creative assistants.
+<br />
+
+*Declarative JSON in → GPU PBR 3D (`wgpu`) + in-memory 2D SVG overlays (`resvg`) + EBU R128 audio + direct NVENC/x264 60 fps MP4 out — zero intermediate frame files on disk.*
+
+</div>
 
 ---
 
-## Workspace Layout
+## Showcase
 
-```text
-xrust3d/
-├── Cargo.toml                  # Rust workspace (7 crates)
-├── README.md
-├── docs/
-│   ├── ARCHITECTURE.md         # GPU FrameGraph, IK, physics, and pipeline internals
-│   └── MOTOR_VIVO.md           # Characters, growth, swarms, physics, fracture (Spanish)
-├── examples/
-│   ├── academia_practica/      # Sample scene (plan.json, ayudas.json, words.json)
-│   ├── ciudad_viva/            # Live interactive scene preview example
-│   ├── isco_v4/                # ISCO's official look in motion
-│   ├── llamas/                 # Fire and energy aura demo
-│   ├── motor_vivo/             # Demo of growth, swarms, physics and the articulated rig
-│   └── nino_luna_bosque/       # 12s 4-shot nocturnal forest + approaching moon PBR/skinned GLB scene
-├── mcp/
-│   └── mcp_config.example.json # MCP client configuration template
-└── crates/
-    ├── xrust3d-core/           # Scene IR compiler, 2D cue timeline, 3D coherence validator
-    ├── xrust3d-render3d/       # wgpu 3D engine, WGSL shaders, IK, secondary physics, procedural worlds/assets
-    ├── xrust3d-render2d/       # resvg 2D overlay compositor, color grading, FFmpeg/NVENC pipe
-    ├── xrust3d-audio/          # Multi-track audio mixer and EBU R128 loudness normalization
-    ├── xrust3d-qa/             # Decoded video QA analyzer and contact sheets
-    ├── xrust3d-blender/        # Optional external Blender bridge
-    └── xrust3d-cli/            # `xrust3d` CLI binary + native MCP server
-```
+All four styles below were compiled and encoded directly to 1080p 60 fps MP4 by **`xrust3d`** on a single laptop GPU (NVIDIA GeForce RTX 4060 Laptop GPU):
+
+![xrust3d multi-style showcase grid](docs/media/showcase_grid.jpg)
+
+| Scene Style | What `xrust3d` Does in One Pass | Measured 1080p Throughput |
+|---|---|---:|
+| **Realistic Cinema PBR + Skinned GLB** (`examples/nino_luna_bosque`) | Full glTF 2.0 PBR (`baseColor`, OpenGL `normal`, `ORM`, `emissive`, alpha-masked foliage shadow pass), skeletal skinning, AgX night sky | **41.9 fps** (NVENC) / **38.1 fps** (x264) |
+| **Stylized 3D + Live 2D Vector Overlays** (`examples/academia_practica`) | 14 characters, 12 shots, 20 procedural SVG GPU textures + animated non-modal 2D stickers, manga FX, and word-timed captions (`resvg`) | **61.6 fps** (`1.03×` real-time!) |
+| **Massive Instanced Worlds + 256 Lamps** (`examples/ciudad_viva`) | **13,262 scene objects**, day-to-night lighting, 2 far shadow cascades (`shadow_reach`), 256 dynamic lamps (6× 768² cube shadow maps), GPU culling & LOD | **14.4 fps** (1080×1920) |
+| **Living Physics, Fracture & Swarms** (`examples/motor_vivo`) | Articulated character rig, Rapier3D deterministic rigid bodies, Voronoi fracture & reverse-fracture, 600-object swarms, procedural growth | **55.1 fps** (1080×1920) |
 
 ---
 
-## Requirements
+## Why xrust3d?
 
-- **Rust** (stable toolchain, edition 2021)
+Traditional automated video pipelines glue together 3–4 heavy runtimes (a 3D DCC or game engine → PNG/EXR image sequence on disk → After Effects / Remotion Chromium compositor → FFmpeg encoding script). **`xrust3d`** collapses that entire stack into **one 19.7 MB native Rust binary**:
+
+- **3D + 2D + Audio + Video in one streaming pipe:** GPU frames flow straight from `wgpu` into the in-memory `resvg` 2D vector compositor and directly into FFmpeg (`h264_nvenc` or `libx264`) — no gigabytes of temporary PNGs.
+- **Deterministic & scriptable:** Every shot, camera keyframe, IK target, Rapier3D physics replay, Voronoi fracture, and word-synced 2D cue is driven by declarative JSON (`plan.json`, `ayudas.json`, `words.json`).
+- **Live hot-reload preview (`xrust3d vivo`):** Interactive browser viewport on `127.0.0.1` with free-camera inspection and automatic reload on save.
+- **AI-ready out of the box (`xrust3d mcp`):** Built-in JSON-RPC 2.0 Model Context Protocol server over `stdio` with zero external runtime dependencies.
+
+---
+
+## Benchmarks
+
+> **Test Hardware & Environment:** Intel Core i9-13900H (14C / 20T), NVIDIA GeForce RTX 4060 Laptop GPU (DX12 / OptiX), Windows 11, FFmpeg H.264 output. All measurements are **real wall-clock runs** executed on this machine.
+
+### 1. Cross-Engine Comparison at Full HD (`1920×1080`)
+
+Comparing end-to-end 1080p video generation (render + encode) and installation footprint across engines on the same hardware:
+
+| Engine & Configuration | Render Paradigm | Scene / Scope | Measured Throughput | Est. 12 s @ 60 fps (720 f) | 3D + 2D + MP4 All-in-One | Disk Footprint |
+|---|---|---|---:|---:|---|---:|
+| **`xrust3d` (NVENC)** | Native Rust `wgpu` PBR + `resvg` 2D + NVENC pipe | `academia_practica` (3D + live 2D SVG) / `nino_luna_bosque` (exact GLBs) | **61.6 fps** (3D+2D)<br>**41.9 fps** (GLB PBR) | **11.7 s** (3D+2D)<br>**17.2 s** (GLB PBR)* | **Yes (single binary)** | **19.7 MB** |
+| **`xrust3d` (x264 CPU encode)** | Native Rust `wgpu` PBR + `libx264` pipe | `nino_luna_bosque` (exact GLBs, 720 f) | **38.1 fps** | **18.9 s*** | **Yes (single binary)** | **19.7 MB** |
+| **Remotion 4 (`@remotion/three`)** | Headless Chromium ANGLE WebGL + React 2D (6× concurrency) | `ThroneHallBenchmark` (3D+2D, 90 f, warm cache / cold) | **2.83 fps** warm<br>**2.26 fps** cold | ~4.2 min warm<br>~5.3 min cold | Yes (Node + Chromium) | 4,186 MB (`node_modules`) |
+| **Blender 5.3 EEVEE (Fast)** | GPU rasterizer (RT **off**, 8 TAA samples) → H.264 MP4 | Exact same `nino_luna_bosque` GLBs (60 f) | **1.58 fps** | ~7.6 min | 3D + VSE (scripted) | 955 MB |
+| **Blender 5.3 EEVEE (RT On)** | GPU rasterizer + screen-space RT (16 TAA samples) → H.264 | Exact same `nino_luna_bosque` GLBs (60 f) | **0.73 fps** | ~16.4 min | 3D + VSE (scripted) | 955 MB |
+| **Bob 1.3 (CPU Path Tracer)** | Unbiased CPU path tracer (16 spp, 6 bounces, 20 threads) | Single 9K-tri asset (`luna_realista.pipe`, 1 f PNG) | **0.16 fps** (`6.28 s/f`) | ~75 min (single asset) | No (stills / `.glb` authoring) | **1.2 MB** |
+| **Blender 5.3 Cycles (OptiX GPU)** | Hardware RT path tracer (32 spp + OpenImageDenoise) → H.264 | Exact same `nino_luna_bosque` GLBs (10 f) | **0.08 fps** (`11.9 s/f`) | ~2.4 hours | 3D + VSE (scripted) | 955 MB |
+
+### 2. `xrust3d` Throughput Across Workloads (Full Cold Start vs Render + Encode)
+
+| Example Workload | Resolution & Length | Output Frames | Scene Load + GPU Render + MP4 Encode | Throughput | Full Cold Wall Time* | Output MP4 |
+|---|---|---:|---:|---:|---:|---:|
+| `academia_practica` (3D + 2D SVG + captions) | `1920×1080` @ 60 fps (18.0 s) | 1,080 f | **17.54 s** | **61.6 fps** (`1.03× RT`) | 33.46 s | 61.5 MB |
+| `motor_vivo` (Physics + Fracture + Swarms) | `1080×1920` @ 60 fps (26.7 s) | 1,600 f | **29.02 s** | **55.1 fps** (`0.92× RT`) | 43.88 s | 76.9 MB |
+| `nino_luna_bosque` (glTF 2.0 PBR + Skinning, NVENC) | `1920×1080` @ 60 fps (12.0 s) | 720 f | **17.19 s** | **41.9 fps** (`0.70× RT`) | 34.76 s | 57.4 MB |
+| `nino_luna_bosque` (glTF 2.0 PBR + Skinning, x264) | `1920×1080` @ 60 fps (12.0 s) | 720 f | **18.91 s** | **38.1 fps** (`0.63× RT`) | 33.67 s | 95.1 MB |
+| `ciudad_viva` (13,262 objects + cascades + 256 lamps) | `1080×1920` @ 60 fps (12.0 s) | 720 f | **50.11 s** | **14.4 fps** (`0.24× RT`) | 65.59 s | 34.0 MB |
+| Storyboard Contact Sheet (`--board`, 36 f / 12 f) | `640×360` contact JPG | 36 f / 12 f | **1.20 s / 1.50 s** | **30.0 / 8.0 fps** | **3.12 s / 3.20 s** | Contact JPG |
+
+> **Methodology & Fair Trade-off Notes:**
+> - **\*Cold-start shader compile:** On DX12, `produce` performs a one-time ~15 s full-optimization WGSL pipeline compile before streaming frames (`34.76 s` cold wall time for `nino_luna_bosque`, `33.46 s` for `academia_practica`). Interactive workflows (`xrust3d vivo` and `--board`) use fast-compile mode (`~1.5–1.9 s` startup).
+> - **Rasterization vs. Path Tracing:** Blender Cycles and [Bob](https://github.com/Bndrwe/bob) are physically unbiased path tracers (ideal for hero stills, caustics, and multi-bounce global light). `xrust3d` is a real-time GPU PBR rasterizer built for fast automated video production. In practice, **Bob and Blender pair naturally with `xrust3d`** — author `.glb` assets in Bob or Blender, then animate, composite 2D graphics, and render 60 fps MP4s in seconds with `xrust3d`.
+> - **Reproduce locally:**
+>   ```bash
+>   ./target/release/xrust3d --root ./studio produce academia_practica \
+>     --plan examples/academia_practica/plan.json --encoder nvenc --out bench.mp4
+>   ```
+
+---
+
+## Core Capabilities
+
+| Subsystem | Highlights |
+|---|---|
+| **GPU PBR Renderer (`wgpu`)** | Multi-lobe BRDF (Charlie cloth sheen, dual-lobe anisotropic hair, RGB SSS skin, dielectric clearcoat), 4096×4096 PCSS Vogel shadows + micro-contact shadows, SSGI + HBAO, 20-step hierarchical SSR, 16-step volumetric god rays + Mie halos, Halton(2,3) TAA with YCoCg variance clipping, bokeh DoF, dual-tier bloom, ACES & AgX filmic tonemapping |
+| **glTF 2.0 / GLB & Large Worlds** | Full glTF PBR (`baseColor`, OpenGL `normal` via cotangent frame, `ORM`, `emissive` + `KHR_materials_emissive_strength`, `MASK` alpha shadow pass, `BLEND` transparency), skeletal `skins` & `animations`, 2 far sun shadow cascades (`shadow_reach`), up to **256 dynamic lamps** (6 nearest 768² cube shadow maps), GPU instancing, frustum culling, and crowd LOD |
+| **Living Scenes & Physics** | Articulated rigs (`rig: "articulated"` with automatic gait, IK, knock/kneel), analytical Foot/Hand/Head IK, deterministic 60 Hz damped-spring secondary physics, **Rapier3D** deterministic rigid-body simulation, **Voronoi fracture & reverse-fracture**, procedural growth (`pop`, `rise`, `stretch`, `sprout`), swarms (`stream`, `orbit`, `vortex`, `burst`), weather (`rain`, `bolt`), fire/energy `auras`, and 3D `label` counters ([docs/MOTOR_VIVO.md](docs/MOTOR_VIVO.md)) |
+| **2D Vector, Audio & QA** | In-memory `resvg` SVG rasterizer for word-timed captions, non-modal stickers, ribbons, manga FX, and procedural GPU textures; direct FFmpeg NVENC/x264 streaming; EBU R128 (`-14.5 LUFS`) audio mixer; static 3D coherence validator + decoded video QA (`xrust3d qa`) |
+| **Live Preview & MCP** | `xrust3d vivo` local browser preview with file-watch hot-reload and free camera; native JSON-RPC 2.0 `xrust3d mcp` server over `stdio` |
+
+---
+
+## Quick Start
+
+### Requirements
+
+- **Rust** stable toolchain (edition 2021)
 - **GPU** with DX12, Vulkan, or Metal support
-- **FFmpeg** available in `PATH` (`h264_nvenc` optional; `x264` supported everywhere)
+- **FFmpeg** in `PATH` (`h264_nvenc` recommended on NVIDIA GPUs; `libx264` supported everywhere)
 
----
-
-## Build & Test
+### Build & Test
 
 ```bash
 cargo test --workspace
 cargo build --release
 ```
 
-The compiled binary is generated at `target/release/xrust3d` (`target/release/xrust3d.exe` on Windows).
+Produces a single self-contained executable at `target/release/xrust3d` (`target/release/xrust3d.exe` on Windows).
 
----
+### Essential CLI Workflow
 
-## Quick Start (CLI)
-
-### Inspect GPU and active renderer capabilities
 ```bash
+# 1. Inspect GPU adapter and active engine capabilities
 ./target/release/xrust3d info
-```
 
-### Initialize a new project/episode scaffold
-```bash
+# 2. Scaffold a new project/episode workspace
 ./target/release/xrust3d --root ./studio init my_scene --duration-secs 12
-```
 
-### Validate 3D coherence, timings, and 2D cues
-```bash
+# 3. Validate 3D coherence, camera framing, timings, and 2D cues
 ./target/release/xrust3d --root ./studio validate my_scene
-```
 
-### Watch an episode live while editing its plan
-```bash
+# 4. Preview live in the browser with hot-reload on save
 ./target/release/xrust3d --root ./studio vivo my_scene
-```
 
-### Render a fast storyboard contact sheet
-```bash
+# 5. Render a fast storyboard contact sheet (~1.2s GPU)
 ./target/release/xrust3d --root ./studio render3d my_scene --board
-```
 
-### Produce a 60 fps MP4 video
-```bash
+# 6. Produce a 60 fps Full HD MP4 (3D + 2D + audio in one streaming pass)
 ./target/release/xrust3d --root ./studio produce my_scene \
   --audio ./studio/episodes/my_scene/mix.wav \
   --out ./output/my_scene.mp4 \
   --encoder nvenc
-```
 
-### Run automated decoded QA on a rendered video
-```bash
+# 7. Run automated decoded QA checks on the rendered MP4
 ./target/release/xrust3d qa ./output/my_scene.mp4
 ```
 
-You can also set `XRUST3D_ROOT` instead of passing `--root` on every invocation.
+> **Tip:** Set `XRUST3D_ROOT=/path/to/studio` once to omit `--root` on every command.
+
+---
+
+## Examples Included
+
+| Example | Self-Contained? | Highlights |
+|---|---|---|
+| [`examples/academia_practica/`](examples/academia_practica/) | **Yes** (100% procedural) | 3D action scene + live 2D `resvg` SVG stickers (`LOSS #7`, `REPLAY`), manga FX, and word-timed captions (`plan.json`, `ayudas.json`, `words.json`) |
+| [`examples/motor_vivo/`](examples/motor_vivo/) | **Yes** (100% procedural) | Articulated rig, procedural growth, 600-item coin swarms, Rapier3D physics, Voronoi shatter & reverse reconstruction |
+| [`examples/llamas/`](examples/llamas/) | **Yes** (100% procedural) | Procedural fire & energy auras bound to animated characters |
+| [`examples/ciudad_viva/`](examples/ciudad_viva/) | External `.glb` assets | 13,262-object instanced city, day→night lighting, far shadow cascades (`shadow_reach`), and 256 dynamic lamps |
+| [`examples/nino_luna_bosque/`](examples/nino_luna_bosque/) | External `.glb` assets | 12 s 4-shot nocturnal forest + approaching moon showcasing full glTF 2.0 PBR maps, skeletal skinning, and AgX night sky |
 
 ---
 
 ## MCP Server (`xrust3d mcp`)
 
-`xrust3d` includes a native **Model Context Protocol** server over `stdio` (JSON-RPC 2.0) with no external runtime dependencies.
-
-Add it to your MCP client configuration (see [mcp/mcp_config.example.json](mcp/mcp_config.example.json)):
+`xrust3d` includes a native **Model Context Protocol** server over `stdio` (JSON-RPC 2.0) with zero external runtime dependencies. See [mcp/mcp_config.example.json](mcp/mcp_config.example.json):
 
 ```json
 {
@@ -149,55 +178,44 @@ Add it to your MCP client configuration (see [mcp/mcp_config.example.json](mcp/m
 }
 ```
 
-### Exposed MCP Tools
-
-| Tool | Description |
+| MCP Tool | Purpose |
 |---|---|
-| `engine_info` | Query GPU adapter, active workspace paths, and renderer capabilities |
-| `list_catalog` | Return JSON catalog of built-in worlds, actors, hairstyles, procedural textures, props, and 2D cues |
-| `list_episodes` | List episodes in the workspace and their available source files |
-| `init_episode` | Scaffold a new episode (`plan.json`, `ayudas.json`, `audio.json`, `words.json`) |
+| `engine_info` | Query GPU adapter, workspace paths, and renderer subsystems |
+| `list_catalog` | Return JSON catalog of worlds, rigs, shaders, physics, props, and 2D cues |
+| `list_episodes` / `init_episode` | Discover or scaffold episode directories (`plan.json`, `ayudas.json`, `audio.json`, `words.json`) |
 | `validate_episode` | Run 3D plan compilation, coherence audit, and audio↔subtitle sync checks |
-| `render_storyboard` | Generate a storyboard contact sheet (`--board`) |
-| `produce_video` | Run the full GPU 3D → 2D SVG → FFmpeg/NVENC MP4 pipeline |
-| `qa_video` | Run decoded video QA metrics (motion, cuts, luma, black/blown frames) |
-| `render_preview` | Render a single composited 3D+2D preview frame as PNG |
+| `render_storyboard` / `render_preview` | Generate fast GPU storyboard contact sheets (`--board`) or single 3D+2D PNG previews |
+| `produce_video` | Execute the full GPU 3D → 2D SVG → FFmpeg NVENC/x264 MP4 pipeline |
+| `qa_video` | Audit decoded video motion, cut rhythm, exposure, and black/frozen frames |
 
-### Exposed MCP Resources
-
-- `xrust3d://docs/catalog` — Full JSON asset and feature catalog
-- `xrust3d://docs/architecture` — Technical engine architecture (`docs/ARCHITECTURE.md`)
+**MCP Resources:** `xrust3d://docs/catalog` · `xrust3d://docs/architecture`
 
 ---
 
-## Scene Configuration (`plan.json`)
+## Workspace Layout & Documentation
 
-Render features can be toggled per scene in `plan.json`:
-
-```json
-{
-  "gi": true,
-  "volumetrics": true,
-  "taa": true,
-  "ssr": true,
-  "secondary_physics": true,
-  "ik": true
-}
-```
-
-Actor keyframes support optional inverse kinematics targets and full-body orientation:
-
-```json
-{
-  "loc": [0.0, 2.5, 0.0],
-  "root_rot": [0.0, 0.0],
-  "look_at": [0.0, 3.4, 1.8],
-  "hand_r_target": [0.4, 3.1, 1.4]
-}
+```text
+xrust3d/
+├── Cargo.toml                   # Rust workspace (7 crates)
+├── LICENSE                      # MIT License
+├── docs/
+│   ├── ARCHITECTURE.md          # GPU FrameGraph, glTF 2.0 PBR, cascades, IK, physics, MCP
+│   ├── MOTOR_VIVO.md            # Living scenes guide (Spanish): rigs, growth, swarms, physics, lamps
+│   └── media/                   # Lightweight README showcase assets (demo.gif, showcase_grid.jpg)
+├── examples/                    # Curated JSON scene plans
+├── mcp/                         # MCP client config template
+└── crates/
+    ├── xrust3d-core/            # Scene IR compiler, 2D cue timeline, 3D coherence validator
+    ├── xrust3d-render3d/        # wgpu 3D PBR/glTF engine, WGSL shaders, cascades/lamps, batching, IK, Rapier3D, live preview
+    ├── xrust3d-render2d/        # resvg 2D vector compositor, color grading, FFmpeg/NVENC pipe
+    ├── xrust3d-audio/           # Multi-track audio synthesis/mixing & EBU R128 loudness normalization
+    ├── xrust3d-qa/              # Decoded video QA analyzer & contact sheets
+    ├── xrust3d-blender/         # Optional external Blender bridge
+    └── xrust3d-cli/             # `xrust3d` CLI binary, `vivo` live server, and native MCP server
 ```
 
 ---
 
 ## License
 
-MIT
+Released under the [MIT License](LICENSE).

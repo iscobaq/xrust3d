@@ -10,7 +10,7 @@ Each output frame executes a multi-pass HDR pipeline (`Rgba16Float`) with direct
 
 ```mermaid
 flowchart TD
-    S["1. Shadow Depth Pass (4096x4096 Depth32Float)"] --> M["2. Main MRT MSAA 4x Pass<br/>Sky Dome -> Multi-Lobe PBR -> Decals"]
+    S["1. Shadow Depth Passes<br/>4096x4096 Sun PCSS + Alpha-Mask Pass + 2 Far Cascades + 6x 768x768 Lamp Cube Maps"] --> M["2. Main MRT MSAA 4x Pass<br/>Procedural/Cinema Sky -> Multi-Lobe PBR & glTF 2.0 Skinned PBR -> Decals -> Alpha-Blend Pass"]
     M --> HDR["hdr_resolve (Rgba16Float: RGB + Linear Depth)"]
     M --> GBUF["gbuf_center (Rgba16Float: OctNormal.rg + SSRMask.b + Class.a)"]
     HDR --> ACC["3. Adaptive 180-deg Shutter Accum (hdr_accum)"]
@@ -18,22 +18,26 @@ flowchart TD
     GBUF --> SSGI
     ACC --> VOL["5. Half-Res Volumetric Pass<br/>16-Step Shadow God Rays (HG) + Mie Halos + Height Fog"]
     S --> VOL
-    ACC --> COMP["6. Full-Res Deferred Composite<br/>HBAO/SSGI + 20-Step Hierarchical SSR (4-Step Binary) + Volumetrics"]
+    ACC --> COMP["6. Full-Res Deferred Composite<br/>HBAO/SSGI + 20-Step Hierarchical SSR (4-Step Binary) + Volumetrics + 256 Dynamic Lamps"]
     GBUF --> COMP
     SSGI --> COMP
     VOL --> COMP
     COMP --> TAA["7. Temporal Anti-Aliasing (Ping-Pong)<br/>Halton(2,3) + prev_view_proj + 3x3 YCoCg Variance Clipping"]
     TAA --> DOF["8. 12-Tap Golden-Angle Bokeh DoF (hdr_dof)"]
     DOF --> BLOOM["9. Dual-Tier Bloom (Half + Quarter Res)"]
-    DOF --> TONE["10. ACES Filmic Tonemap + Adaptive Split-Grade + Vignette -> sRGB"]
+    DOF --> TONE["10. ACES / AgX Filmic Tonemap + Split-Grade + Film Grain + Vignette -> sRGB"]
     BLOOM --> TONE
+    TONE --> OVERLAY["11. In-Memory resvg 2D Vector Composite -> Direct FFmpeg NVENC/x264 MP4 Pipe"]
 ```
 
 ### Key Pipeline Design Details
 
+- **Full glTF 2.0 PBR & Skinning (`glb.rs`):** supports `baseColor`, OpenGL `normal` maps via screen-space cotangent frames (`cotangent_frame`), `metallicRoughness` + `occlusion` (ORM), `emissive` textures + `KHR_materials_emissive_strength`, mipmap generation, dedicated `alpha_shadow_pipeline` for `alphaMode: MASK` foliage, `transparent_pipeline` for `alphaMode: BLEND`, and full glTF skeletal `skins` + `animations` playback.
+- **Large-World Lighting (`shade.rs` & `batch.rs`):** opt-in two-cascade texel-snapped far sun shadows (`shadow_reach`), up to 256 dynamic point lamps with 6 nearest 768×768 cube shadow maps, plus GPU instancing, frustum culling, and crowd LOD for 10,000+ object scenes.
 - **G-Buffer preservation on decals:** the decal pass writes color with alpha blending while preserving linear depth (`.a`) and skipping G-Buffer normal overwrites so face/surface decals inherit clean underlying normals and depth.
 - **DX12-safe PCSS shadows:** 12-tap blocker search samples the 4096×4096 depth map directly via `textureLoad`, followed by a 24-tap IGN-rotated Vogel disk hardware PCF pass (`textureSampleCompare`).
 - **Cut-aware TAA:** sub-pixel Halton(2, 3) jitter and history blending automatically reset on hard camera cuts and storyboard jumps to prevent ghosting.
+- **Cinema Night Sky & AgX Tonemapping:** Fresnel sky-dome specular IBL, Milky Way band + pinpoint stars, Lommel-Seeliger celestial shading, AgX filmic tonemapping, and subtle cinema grain.
 - **FP32 numerical safety (`NaN/Inf`-proof):** shader power, normalization, and HDR outputs are guarded (`safe_pow`, `safe_norm`, `finite_rgb`) to prevent `NaN` propagation across separable bloom passes.
 
 ---

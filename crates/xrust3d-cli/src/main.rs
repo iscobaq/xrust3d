@@ -31,10 +31,10 @@ enum BackendArg {
 #[command(
     name = "xrust3d",
     version,
-    about = "xRust3D (V38 IscoBox Cinema Engine) — Motor 3D cinematográfico en Rust (SSGI, PCSS 4K, PBR, IK, Volumétricos, TAA, Física Secundaria, SSR)"
+    about = "xrust3d — All-in-one GPU 3D, 2D vector, audio, and 60 fps video production engine in pure Rust"
 )]
 struct Cli {
-    /// Ruta explícita a `roblox3d/` (si se omite, se autodetecta)
+    /// Explicit studio workspace root directory (auto-detected if omitted)
     #[arg(long, global = true)]
     root: Option<PathBuf>,
 
@@ -300,30 +300,20 @@ fn main() -> Result<()> {
         Commands::Info => {
             let eng = Render3dEngine::quick(&paths, 320, 180)?;
             println!("==============================================================");
-            println!("  xRust3D v{} — IscoBox Cinema Engine V38/V39 (100% Pure Rust)", env!("CARGO_PKG_VERSION"));
+            println!("  xrust3d v{} — Pure Rust GPU 3D + 2D + Video Engine", env!("CARGO_PKG_VERSION"));
             println!("==============================================================");
             println!("  GPU Adapter  : {}", eng.adapter_name());
-            println!("  Studio Root  : {}", paths.root.display());
-            println!("  Subsistemas V38 activos:");
-            println!("    1. Iluminación Global (GI)    : 32 luces dinámicas + 6-Axis Irradiance + GPU SSGI + HBAO");
-            println!("    2. Sombras Suaves Avanzadas   : Shadow Map 4096x4096 + PCSS Vogel + Micro-Contact Shadows");
-            println!("    3. Materiales PBR Avanzados   : Charlie Sheen, Pelo Anisotrópico, Piel RGB SSS, Clearcoat, 14 superficies (+TILE)");
-            println!("    4. Cinemática Inversa (IK)    : Foot Grounding, Hand Aim IK y Head Look-At IK");
-            println!("    5. Iluminación Volumétrica    : 16-Step Shadow God Rays (Henyey-Greenstein) + Halos Mie + Niebla");
-            println!("    6. Antialiasing Temporal (TAA): Halton(2,3) Jitter + Reproyección + YCoCg Variance Clipping");
-            println!("    7. Física Secundaria          : Resortes 60 Hz deterministas (pelo UGC, bufandas, faroles y viento)");
-            println!("    8. Reflejos Dinámicos (SSR)   : 20-Step Hierarchical GPU SSR con refinamiento binario");
-            println!("  Motor vivo (docs/MOTOR_VIVO.md):");
-            println!("    • Personaje articulado        : codos, rodillas, andar/correr, llamar, arrodillarse y escala animada");
-            println!("    • Objetos                     : modelos propios, crecimiento, hasta 20 000 copias y enjambres");
-            println!("    • Escenarios grandes          : `shadow_reach` y faroles con sombra (`lamp`)");
-            println!("    • Vista en vivo               : xrust3d vivo <episodio>");
-            println!("    • Física de cuerpos rígidos   : caída, choque, apilado, rotura y reconstrucción");
-            println!("  Paquete V39 Anime Academy:");
-            println!("    • Mundos diurnos anime        : academy_practice_hall (cartel SVG PRACTICE HALL), academy_replay_courtyard");
-            println!("    • Cabello UGC esculpido       : 9 estilos con ribbons curvos + trenza 3D + clip copo de nieve (ugc_hair.rs)");
-            println!("    • Ropa R6 y caras anime SVG   : 20 texturas 512x512 + 11 expresiones acad_face:* en vivo sin PNGs externos");
-            println!("    • Gráficos 2D no-modales      : sello (LOSS #7), cinta (REPLAY), estrellas_mareo, reaccion_manga");
+            println!("  Workspace    : {}", paths.root.display());
+            println!("  GPU Rendering Pipeline (wgpu DX12 / Vulkan / Metal):");
+            println!("    1. Global Illumination        : 32 scene/bounce lights + 6-axis irradiance + GPU SSGI + HBAO");
+            println!("    2. Soft & Large-World Shadows : 4096x4096 PCSS + 2 far cascades + 256 lamps (6x 768^2 cube maps)");
+            println!("    3. PBR & glTF 2.0 Assets      : Multi-lobe BRDF, full GLB normal/ORM/emissive/MASK/BLEND + skinning");
+            println!("    4. Inverse Kinematics (IK)    : Foot Grounding, analytical Hand Aim IK, Head Look-At IK");
+            println!("    5. Volumetrics & Night Cinema : 16-step shadow god rays, Mie halos, sky-dome IBL, ACES / AgX");
+            println!("    6. Temporal AA & Reflections  : Halton(2,3) TAA with YCoCg variance clipping + 20-step SSR");
+            println!("    7. Physics & Instancing       : Rapier3D rigid bodies, Voronoi fracture, 60 Hz springs, GPU batching/LOD");
+            println!("    8. 2D Vector & Video Output   : In-memory resvg SVG overlays + direct FFmpeg NVENC/x264 MP4 pipe");
+            println!("    9. Live Preview & MCP         : `xrust3d vivo` hot-reload viewport + native JSON-RPC 2.0 `xrust3d mcp`");
             println!("==============================================================");
             Ok(())
         }
@@ -1426,15 +1416,15 @@ fn cmd_qa(
 
     if let Some(ref_mp4) = compare_ref {
         let out_cmp = video.with_file_name(format!(
-            "baam_vs_{}",
+            "compare_{}",
             video.file_name().unwrap_or_default().to_string_lossy()
         ));
         make_split_compare(
             video,
             ref_mp4,
             &out_cmp,
-            "REFERENCIA",
-            "ISCOBOX  /  RUST vNext",
+            "REFERENCE",
+            "XRUST3D",
         )?;
         println!("[OK] Comparativa: {}", out_cmp.display());
     }
