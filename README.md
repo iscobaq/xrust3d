@@ -101,6 +101,10 @@ Comparing end-to-end 1080p video generation (render + encode) and installation f
 
 ## Quick Start
 
+### Download (Windows)
+
+Get the zip from [Releases](https://github.com/iscobaq/xrust3d/releases/latest), unzip it and run `.\xrust3d.exe info` in that folder. No Rust needed, only a GPU and FFmpeg. To build it yourself, or on another system:
+
 ### Requirements
 
 - **Rust** stable toolchain (edition 2021)
@@ -184,6 +188,7 @@ Produces a single self-contained executable at `target/release/xrust3d` (`target
 |---|---|
 | `engine_info` | Query GPU adapter, workspace paths, and renderer subsystems |
 | `list_catalog` | Return JSON catalog of worlds, rigs, shaders, physics, props, and 2D cues |
+| `list_presets` | List the ready-made effects of `presets/` with their settings and an example to copy |
 | `list_episodes` / `init_episode` | Discover or scaffold episode directories (`plan.json`, `ayudas.json`, `audio.json`, `words.json`) |
 | `validate_episode` | Run 3D plan compilation, coherence audit, and audio↔subtitle sync checks |
 | `render_storyboard` / `render_preview` | Generate fast GPU storyboard contact sheets (`--board`) or single 3D+2D PNG previews |
@@ -200,6 +205,7 @@ Produces a single self-contained executable at `target/release/xrust3d` (`target
 xrust3d/
 ├── Cargo.toml                   # Rust workspace (7 crates)
 ├── LICENSE                      # MIT License
+├── CHANGELOG.md                # What each version brings
 ├── docs/
 │   ├── ARCHITECTURE.md          # GPU FrameGraph, glTF 2.0 PBR, cascades, IK, physics, MCP
 │   ├── MOTOR_VIVO.md            # Living scenes guide (Spanish): rigs, growth, swarms, physics, lamps

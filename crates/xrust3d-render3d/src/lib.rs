@@ -11,6 +11,7 @@ pub mod objects;
 pub mod physics;
 pub mod rig;
 mod shade;
+mod fabrica;
 pub mod flames;
 mod glb;
 pub mod label;
@@ -27,7 +28,7 @@ use anim::{
     estimate_shutter_samples, eval_actor_pose_ik, eval_camera, eval_camera_jittered,
     eval_stage_prop_pose, halton_jitter, project_world_to_canvas, shutter_samples_for,
 };
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use cast::{build_actor, compute_bones, BoneId, BuiltActor, MeshPiece};
 use glam::{Mat4, Vec3};
@@ -1515,7 +1516,8 @@ impl Render3dEngine {
             }
         }
         if rig_heads.is_empty() {
-            bail!("No se encontraron rigs base GLB en {}", cast_dir.display());
+            // A studio without heads of its own gets the built-in one.
+            rig_heads.insert("isco_v2".to_string(), fabrica::head());
         }
 
         let weather_rain_mesh = GpuMesh::from_piece(
@@ -1859,6 +1861,14 @@ impl Render3dEngine {
                 }
             } else if path.is_file() {
                 self.textures.load_if_missing(&self.device, &self.queue, &key, &path, repeat)?;
+            } else if key.starts_with("bface:") && !faces_dir.is_dir() && !self.textures.bind_groups.contains_key(&key) {
+                // Only without a faces folder: in a studio that has one, a name with no file means "no face".
+                if proc_svg.is_none() {
+                    proc_svg = Some(OverlayRenderer::new()?);
+                }
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                let rgba = proc_svg.as_ref().unwrap().render_svg_to_rgba(&fabrica::face_svg(&name), 512, 512)?;
+                self.textures.upload_rgba_if_missing(&self.device, &self.queue, &key, 512, 512, &rgba, repeat);
             }
         }
 

@@ -8,12 +8,12 @@
 //! Stdout discipline: ONLY JSON-RPC frames are written to stdout. Heavy render/QA tools spawn
 //! `current_exe()` with captured stdout/stderr so engine logs never corrupt the MCP transport!
 
-use anyhow::Result;
-use serde_json::{json, Value};
+use anyhow::{bail, Result};
+use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use xrust3d_core::{audit_scene_coherence, compile_plan, load_words, prepare_words, StudioPaths};
+use xrust3d_core::{audit_scene_coherence, compile_plan, load_words, prepare_words, presets, StudioPaths};
 use xrust3d_qa::{audit_audio_subtitle_sync, audit_video, QaThresholds};
 use xrust3d_render3d::Render3dEngine;
 
@@ -79,7 +79,7 @@ pub fn handle_jsonrpc_message(paths: &StudioPaths, req: &Value) -> Option<Value>
                         "name": "xrust3d",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "xRust3D is a 100% pure Rust GPU (wgpu DX12/Vulkan) 3D cinema engine + SVG 2D compositor + NVENC video encoder. Call list_catalog first to discover available worlds, actors, hairstyles, procedural SVG faces/outfits, props, and non-modal 2D cues; use validate_episode before produce_video, and qa_video after rendering."
+                    "instructions": "xRust3D is a 100% pure Rust GPU (wgpu DX12/Vulkan) 3D cinema engine + SVG 2D compositor + NVENC video encoder. Call list_catalog first to discover available worlds, actors, hairstyles, procedural SVG faces/outfits, props, and non-modal 2D cues, and list_presets for ready-made effects (fire, thunder, rain, fog, explosions...) before writing one by hand; use validate_episode before produce_video, and qa_video after rendering."
                 }),
             ))
         }
@@ -119,7 +119,7 @@ pub fn handle_jsonrpc_message(paths: &StudioPaths, req: &Value) -> Option<Value>
                         "contents": [{
                             "uri": uri,
                             "mimeType": "application/json",
-                            "text": serde_json::to_string_pretty(&catalog_json()).unwrap_or_default()
+                            "text": serde_json::to_string_pretty(&catalog_json(paths)).unwrap_or_default()
                         }]
                     }),
                 )),
@@ -166,22 +166,29 @@ fn tool_err(message: &str) -> Value {
     })
 }
 
-/// Ready-made effects for `"presets"` in a plan.
-fn presets_json() -> Value {
-    let near = std::env::current_dir().unwrap_or_default().join("plan.json");
-    let all = xrust3d_core::presets::list(&xrust3d_core::presets::folders(&near)).unwrap_or_default();
-    let one = |(name, (_, p)): (String, (_, xrust3d_core::presets::Preset))| {
-        let params: serde_json::Map<String, Value> = p.params.into_iter().map(|(k, q)| (k, json!({"about": q.about, "default": q.default}))).collect();
+/// Ready-made effects for `"presets"` in a plan: the ones an episode of this studio can use.
+fn presets_json(paths: &StudioPaths, only: Option<&str>) -> Result<Value> {
+    let all = presets::list(&presets::folders(&paths.episodes.join("episode").join("plan.json")))?;
+    if let Some(name) = only.filter(|n| !all.contains_key(*n)) {
+        let known = all.keys().cloned().collect::<Vec<_>>().join(", ");
+        bail!("No preset named '{name}'. Available: {}", if known.is_empty() { "none (presets/ folder not found)" } else { &known });
+    }
+    let one = |(name, (_, p)): (String, (PathBuf, presets::Preset))| {
+        let params: Map<String, Value> = p
+            .params
+            .into_iter()
+            .map(|(k, q)| (k, json!({"about": q.about, "required": q.default.is_none(), "default": q.default})))
+            .collect();
         (name, json!({"about": p.about, "params": params, "example": p.example}))
     };
-    Value::Object(all.into_iter().map(one).collect())
+    Ok(Value::Object(all.into_iter().filter(|(n, _)| only.is_none_or(|o| o == n)).map(one).collect()))
 }
 
-pub fn catalog_json() -> Value {
+pub fn catalog_json(paths: &StudioPaths) -> Value {
     json!({
         "engine": "xRust3D",
         "version": env!("CARGO_PKG_VERSION"),
-        "presets": presets_json(),
+        "presets": presets_json(paths, None).unwrap_or_else(|e| json!({"error": format!("{e:#}")})),
         "v38_subsystems": [
             "gi (32 dynamic lights + 6-axis irradiance + GPU SSGI + HBAO)",
             "pcss_4k (4096x4096 PCSS Vogel 24-tap + 8-step screen-space contact shadows)",
@@ -235,6 +242,7 @@ pub fn catalog_json() -> Value {
             "actor": {
                 "isco": "kind isco_v4 (official look, use with rig articulated); faces baam_* (default baam_classic_happy); opts {outfit: hoodie} for street clothes, {outfit: camisa, bottom_color, shoes, cuff_color, tie} for a white shirt under the braces, {badge: true, streak: hex} for details, {body: bloque} for the square classic Roblox body (also on vecino; needs rig articulated)",
                 "rig": ["r6 (default, one-piece limbs)", "articulated (elbows, knees, automatic walk/run)"],
+                "gait": "automatic while loc moves on flat ground (loc z near 0) and legs are not keyed; body bloque runs upright, so do not add a torso lean. On stairs key every step: legs, knees and loc z",
                 "pose": ["elbows: [L,R] 0..150", "knees: [L,R] 0..150", "scale: number"],
                 "actions": ["{do: knock, at, frames, side, target: [x,y,z], reps}", "{do: kneel, at, frames, side}"],
                 "auras": "[{style: fire|energy, amount: track 0..6, color (hex), on: [head, body, hands, feet], size, light, sparks, seed}]",
@@ -289,8 +297,19 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "list_catalog",
-            "description": "List all built-in worlds/sets, actors, sculpted UGC hairstyles, procedural SVG anime faces/outfits, props, and non-modal 2D cue kinds.",
+            "description": "List all built-in worlds/sets, actors, sculpted UGC hairstyles, procedural SVG anime faces/outfits, props, materials, light settings, ready-made presets, and non-modal 2D cue kinds.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "list_presets",
+            "description": "List ready-made effects (fire, thunder, storm, snow, explosion, fog wall, counter...) with their settings and an example to copy into the \"presets\" list of plan.json.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Optional preset name; omit it to list them all" }
+                },
+                "additionalProperties": false
+            }
         },
         {
             "name": "list_episodes",
@@ -405,7 +424,15 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
             Err(e) => tool_err(&format!("Failed to initialize GPU adapter: {e}")),
         },
 
-        "list_catalog" => tool_ok(catalog_json()),
+        "list_catalog" => tool_ok(catalog_json(paths)),
+
+        "list_presets" => match presets_json(paths, args.get("name").and_then(|v| v.as_str())) {
+            Ok(found) => tool_ok(json!({
+                "use": "plan.json root: \"presets\": [<example>, ...]; `at` is a frame (30 per second) or a spoken word, \"@luz\"",
+                "presets": found
+            })),
+            Err(e) => tool_err(&format!("{e:#}")),
+        },
 
         "list_episodes" => {
             let mut list = Vec::new();
@@ -674,7 +701,9 @@ fn read_architecture_doc(paths: &StudioPaths) -> String {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/ARCHITECTURE.md"),
         paths.root.join("../xrust3d/docs/ARCHITECTURE.md"),
     ];
-    for c in candidates {
+    // In a downloaded release the docs sit next to the program.
+    let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("docs/ARCHITECTURE.md")));
+    for c in candidates.into_iter().chain(beside) {
         if let Ok(text) = std::fs::read_to_string(&c) {
             return text;
         }
@@ -719,7 +748,7 @@ mod tests {
         let list_req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
         let list_resp = handle_jsonrpc_message(&paths, &list_req).expect("tools/list must reply");
         let tools = list_resp["result"]["tools"].as_array().expect("tools array");
-        assert!(tools.len() >= 9, "expected >= 9 MCP tools, got {}", tools.len());
+        assert!(tools.len() >= 10, "expected >= 10 MCP tools, got {}", tools.len());
         assert!(tools.iter().any(|t| t["name"] == "produce_video"));
         assert!(tools.iter().any(|t| t["name"] == "list_catalog"));
 
@@ -734,6 +763,34 @@ mod tests {
         let text = cat_resp["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("academy_practice_hall"));
         assert!(text.contains("blue_braid"));
+    }
+
+    #[test]
+    fn mcp_presets_come_with_settings_and_report_mistakes() {
+        let root = std::env::temp_dir().join(format!("xrust3d_mcp_presets_{}", std::process::id()));
+        std::fs::create_dir_all(root.join("presets")).unwrap();
+        let shared = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/bruma.json");
+        std::fs::copy(shared, root.join("presets/bruma.json")).unwrap();
+        let paths = StudioPaths { episodes: root.join("episodes"), root: root.clone(), ..dummy_paths() };
+        let call = |args: Value| {
+            let req = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "list_presets", "arguments": args } });
+            let r = handle_jsonrpc_message(&paths, &req).expect("must reply")["result"].clone();
+            (r["isError"] == true, r["content"][0]["text"].as_str().unwrap().to_string())
+        };
+        let (failed, text) = call(json!({ "name": "bruma" }));
+        assert!(!failed, "{text}");
+        let one: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(one["presets"]["bruma"]["example"]["use"], "bruma");
+        assert_eq!(one["presets"]["bruma"]["params"]["set"]["required"], true);
+
+        let (failed, text) = call(json!({ "name": "no_existe" }));
+        assert!(failed && text.contains("bruma"), "{text}");
+
+        std::fs::write(root.join("presets/roto.json"), "{").unwrap();
+        let (failed, text) = call(json!({}));
+        assert!(failed && text.contains("roto.json"), "{text}");
+        assert!(catalog_json(&paths)["presets"]["error"].is_string());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

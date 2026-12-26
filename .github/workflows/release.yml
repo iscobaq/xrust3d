@@ -1,0 +1,51 @@
+# Pushing a tag such as v0.41.0 tests the engine, builds the Windows program and publishes it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tag and Cargo.toml agree
+        run: grep -qx "version = \"${TAG#v}\"" Cargo.toml
+
+      - name: Test
+        run: cargo test --release --locked --workspace
+
+      - name: Build
+        env:
+          # No Visual C++ runtime to install.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked -p xrust3d-cli --target-dir target/dist
+
+      - name: Package
+        run: |
+          name="xrust3d-$TAG-windows-x64"
+          mkdir "$name"
+          cp target/dist/release/xrust3d.exe README.md CHANGELOG.md LICENSE "$name/"
+          cp -r presets examples docs mcp "$name/"
+          "$name/xrust3d.exe" --version
+          "$name/xrust3d.exe" presets
+          7z a -tzip "$name.zip" "$name"
+          sha256sum "$name.zip" > "$name.zip.sha256"
+
+      - name: Publish
+        run: |
+          awk -v v="## ${TAG#v}" '/^## /{on = index($0, v) == 1; next} on' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh release create "$TAG" --verify-tag --title "xRust3D $TAG" --notes-file notes.md "xrust3d-$TAG-windows-x64.zip" "xrust3d-$TAG-windows-x64.zip.sha256"
