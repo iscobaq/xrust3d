@@ -278,6 +278,10 @@ pub struct EvalActorPose {
     /// Offset of each shoulder `[L, R]`: slim torsos bring it in and raised articulated arms slide it.
     pub shoulders: [Vec3; 2],
     pub build: rig::Build,
+    /// Taller and thinner above zero, flattened below. Zero without `flow`.
+    pub squash: f32,
+    /// How much the thighs tuck in under a bent or twisted waist, 0..0.15.
+    pub tuck: f32,
 }
 
 /// Actor size at `frame_f`, including the animated `scale` track.
@@ -397,10 +401,13 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
         .iter()
         .filter_map(|(kf, p)| p.loc.map(|l| (*kf as f32, [l[0] as f32, l[1] as f32, l[2] as f32])))
         .collect();
+    let fluid = (spec.flow > 0.0).then(|| crate::flow::body(spec, frame_f));
+    // Fluid bodies do not start over at a cut.
+    let shot_start_f = fluid.as_ref().map_or(shot_start_f, |b| b.since);
 
     let mut loc = Vec3::from(eval_spline_vec3(&loc_pts, frame_f, base_loc));
-    let yaw = eval_track_yaw(&spec.poses, frame_f, spec.yaw as f32, |p: &ActorPose| p.yaw);
-    let root_rot = eval_pose_vec2(&spec.poses, frame_f, [0.0; 2], |p: &ActorPose| p.root_rot);
+    let mut yaw = eval_track_yaw(&spec.poses, frame_f, spec.yaw as f32, |p: &ActorPose| p.yaw);
+    let mut root_rot = eval_pose_vec2(&spec.poses, frame_f, [0.0; 2], |p: &ActorPose| p.root_rot);
 
     // Disney kinematic overlap (follow-through): head lags 1.4f and arms lag 2.1f behind torso,
     // strictly clamped at `shot_start_f` so cut-ins never inherit stale poses from the previous shot!
@@ -413,6 +420,11 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
     let mut arm_r = eval_pose_vec3(&spec.poses, arm_f, [0.0; 3], |p: &ActorPose| p.arm_r);
     let mut legs = eval_pose_vec2(&spec.poses, frame_f, [0.0; 2], |p: &ActorPose| p.legs);
 
+    if let Some(b) = &fluid {
+        (loc, yaw, root_rot) = (b.loc, b.yaw, b.root_rot);
+        (torso, head, arm_l, arm_r, legs) = (b.torso, b.head, b.arm_l, b.arm_r, b.legs);
+    }
+
     // 1) Grounded Living Presence (subtle breathing + natural micro-awareness, ZERO pogo/floating)
     let phi = name_phase(&spec.name);
     let t = frame_f / 30.0;
@@ -422,7 +434,7 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
 
     // Damp living micro-motion during extreme knockback/airborne/lying-down poses
     let upright_w = 1.0 - (root_rot[0].abs().max(root_rot[1].abs()) / 35.0).clamp(0.0, 1.0);
-    let grounded_w = upright_w * (1.0 - (loc.z.abs() / 0.35).clamp(0.0, 1.0)) * (1.0 - (torso[0].abs() / 55.0).clamp(0.0, 0.85));
+    let grounded_w = if fluid.is_some() { 0.0 } else { 1.0 } * upright_w * (1.0 - (loc.z.abs() / 0.35).clamp(0.0, 1.0)) * (1.0 - (torso[0].abs() / 55.0).clamp(0.0, 0.85));
     torso[0] += breath * 1.05 * grounded_w;
     torso[1] += shift * 0.55 * grounded_w;
     arm_l[0] -= (t * 2.35 + phi - 0.35).sin() * 1.15 * grounded_w;
@@ -430,7 +442,7 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
     head[2] += look_micro * 1.35 * grounded_w;
     head[0] += (t * 2.35 + phi - 0.50).sin() * 0.70 * grounded_w;
 
-    let mut foot_lift = [0.0; 2];
+    let mut foot_lift = fluid.as_ref().map_or([0.0; 2], |b| b.foot_lift);
     // Keep an explicit kick, crouch, or knockdown tumble intact without triggering walk cycle.
     let size = eval_actor_size(spec, frame_f);
     if spec.rig == Rig::R6 && upright_w > 0.5 && loc_pts.len() >= 2 && loc.z.abs() < 0.08 && legs[0].abs() < 8.0 && legs[1].abs() < 8.0 {
@@ -516,12 +528,14 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
         legs,
         foot_lift,
         size,
-        elbows: [0.0; 2],
-        knees: [0.0; 2],
+        elbows: fluid.as_ref().map_or([0.0; 2], |b| b.elbows),
+        knees: fluid.as_ref().map_or([0.0; 2], |b| b.knees),
         gait: 0.0,
         gait_drop: 0.0,
         shoulders: [1.0, -1.0].map(|s| if crate::unido::wants(spec) != rig::Joints::Loose { Vec3::ZERO } else { Vec3::X * s * crate::isco::shoulder_inset(&spec.kind) }),
         build: rig::Build::of_actor(spec),
+        squash: fluid.as_ref().map_or(0.0, |b| b.squash),
+        tuck: fluid.as_ref().map_or(0.0, |b| b.tuck),
     };
     if spec.rig == Rig::Articulated {
         rig::animate(&mut pose, spec, frame_f, shot_start_f);
@@ -539,6 +553,16 @@ pub fn eval_stage_prop_pose(spec: &ResolvedStageProp, frame_f: f32) -> (Vec3, [f
         .collect();
     let loc = eval_spline_vec3(&loc_pts, frame_f, base_loc);
     // `"opts": {"smooth": true}`: turns flow through their keys like positions do, for things that fly.
+    if spec.flow {
+        let span = spec.window.map_or((0.0, f32::MAX), |[a, b]| (a as f32, b as f32));
+        let f3 = |get: fn(&StagePropPose) -> Option<[f64; 3]>| spec.poses.iter().filter_map(|(k, p)| get(p).map(|v| (*k as f32, v.map(|x| x as f32)))).collect();
+        let sizes = spec.poses.iter().filter_map(|(k, p)| p.scale.map(|s| (*k as f32, [s as f32]))).collect();
+        return (
+            crate::flow::curve(&f3(|p| p.loc), frame_f, base_loc, span).into(),
+            crate::flow::curve(&f3(|p| p.rot), frame_f, base_rot, span),
+            crate::flow::curve(&sizes, frame_f, [spec.scale as f32], span)[0],
+        );
+    }
     let rot = if spec.opts.get("smooth").is_some_and(|v| v == true) {
         let keys: Vec<(f32, [f32; 3])> =
             spec.poses.iter().filter_map(|(kf, p)| p.rot.map(|r| (*kf as f32, r.map(|v| v as f32)))).collect();
@@ -621,7 +645,11 @@ pub fn eval_camera(
     let eye_l = Vec3::from(eval_spline_vec3(&eye_pts, frame_f, eye_pts[0].1));
     let tgt_l = Vec3::from(eval_spline_vec3(&tgt_pts, frame_f, tgt_pts[0].1));
 
-    let (lens, roll) = if frame_f <= ks[0].frame as f32 {
+    let (lens, roll) = if shot.flow {
+        let ends = (shot.start as f32, shot.end as f32);
+        let [l, r] = crate::flow::curve(&ks.iter().map(|k| (k.frame as f32, [k.lens_mm as f32, k.roll_deg as f32])).collect(), frame_f, [35.0, 0.0], ends);
+        (l, r)
+    } else if frame_f <= ks[0].frame as f32 {
         (ks[0].lens_mm as f32, ks[0].roll_deg as f32)
     } else if let Some(last) = ks.last().filter(|k| frame_f >= k.frame as f32) {
         (last.lens_mm as f32, last.roll_deg as f32)
@@ -803,6 +831,9 @@ pub(crate) fn test_actor() -> ResolvedActor {
         actions: vec![],
         solid: false,
         auras: Vec::new(),
+        flow: 0.0,
+        who: String::new(),
+        carry: None,
     }
 }
 
@@ -844,6 +875,7 @@ mod tests {
                 ResolvedCameraKey { frame: 30, eye: [4.5, -5.0, 1.7], target: [4.5, 0.0, 1.4], lens_mm: 35.0, roll_deg: 0.0 },
             ],
             shake: vec![],
+            flow: false,
         };
         let p = eval_actor_pose(&actor, 15.0, 0.0);
         assert!(p.legs[0].abs() > 5.0 || p.legs[1].abs() > 5.0, "auto stride should animate legs: {:?}", p.legs);

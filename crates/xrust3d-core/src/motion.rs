@@ -42,6 +42,29 @@ pub enum ActionKind {
     Knock,
     /// Drop onto the `side` knee, hold, and stand back up.
     Kneel,
+    // Whole-body gestures; they need `flow`.
+    /// Explain something with the hands, `reps` beats.
+    Talk,
+    /// Point with the `side` arm, straight ahead or at `target`.
+    Point,
+    /// Jolt backwards with the hands up.
+    Startle,
+    Laugh,
+    Nod,
+    /// Say no with the head.
+    Deny,
+    Shrug,
+    Wave,
+    /// Crouch, leap and land.
+    Jump,
+    LookAround,
+    Sigh,
+}
+
+impl ActionKind {
+    pub fn is_gesture(self) -> bool {
+        !matches!(self, Self::Knock | Self::Kneel)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

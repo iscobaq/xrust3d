@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Fluid motion.** `"flow": 1` in a plan: bodies pass through their poses instead of stopping at each one, the head leads and the arms trail, nobody stands frozen, and jumps squash and stretch. Without it, plans look exactly as before.
+- **Eleven gestures**: talk, point, startle, laugh, nod, deny, shrug, wave, jump, look_around and sigh.
+- **Continuity across cuts.** The entries of one person share a `who`, and the gesture goes on after the cut.
+- **`track`** on a shot: the camera goes along with an actor.
+- **`xrust3d fluidez <episode>`** and `check_flow` in the MCP review rhythm and continuity before rendering.
+
+### Changed
+
+- `init` creates plans with `flow` on.
+
 ## 0.41.0 (2026-12-26)
 
 First published release. Windows program ready to run: download `xrust3d-v0.41.0-windows-x64.zip`, unzip it and open a terminal in that folder. It needs a GPU with DX12 or Vulkan, and [FFmpeg](https://ffmpeg.org) in `PATH` to write videos.

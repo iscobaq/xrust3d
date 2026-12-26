@@ -196,6 +196,7 @@ Produces a single self-contained executable at `target/release/xrust3d` (`target
 | `list_catalog` | Return JSON catalog of worlds, rigs, shaders, physics, props, and 2D cues |
 | `list_presets` | List the ready-made effects of `presets/` with their settings and an example to copy |
 | `list_episodes` / `init_episode` | Discover or scaffold episode directories (`plan.json`, `ayudas.json`, `audio.json`, `words.json`) |
+| `check_flow` | Review rhythm and continuity: still openings, dead stretches, jump cuts, crossed axis, people who change place at a cut |
 | `validate_episode` | Run 3D plan compilation, coherence audit, and audio↔subtitle sync checks |
 | `render_storyboard` / `render_preview` | Generate fast GPU storyboard contact sheets (`--board`) or single 3D+2D PNG previews |
 | `produce_video` | Execute the full GPU 3D → 2D SVG → FFmpeg NVENC/x264 MP4 pipeline |
@@ -214,7 +215,7 @@ xrust3d/
 ├── CHANGELOG.md                # What each version brings
 ├── docs/
 │   ├── ARCHITECTURE.md          # GPU FrameGraph, glTF 2.0 PBR, cascades, IK, physics, MCP
-│   ├── MOTOR_VIVO.md            # Living scenes guide (Spanish): rigs, growth, swarms, physics, lamps
+│   ├── MOTOR_VIVO.md            # Living scenes guide (Spanish): flow, rigs, growth, swarms, physics, lamps
 │   └── media/                   # Lightweight README showcase assets (demo.gif, showcase_grid.jpg)
 ├── examples/                    # Curated JSON scene plans
 ├── presets/                     # Ready-made effects, one JSON each (fire, thunder, rain…) + how to add yours

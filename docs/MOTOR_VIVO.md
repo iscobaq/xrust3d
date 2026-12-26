@@ -220,6 +220,40 @@ Si el nombre del material empieza por `teja`, `tabla`, `estuco`, `piedra`, `adoq
 
 En `ayudas.json`, `"caption": {"style": "cinema", "y": 1400, "scale": 1.25}`. `scale` agranda el texto y solo funciona con `cinema`.
 
-## 9. Lo que todavía no hace
+## 9. Fluidez y continuidad (`flow`)
+
+`"flow": 1` en la raíz del plan (0 a 2; sin él, el movimiento de siempre). Ejemplo: [`examples/fluidez`](../examples/fluidez/plan.json).
+
+- **Nadie frena en cada pose.** El cuerpo pasa por ellas. La cabeza va primero, luego el pecho, y los brazos llegan tarde y se pasan un poco.
+- **Peso.** Se inclina al arrancar y al frenar, da pasitos al girar, y se estira y se aplasta al saltar.
+- **Nadie es una estatua.** Respira, cambia el peso de pie, mira a los lados y mueve las manos.
+- **Gestos** en `actions`: `talk`, `point` (con `target` señala un punto), `startle`, `laugh`, `nod`, `deny`, `shrug`, `wave`, `jump`, `look_around` y `sigh`. `{"do": "talk", "at": 40, "frames": 60, "side": "R", "reps": 3}`.
+- **El gesto cruza el corte.** Lo más seguro es un solo actor para toda la escena, con una ventana que cubra todos sus planos. Si hace falta partirlo, pon el mismo `"who": "Isco"` en cada parte.
+- **Cámara que acompaña.** En un plano, `"track": {"actor": "Isco", "amount": 0.85, "lag": 5}`.
+
+### Revisar antes de dibujar
+
+`xrust3d fluidez <episodio>` tarda un par de segundos y no usa la tarjeta gráfica. En el MCP es `check_flow`.
+
+| Aviso | Qué hacer |
+|---|---|
+| `abre quieto` | Empieza el gesto unos cuadros antes del corte |
+| `tramo muerto` | Añade un gesto o corta antes |
+| `plano largo` | Pasa de 4 s: divídelo con otro ángulo |
+| `salto de cámara` | El encuadre casi no cambia: gira más de 30° o cambia el tamaño |
+| `cruza el eje` | Deja la cámara del mismo lado de los dos personajes |
+| `cambia de sitio` | Alguien aparece en otro lugar: hazlo caminar o cambia de escenario |
+| `la vista busca` | Pon a la persona cerca de donde estaba en el plano anterior |
+
+### Dirigir una escena
+
+El motor suaviza; el ritmo lo pone la dirección. Medido en un Short de referencia: un corte por segundo y todos los planos empiezan en movimiento.
+
+1. Corta a mitad de una acción y sigue la misma acción desde otro ángulo.
+2. Planos de 1 a 1.5 s, y uno de 2 a 3 s cuando algo debe doler o sorprender.
+3. Que siempre haya dos o tres vecinos ocupados al fondo.
+4. Un objeto que viaja de mano en mano une los planos mejor que cualquier transición.
+
+## 10. Lo que todavía no hace
 
 Personajes que se derriten, trepar, simulación física de tela/agua fluida en tiempo real y trazado de rayos por hardware (ray tracing). (Los cristales transparentes con `alphaMode: BLEND` en `.glb` ya están soportados.)

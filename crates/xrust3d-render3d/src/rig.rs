@@ -514,8 +514,10 @@ pub fn animate(p: &mut EvalActorPose, spec: &ResolvedActor, frame: f32, shot_sta
     // Elbows trail the shoulders, which already trail the torso.
     let lagged = (frame - 3.2).max(shot_start);
     let keyed_elbows = spec.poses.iter().any(|(_, k)| k.elbows.is_some());
-    p.elbows = eval_pose_vec2(&spec.poses, lagged, [9.0; 2], |k: &ActorPose| k.elbows).map(|v| v.clamp(0.0, 150.0));
-    p.knees = eval_pose_vec2(&spec.poses, frame, [0.0; 2], |k: &ActorPose| k.knees).map(|v| v.clamp(0.0, 150.0));
+    if spec.flow == 0.0 {
+        p.elbows = eval_pose_vec2(&spec.poses, lagged, [9.0; 2], |k: &ActorPose| k.elbows).map(|v| v.clamp(0.0, 150.0));
+        p.knees = eval_pose_vec2(&spec.poses, frame, [0.0; 2], |k: &ActorPose| k.knees).map(|v| v.clamp(0.0, 150.0));
+    }
 
     let kneel = |side: Side| -> f32 { action_weight(spec, frame, ActionKind::Kneel, Some(side), 10.0) };
     let (kneel_l, kneel_r) = (kneel(Side::L), kneel(Side::R));
@@ -646,6 +648,10 @@ fn hand_goal(spec: &ResolvedActor, frame: f32, right: bool) -> Option<(Vec3, f32
         .map(|(k, _)| *k as f32);
     if let Some((f1, v1)) = next {
         if release.is_none_or(|r| r > *f1) && f1 - f0 <= 120.0 {
+            if spec.flow > 0.0 {
+                let path = keys.iter().map(|(k, v)| (*k, v.to_array())).collect();
+                return Some((crate::flow::curve(&path, frame, v0.to_array(), (f32::MIN, f32::MAX)).into(), 1.0));
+            }
             return Some((v0.lerp(*v1, smootherstep((frame - f0) / (f1 - f0))), 1.0));
         }
     }
@@ -673,7 +679,7 @@ fn torso_matrix(p: &EvalActorPose) -> Mat4 {
         * Mat4::from_rotation_z(p.yaw.to_radians())
         * Mat4::from_rotation_x(p.root_rot[0].to_radians())
         * Mat4::from_rotation_y(p.root_rot[1].to_radians())
-        * Mat4::from_scale(Vec3::splat(p.size))
+        * Mat4::from_scale(Vec3::new(1.0 - p.squash * 0.5, 1.0 - p.squash * 0.5, 1.0 + p.squash) * p.size)
         * Mat4::from_translation(Vec3::new(0.0, 0.0, p.build.hip()))
         * euler_xyz_deg(p.torso)
 }
@@ -705,6 +711,16 @@ pub fn hands(p: &mut EvalActorPose, spec: &ResolvedActor, frame: f32) {
     for right in [false, true] {
         if let Some((goal, w)) = hand_goal(spec, frame, right) {
             reach(p, right, goal, w, FOREARM);
+        }
+    }
+    for a in spec.actions.iter().filter(|a| a.kind == ActionKind::Point) {
+        let (Some(target), right) = (a.target, a.side == Side::R) else { continue };
+        let w = action_weight(spec, frame, ActionKind::Point, Some(a.side), 7.0);
+        if w > 0.0 {
+            // Stretch towards it without trying to touch it.
+            let shoulder = torso_matrix(p).transform_point3(p.build.shoulder(right) + p.shoulders[right as usize]);
+            let dir = (Vec3::from(target.map(|v| v as f32)) - shoulder).normalize_or_zero();
+            reach(p, right, shoulder + dir * (UPPER_ARM + FOREARM) * p.build.arm * p.size * 0.97, w, FOREARM);
         }
     }
     for a in spec.actions.iter().filter(|a| a.kind == ActionKind::Knock) {

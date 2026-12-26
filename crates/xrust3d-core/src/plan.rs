@@ -125,6 +125,12 @@ pub struct ActorSpec {
     /// Fire or energy around the body.
     #[serde(default)]
     pub auras: Vec<Aura<FrameRef>>,
+    /// Overrides the `flow` of the plan for this actor.
+    #[serde(default)]
+    pub flow: Option<f64>,
+    /// Who this is. Entries that share it are one person, whose gesture carries over the cut.
+    #[serde(default)]
+    pub who: Option<String>,
 }
 
 fn default_one() -> f64 {
@@ -152,6 +158,29 @@ pub struct ShotSpec {
     /// Handheld shake over time: 1 = running with the camera, 3 = earthquake.
     #[serde(default)]
     pub shake: Track<FrameRef>,
+    /// Move the camera along with an actor.
+    #[serde(default)]
+    pub track: Option<CameraTrack>,
+}
+
+/// `{"actor": "Isco1", "amount": 0.8, "lag": 5}`: the camera travels `amount` of what the actor
+/// travels since the cut, `lag` frames late.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CameraTrack {
+    pub actor: String,
+    #[serde(default = "track_amount")]
+    pub amount: f64,
+    #[serde(default = "track_lag")]
+    pub lag: f64,
+}
+
+fn track_amount() -> f64 {
+    0.85
+}
+
+fn track_lag() -> f64 {
+    5.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -234,6 +263,10 @@ pub struct PlanSpec {
     pub sky_strength: Option<f64>,
     #[serde(default = "default_true")]
     pub motion_blur: bool,
+    /// Fluid acting: bodies pass through their poses without stopping, with anticipation, weight and
+    /// follow-through, and gestures continue over the cuts. 0 = stop at every pose, 1 = natural.
+    #[serde(default)]
+    pub flow: f64,
     /// V38 xRust3D Cinema Subsystem toggles (all enabled by default for V38 studio look).
     #[serde(default = "default_true")]
     pub gi: bool,
@@ -301,6 +334,13 @@ pub struct ResolvedActor {
     pub solid: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auras: Vec<Aura<u32>>,
+    #[serde(default)]
+    pub flow: f64,
+    #[serde(default)]
+    pub who: String,
+    /// Upper-body pose this person had when the previous shot ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry: Option<ActorPose>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -323,6 +363,9 @@ pub struct ResolvedShot {
     pub camera: Vec<ResolvedCameraKey>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shake: Track<u32>,
+    /// Lens and roll glide through their keys.
+    #[serde(default)]
+    pub flow: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -340,6 +383,9 @@ pub struct ResolvedStageProp {
     pub loc: [f64; 3],
     pub rot: [f64; 3],
     pub scale: f64,
+    /// Glides through its keys.
+    #[serde(default)]
+    pub flow: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<[u32; 2]>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -379,6 +425,7 @@ impl ResolvedStageProp {
     /// A plain prop driven only by keyframes.
     pub fn simple(name: &str, kind: &str, set: &str) -> Self {
         Self {
+            flow: false,
             name: name.into(),
             kind: kind.into(),
             set: set.into(),
@@ -589,6 +636,7 @@ pub fn compile_plan_spec(
             transition: transition.clone(),
             camera: keys.clone(),
             shake: shake.clone(),
+            flow: spec.flow > 0.0,
         });
     }
 
@@ -632,6 +680,13 @@ pub fn compile_plan_spec(
         poses.sort_by_key(|(f, _)| *f);
         if a.rig == Rig::R6 && !a.actions.is_empty() {
             bail!("'{}' usa `actions`: añade \"rig\": \"articulated\"", a.name);
+        }
+        let flow = a.flow.unwrap_or(spec.flow);
+        if !(0.0..=2.0).contains(&flow) {
+            bail!("'{}': `flow` va de 0 a 2", a.name);
+        }
+        if flow == 0.0 && a.actions.iter().any(|x| x.kind.is_gesture()) {
+            bail!("'{}' usa gestos en `actions`: añade \"flow\": 1 al plan", a.name);
         }
         let actions = a
             .actions
@@ -703,7 +758,16 @@ pub fn compile_plan_spec(
             actions,
             solid: a.solid,
             auras: a.auras.iter().map(|x| x.resolve(&resolver, &a.name)).collect::<Result<_>>()?,
+            flow,
+            who: a.who.clone().unwrap_or_else(|| a.name.clone()),
+            carry: None,
         });
+    }
+    crate::flow::carry_over_cuts(&mut actors);
+    for (shot, s) in shots.iter_mut().zip(&spec.shots) {
+        if let Some(t) = &s.track {
+            crate::flow::track_camera(shot, t, &actors)?;
+        }
     }
 
     let actor_names: Vec<String> = actors.iter().map(|a: &ResolvedActor| a.name.clone()).collect();
@@ -783,6 +847,7 @@ pub fn compile_plan_spec(
             loc: sp.loc,
             rot: sp.rot,
             scale: sp.scale,
+            flow: spec.flow > 0.0,
             window,
             opts: sp.opts.clone(),
             anchors: sp.anchors.clone(),

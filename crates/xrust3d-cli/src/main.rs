@@ -103,6 +103,13 @@ enum Commands {
         source_audio: Option<PathBuf>,
     },
 
+    /// Revisa el ritmo y la continuidad: planos quietos, tramos muertos y cortes que marean
+    Fluidez {
+        episode: String,
+        #[arg(long)]
+        plan: Option<PathBuf>,
+    },
+
     /// Valida estáticamente plan 3D, tiempos de palabras, ayudas 2D y reglas del estudio
     Validate {
         episode: String,
@@ -370,6 +377,15 @@ fn main() -> Result<()> {
             source_audio,
         } => cmd_sync(&paths, &episode, &from_sync, start_beat, end_beat, source_audio.as_deref()),
 
+        Commands::Fluidez { episode, plan } => {
+            let ir = compile_plan(&plan.unwrap_or_else(|| paths.episode_source(&episode).join("plan.json")), &paths.episodes)?;
+            let r = xrust3d_render3d::continuity::review(&ir);
+            for n in &r.notes {
+                println!("{:7.2}s  {:<17} {:<18} {}", n.frame as f32 / ir.fps as f32, n.kind, n.shot, n.text);
+            }
+            println!("[FLUIDEZ] {} planos de {:.1} s | {:.0} % abre en movimiento | energía {:.1} | {} avisos", r.shots, r.shot_secs, r.open_moving * 100.0, r.energy, r.notes.len());
+            Ok(())
+        }
         Commands::Validate {
             episode,
             plan,
@@ -780,6 +796,7 @@ fn cmd_init(paths: &StudioPaths, episode: &str, portrait: bool, duration_secs: u
         "portrait": portrait,
         "fps": 30,
         "end": end,
+        "flow": 1,
         "exposure": -0.52,
         "sky_color": "c3d6ff",
         "sky_strength": 0.55,
@@ -789,9 +806,11 @@ fn cmd_init(paths: &StudioPaths, episode: &str, portrait: bool, duration_secs: u
         "actors": [{
             "name": "Isco",
             "kind": "isco_v4",
+            "rig": "articulated",
             "set": "Escenario",
             "loc": [0.0, 0.0, 0.0],
             "yaw": 0.0,
+            "actions": [{ "do": "wave", "at": 4, "frames": 40 }, { "do": "talk", "at": mid, "frames": q1, "reps": 3 }],
             "anchors": {
                 "pecho": { "bone": "torso", "offset": [0.0, -0.25, 0.45] },
                 "cabeza": { "bone": "head", "offset": [0.0, 0.0, 0.55] }

@@ -236,6 +236,12 @@ pub fn catalog_json(paths: &StudioPaths) -> Value {
             "action_props": ["katana_cyan", "training_block", "dust_puff", "cyan_shards"],
             "pose_extensions": ["root_rot: [pitch_deg, roll_deg]", "look_at: [x,y,z]", "hand_l_target: [x,y,z]", "hand_r_target: [x,y,z]"]
         },
+        "flow": {
+            "use": "plan root \"flow\": 1 (0..2, default 0 = old motion). Bodies pass through the poses instead of stopping at each one, the head leads and the arms trail, nobody stands frozen, jumps squash and stretch, and gestures survive the cuts. Use it in every new plan",
+            "directing": ["cut every 1-1.5 s, in the middle of an action", "every shot opens with something already moving", "2 or 3 people live in the background: walk, talk, wave", "keep one actor entry per person for the whole scene", "run check_flow before rendering"],
+            "track": "in a shot: \"track\": {actor, amount: 0.85, lag: 5}; the camera goes along with that actor",
+            "example": "examples/fluidez/plan.json"
+        },
         "living_scenes": {
             "guide": "docs/MOTOR_VIVO.md",
             "example": "examples/motor_vivo/plan.json",
@@ -244,7 +250,8 @@ pub fn catalog_json(paths: &StudioPaths) -> Value {
                 "rig": ["r6 (default, one-piece limbs)", "articulated (elbows, knees, automatic walk/run)"],
                 "gait": "automatic while loc moves on flat ground (loc z near 0) and legs are not keyed; body bloque runs upright, so do not add a torso lean. On stairs key every step: legs, knees and loc z",
                 "pose": ["elbows: [L,R] 0..150", "knees: [L,R] 0..150", "scale: number"],
-                "actions": ["{do: knock, at, frames, side, target: [x,y,z], reps}", "{do: kneel, at, frames, side}"],
+                "actions": ["{do: knock, at, frames, side, target: [x,y,z], reps}", "{do: kneel, at, frames, side}", "gestures (plan needs flow): {do: talk|point|startle|laugh|nod|deny|shrug|wave|jump|look_around|sigh, at, frames, side, reps, target: [x,y,z] for point}"],
+                "who": "same id for the entries of one person in several shots: the gesture goes on across the cut. One entry with a window that spans the whole scene is even better",
                 "auras": "[{style: fire|energy, amount: track 0..6, color (hex), on: [head, body, hands, feet], size, light, sparks, seed}]",
                 "solid": "true = pushes physics props"
             },
@@ -339,6 +346,19 @@ fn tool_definitions() -> Value {
                     "episode": { "type": "string", "description": "Episode slug under episodes/" },
                     "plan": { "type": "string", "description": "Optional explicit path to plan.json" },
                     "portrait": { "type": "boolean", "default": false }
+                },
+                "required": ["episode"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "check_flow",
+            "description": "Review the rhythm and continuity of a plan like an editor: shots that open still, dead stretches, long shots, jump cuts, crossed axis and people who change place at a cut. No GPU needed. Run it before rendering and fix what it reports.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "episode": { "type": "string", "description": "Episode slug under episodes/" },
+                    "plan": { "type": "string", "description": "Optional explicit path to plan.json" }
                 },
                 "required": ["episode"],
                 "additionalProperties": false
@@ -488,6 +508,28 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
                 cli_args.push("--portrait".to_string());
             }
             run_self_cli(paths, &cli_args)
+        }
+
+        "check_flow" => {
+            let Some(ep) = args.get("episode").and_then(|v| v.as_str()) else {
+                return tool_err("Missing required parameter 'episode'");
+            };
+            let plan = args.get("plan").and_then(|v| v.as_str()).map(PathBuf::from).unwrap_or_else(|| paths.episode_source(ep).join("plan.json"));
+            match compile_plan(&plan, &paths.episodes) {
+                Ok(ir) => {
+                    let r = xrust3d_render3d::continuity::review(&ir);
+                    let notes: Vec<Value> = r.notes.iter().map(|n| json!({ "frame": n.frame, "shot": n.shot, "kind": n.kind, "message": n.text })).collect();
+                    tool_ok(json!({
+                        "shots": r.shots,
+                        "median_shot_seconds": r.shot_secs,
+                        "shots_opening_in_motion_pct": (r.open_moving * 100.0).round(),
+                        "energy": r.energy,
+                        "reference": "Shorts with good rhythm: a cut every 1-1.5 s, 100 % of the shots open in motion",
+                        "notes": notes
+                    }))
+                }
+                Err(e) => tool_err(&format!("{e:#}")),
+            }
         }
 
         "validate_episode" => {

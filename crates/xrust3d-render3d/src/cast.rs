@@ -1160,7 +1160,7 @@ pub fn compute_bones(stage_origin: Vec3, pose: &EvalActorPose, sec: SecondaryPos
         * Mat4::from_rotation_z(yaw_deg.to_radians())
         * Mat4::from_rotation_x(root_rot_deg[0].to_radians())
         * Mat4::from_rotation_y(root_rot_deg[1].to_radians())
-        * Mat4::from_scale(Vec3::splat(size));
+        * Mat4::from_scale(Vec3::new(1.0 - pose.squash * 0.5, 1.0 - pose.squash * 0.5, 1.0 + pose.squash) * size);
 
     let k = pose.build;
     let torso = root * Mat4::from_translation(Vec3::new(0.0, 0.0, k.hip())) * euler_xyz_deg(torso_rot);
@@ -1205,6 +1205,8 @@ pub fn compute_bones(stage_origin: Vec3, pose: &EvalActorPose, sec: SecondaryPos
     let leg_r = leg(1.0, 1);
     let shin_l = bend(leg_l, THIGH * k.leg, pose.knees[0]);
     let shin_r = bend(leg_r, THIGH * k.leg, pose.knees[1]);
+    let thigh = Mat4::from_scale(Vec3::new(1.0 - pose.tuck, 1.0 - pose.tuck, 1.0));
+    let (leg_l, leg_r) = (leg_l * thigh, leg_r * thigh);
 
     BoneTransforms {
         root,

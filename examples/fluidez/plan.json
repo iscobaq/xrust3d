@@ -1,0 +1,984 @@
+{
+ "source": "fluidez",
+ "portrait": false,
+ "fps": 30,
+ "end": 528,
+ "flow": 1,
+ "sets": {
+  "S": [
+   "studio"
+  ]
+ },
+ "actors": [
+  {
+   "name": "I0",
+   "kind": "isco_v4",
+   "set": "S",
+   "rig": "articulated",
+   "size": 0.95,
+   "window": [
+    0,
+    48
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa",
+    "badge": true,
+    "streak": "3f8f63"
+   },
+   "faces": [
+    [
+     0,
+     "baam_classic_happy"
+    ]
+   ],
+   "poses": [
+    [
+     0,
+     {
+      "L": [
+       0,
+       2,
+       0
+      ],
+      "R": [
+       0,
+       -2,
+       0
+      ],
+      "elbows": [
+       8,
+       8
+      ]
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "do": "talk",
+     "at": 3,
+     "frames": 42,
+     "reps": 2
+    }
+   ]
+  },
+  {
+   "name": "I1",
+   "kind": "isco_v4",
+   "set": "S",
+   "rig": "articulated",
+   "size": 0.95,
+   "window": [
+    48,
+    96
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa",
+    "badge": true,
+    "streak": "3f8f63"
+   },
+   "faces": [
+    [
+     48,
+     "baam_classic_happy"
+    ]
+   ],
+   "poses": [
+    [
+     48,
+     {
+      "L": [
+       0,
+       2,
+       0
+      ],
+      "R": [
+       0,
+       -2,
+       0
+      ],
+      "elbows": [
+       8,
+       8
+      ]
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "do": "point",
+     "at": 51,
+     "frames": 42,
+     "reps": 2
+    }
+   ]
+  },
+  {
+   "name": "I2",
+   "kind": "isco_v4",
+   "set": "S",
+   "rig": "articulated",
+   "size": 0.95,
+   "window": [
+    96,
+    144
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa",
+    "badge": true,
+    "streak": "3f8f63"
+   },
+   "faces": [
+    [
+     96,
+     "baam_classic_happy"
+    ]
+   ],
+   "poses": [
+    [
+     96,
+     {
+      "L": [
+       0,
+       2,
+       0
+      ],
+      "R": [
+       0,
+       -2,
+       0
+      ],
+      "elbows": [
+       8,
+       8
+      ]
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "do": "startle",
+     "at": 99,
+     "frames": 42,
+     "reps": 2
+    }
+   ]
+  },
+  {
+   "name": "I3",
+   "kind": "isco_v4",
+   "set": "S",
+   "rig": "articulated",
+   "size": 0.95,
+   "window": [
+    144,
+    192
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa",
+    "badge": true,
+    "streak": "3f8f63"
+   },
+   "faces": [
+    [
+     144,
+     "baam_classic_happy"
+    ]
+   ],
+   "poses": [
+    [
+     144,
+     {
+      "L": [
+       0,
+       2,
+       0
+      ],
+      "R": [
+       0,
+       -2,
+       0
+      ],
+      "elbows": [
+       8,
+       8
+      ]
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "do": "laugh",
+     "at": 147,
+     "frames": 42,
+     "reps": 2
+    }
+   ]
+  },
+  {
+   "name": "I4",
+   "kind": "isco_v4",
+   "set": "S",
+   "rig": "articulated",
+   "size": 0.95,
+   "window": [
+    192,
+    240
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa",
+    "badge": true,
+    "streak": "3f8f63"
+   },
+   "faces": [
+    [
+     192,
+     "baam_classic_happy"
+    ]
+   ],
+   "poses": [
+    [
+     192,
+     {
+      "L": [
+       0,
+       2,
+       0
+      ],
+      "R": [
+       0,
+       -2,
+       0
+      ],
+      "elbows": [
+       8,
+       8
+      ]
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "do": "nod",
+     "at": 195,
+     "frames": 42,
+     "reps": 2
+    }
+   ]
+  },
+  {
+   "name": "I5",
+   "kind": "isco_v4",
+   "set": "S",
+   "rig": "articulated",
+   "size": 0.95,
+   "window": [
+    240,
+    288
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa",
+    "badge": true,
+    "streak": "3f8f63"
+   },
+   "faces": [
+    [
+     240,
+     "baam_classic_happy"
+    ]
+   ],
+   "poses": [
+    [
+     240,
+     {
+      "L": [
+       0,
+       2,
+       0
+      ],
+      "R": [
+       0,
+       -2,
+       0
+      ],
+      "elbows": [
+       8,
+       8
+      ]
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "do": "deny",
+     "at": 243,
+     "frames": 42,
+     "reps": 2
+    }
+   ]
+  },
+  {
+   "name": "I6",
+   "kind": "isco_v4",
+   "set": "S",
+   "rig": "articulated",
+   "size": 0.95,
+   "window": [
+    288,
+    336
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa",
+    "badge": true,
+    "streak": "3f8f63"
+   },
+   "faces": [
+    [
+     288,
+     "baam_classic_happy"
+    ]
+   ],
+   "poses": [
+    [
+     288,
+     {
+      "L": [
+       0,
+       2,
+       0
+      ],
+      "R": [
+       0,
+       -2,
+       0
+      ],
+      "elbows": [
+       8,
+       8
+      ]
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "do": "shrug",
+     "at": 291,
+     "frames": 42,
+     "reps": 2
+    }
+   ]
+  },
+  {
+   "name": "I7",
+   "kind": "isco_v4",
+   "set": "S",
+   "rig": "articulated",
+   "size": 0.95,
+   "window": [
+    336,
+    384
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa",
+    "badge": true,
+    "streak": "3f8f63"
+   },
+   "faces": [
+    [
+     336,
+     "baam_classic_happy"
+    ]
+   ],
+   "poses": [
+    [
+     336,
+     {
+      "L": [
+       0,
+       2,
+       0
+      ],
+      "R": [
+       0,
+       -2,
+       0
+      ],
+      "elbows": [
+       8,
+       8
+      ]
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "do": "wave",
+     "at": 339,
+     "frames": 42,
+     "reps": 2
+    }
+   ]
+  },
+  {
+   "name": "I8",
+   "kind": "isco_v4",
+   "set": "S",
+   "rig": "articulated",
+   "size": 0.95,
+   "window": [
+    384,
+    432
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa",
+    "badge": true,
+    "streak": "3f8f63"
+   },
+   "faces": [
+    [
+     384,
+     "baam_classic_happy"
+    ]
+   ],
+   "poses": [
+    [
+     384,
+     {
+      "L": [
+       0,
+       2,
+       0
+      ],
+      "R": [
+       0,
+       -2,
+       0
+      ],
+      "elbows": [
+       8,
+       8
+      ]
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "do": "jump",
+     "at": 387,
+     "frames": 42,
+     "reps": 2
+    }
+   ]
+  },
+  {
+   "name": "I9",
+   "kind": "isco_v4",
+   "set": "S",
+   "rig": "articulated",
+   "size": 0.95,
+   "window": [
+    432,
+    480
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa",
+    "badge": true,
+    "streak": "3f8f63"
+   },
+   "faces": [
+    [
+     432,
+     "baam_classic_happy"
+    ]
+   ],
+   "poses": [
+    [
+     432,
+     {
+      "L": [
+       0,
+       2,
+       0
+      ],
+      "R": [
+       0,
+       -2,
+       0
+      ],
+      "elbows": [
+       8,
+       8
+      ]
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "do": "look_around",
+     "at": 435,
+     "frames": 42,
+     "reps": 2
+    }
+   ]
+  },
+  {
+   "name": "I10",
+   "kind": "isco_v4",
+   "set": "S",
+   "rig": "articulated",
+   "size": 0.95,
+   "window": [
+    480,
+    528
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa",
+    "badge": true,
+    "streak": "3f8f63"
+   },
+   "faces": [
+    [
+     480,
+     "baam_classic_happy"
+    ]
+   ],
+   "poses": [
+    [
+     480,
+     {
+      "L": [
+       0,
+       2,
+       0
+      ],
+      "R": [
+       0,
+       -2,
+       0
+      ],
+      "elbows": [
+       8,
+       8
+      ]
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "do": "sigh",
+     "at": 483,
+     "frames": 42,
+     "reps": 2
+    }
+   ]
+  }
+ ],
+ "shots": [
+  {
+   "name": "talk",
+   "set": "S",
+   "camera": [
+    [
+     0,
+     [
+      1.1,
+      -5.6,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ],
+    [
+     47,
+     [
+      1.1,
+      -5.5,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ]
+   ]
+  },
+  {
+   "name": "point",
+   "set": "S",
+   "camera": [
+    [
+     48,
+     [
+      1.1,
+      -5.6,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ],
+    [
+     95,
+     [
+      1.1,
+      -5.5,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ]
+   ]
+  },
+  {
+   "name": "startle",
+   "set": "S",
+   "camera": [
+    [
+     96,
+     [
+      1.1,
+      -5.6,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ],
+    [
+     143,
+     [
+      1.1,
+      -5.5,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ]
+   ]
+  },
+  {
+   "name": "laugh",
+   "set": "S",
+   "camera": [
+    [
+     144,
+     [
+      1.1,
+      -5.6,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ],
+    [
+     191,
+     [
+      1.1,
+      -5.5,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ]
+   ]
+  },
+  {
+   "name": "nod",
+   "set": "S",
+   "camera": [
+    [
+     192,
+     [
+      1.1,
+      -5.6,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ],
+    [
+     239,
+     [
+      1.1,
+      -5.5,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ]
+   ]
+  },
+  {
+   "name": "deny",
+   "set": "S",
+   "camera": [
+    [
+     240,
+     [
+      1.1,
+      -5.6,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ],
+    [
+     287,
+     [
+      1.1,
+      -5.5,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ]
+   ]
+  },
+  {
+   "name": "shrug",
+   "set": "S",
+   "camera": [
+    [
+     288,
+     [
+      1.1,
+      -5.6,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ],
+    [
+     335,
+     [
+      1.1,
+      -5.5,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ]
+   ]
+  },
+  {
+   "name": "wave",
+   "set": "S",
+   "camera": [
+    [
+     336,
+     [
+      1.1,
+      -5.6,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ],
+    [
+     383,
+     [
+      1.1,
+      -5.5,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ]
+   ]
+  },
+  {
+   "name": "jump",
+   "set": "S",
+   "camera": [
+    [
+     384,
+     [
+      1.1,
+      -5.6,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ],
+    [
+     431,
+     [
+      1.1,
+      -5.5,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ]
+   ]
+  },
+  {
+   "name": "look_around",
+   "set": "S",
+   "camera": [
+    [
+     432,
+     [
+      1.1,
+      -5.6,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ],
+    [
+     479,
+     [
+      1.1,
+      -5.5,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ]
+   ]
+  },
+  {
+   "name": "sigh",
+   "set": "S",
+   "camera": [
+    [
+     480,
+     [
+      1.1,
+      -5.6,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ],
+    [
+     527,
+     [
+      1.1,
+      -5.5,
+      1.9
+     ],
+     [
+      0,
+      0,
+      1.35
+     ],
+     33,
+     0
+    ]
+   ]
+  }
+ ]
+}
