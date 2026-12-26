@@ -103,7 +103,13 @@ Comparing end-to-end 1080p video generation (render + encode) and installation f
 
 ### Download (Windows)
 
-Get the zip from [Releases](https://github.com/iscobaq/xrust3d/releases/latest), unzip it and run `.\xrust3d.exe info` in that folder. No Rust needed, only a GPU and FFmpeg. To build it yourself, or on another system:
+Get the zip from [Releases](https://github.com/iscobaq/xrust3d/releases/latest), unzip it and make a first video from that folder. No Rust needed, only a GPU and FFmpeg in `PATH`:
+
+```powershell
+.\xrust3d.exe --root studio produce demo --plan examples/presets/plan.json --out demo.mp4
+```
+
+To build it yourself, or on another system:
 
 ### Requirements
 

@@ -18,6 +18,11 @@ First published release. Windows program ready to run: download `xrust3d-v0.41.0
 
 - The MCP says which preset file is broken instead of returning an empty list.
 
+### Fixed
+
+- `init` (and `init_episode` in the MCP) created a plan with a set part that does not exist, so it could not be rendered.
+- `info` and `qa` work from any folder, without a studio.
+
 ### Good to know
 
 - `examples/ciudad_viva` and `examples/nino_luna_bosque` need `.glb` models that are not included. The other five examples run as they come.

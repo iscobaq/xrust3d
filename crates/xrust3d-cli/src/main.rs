@@ -324,7 +324,12 @@ fn main() -> Result<()> {
     if let Commands::Presets { nombre } = &cli.command {
         return cmd_presets(nombre.as_deref(), &std::env::current_dir()?.join("plan.json"));
     }
-    let paths = StudioPaths::discover(cli.root.as_deref())?;
+    let paths = match StudioPaths::discover(cli.root.as_deref()) {
+        Ok(p) => p,
+        // These two only look at the machine or at a finished video: any folder will do.
+        Err(_) if matches!(cli.command, Commands::Info | Commands::Qa { .. }) => StudioPaths::discover(Some(&std::env::current_dir()?))?,
+        Err(e) => return Err(e),
+    };
 
     match cli.command {
         Commands::Info => {
@@ -779,21 +784,21 @@ fn cmd_init(paths: &StudioPaths, episode: &str, portrait: bool, duration_secs: u
         "sky_color": "c3d6ff",
         "sky_strength": 0.55,
         "sets": {
-            "Escenario": ["sky", "floor", "plinth"]
+            "Escenario": ["studio"]
         },
         "actors": [{
             "name": "Isco",
-            "kind": "isco_2d",
+            "kind": "isco_v4",
             "set": "Escenario",
-            "loc": [0.0, 0.0, 0.3],
+            "loc": [0.0, 0.0, 0.0],
             "yaw": 0.0,
             "anchors": {
                 "pecho": { "bone": "torso", "offset": [0.0, -0.25, 0.45] },
                 "cabeza": { "bone": "head", "offset": [0.0, 0.0, 0.55] }
             },
             "faces": [
-                [0, "isco_v2_smile"],
-                [mid, "isco_v2_smug"]
+                [0, "baam_classic_happy"],
+                [mid, "baam_smug_side"]
             ],
             "poses": [
                 [0, { "yaw": -10, "torso": [2, 0, 0], "head": [0, 0, 8], "L": [-15, 8, 4], "R": [-15, -8, -4] }],
@@ -1580,4 +1585,23 @@ fn cmd_build(
         cmp_ref,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_episode_only_uses_parts_that_exist() {
+        let root = std::env::temp_dir().join(format!("xrust3d_init_{}", std::process::id()));
+        for portrait in [false, true] {
+            let paths = StudioPaths::discover(Some(&root)).unwrap();
+            cmd_init(&paths, "nuevo", portrait, 4).unwrap();
+            let ir = compile_plan(&paths.episode_source("nuevo").join("plan.json"), &paths.episodes).unwrap();
+            for st in &ir.stages {
+                xrust3d_render3d::worlds::build_stage(&st.name, Default::default(), &st.components, &ir.sky_color, 1.0, &paths.public_assets, &mut Vec::new(), &ir.models).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
