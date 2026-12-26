@@ -3,6 +3,7 @@
 //! - `skin`: colour.
 //! - `hair`: any `ugc_hair` style, `chongo` (bun), `corona` (bald on top) or `nada`; `hair_color`.
 //! - `top`: `hoodie`, `sueter`, `camiseta`, `camisa` or `vestido`; `top_color`, `trim_color`.
+//! - `wool`: true knits the top in thick stitches.
 //! - `belly`: 0 to 1. `apron`, `shawl`: colour.
 //! - `bottom_color`, `shoes`, `glasses` (colour), `beard` (colour), `cap` (colour), `beanie` (colour): knit, like ISCO's.
 //! - The face `nada` leaves the head blank.
@@ -101,7 +102,7 @@ fn hair_items(out: &mut Vec<(BoneId, MeshPiece)>, style: &str, hex: &str, textur
     }
 }
 
-fn body_folds(belly: f32) -> impl Fn(Vec3, Vec2, f32) -> f32 {
+pub(crate) fn body_folds(belly: f32) -> impl Fn(Vec3, Vec2, f32) -> f32 {
     move |p, n, _| {
         let (q, m) = (Vec2::new(p.x, p.z), Vec2::new(-p.x, p.z));
         let f = crease(q, [0.35, 0.68], [0.18, 0.55], 0.034) * 0.8
@@ -114,7 +115,7 @@ fn body_folds(belly: f32) -> impl Fn(Vec3, Vec2, f32) -> f32 {
 }
 
 /// Short or long sleeve over a bare arm.
-fn sleeve(side: f32, long: bool, main: &str, trim: &str, skin: &MaterialSpec) -> Items {
+pub(crate) fn sleeve(side: f32, long: bool, main: &str, trim: &str, skin: &MaterialSpec) -> Items {
     let end = if long { -0.655 } else { -0.335 };
     let folds = move |p: Vec3, n: Vec2, _: f32| {
         let q = Vec2::new(p.x * side, p.z);
@@ -149,10 +150,10 @@ fn skirt(hex: &str, trim: &str) -> Items {
     vec![(shape(-0.56, 0.22, 0.0), cloth(hex)), (shape(-0.575, -0.515, 0.006), cloth(trim))]
 }
 
-fn bare_leg(hex: &str, shoes: &str) -> Items {
+fn bare_leg(build: crate::rig::Build, hex: &str, shoes: &str) -> Items {
     let mut v = vec![(soft_box([TROUSER[0] - 0.02, TROUSER[1] - 0.02], -0.76, 0.0, 0.036, [100, 60], |_, _, _| 0.0), cloth(hex))];
-    v.iter_mut().for_each(|(m, _)| lengthen(m, LEG_ZONE, BUILD.hip() - 0.86));
-    v.extend(leg_items(BUILD, 1.0, ["ffffff", shoes]).into_iter().skip(1).take(2));
+    v.iter_mut().for_each(|(m, _)| lengthen(m, LEG_ZONE, build.hip() - 0.86));
+    v.extend(leg_items(build, 1.0, ["ffffff", shoes]).into_iter().skip(1).take(2));
     v
 }
 
@@ -175,9 +176,14 @@ pub fn try_build(
     let skin = MaterialSpec::skin(&skin_hex);
     let head = rig_heads.get("dante_blue").or_else(|| rig_heads.values().next())?;
 
+    let wool = spec.opts.get("wool").and_then(|v| v.as_bool()).unwrap_or(false);
     let mut pieces: Vec<(BoneId, MeshPiece)> = Vec::new();
     let mut add = |bone: BoneId, items: Items| {
+        let knitted = wool && matches!(bone, BoneId::Torso | BoneId::ArmL | BoneId::ArmR);
         pieces.extend(items.into_iter().map(|(mesh, mut mat)| {
+            if knitted && mat.surface == surface::CLOTH {
+                (mat.surface, mat.detail_scale) = (surface::KNIT, 1.0);
+            }
             crate::models::anchor_surface(&mut mat);
             (bone, MeshPiece { mesh, mat, local_mat: Mat4::IDENTITY })
         }));
@@ -267,8 +273,9 @@ pub fn try_build(
     for (bone, s) in [(BoneId::ArmL, -1.0), (BoneId::ArmR, 1.0)] {
         add(bone, if top == "hoodie" { arm_items(s, [&main, &trim], skin.clone()) } else { sleeve(s, matches!(top.as_str(), "sueter" | "camisa") || maybe("shawl").is_some(), &main, &trim, &skin) });
     }
+    let build = crate::rig::Build::of_actor(spec);
     for (bone, s) in [(BoneId::LegL, -1.0), (BoneId::LegR, 1.0)] {
-        add(bone, if top == "vestido" { bare_leg(&bottom, &shoes) } else { leg_items(BUILD, s, [&bottom, &shoes]) });
+        add(bone, if top == "vestido" { bare_leg(build, &bottom, &shoes) } else { leg_items(build, s, [&bottom, &shoes]) });
     }
 
     let mut on_head: Items = vec![(head.head_mesh.clone(), skin)];

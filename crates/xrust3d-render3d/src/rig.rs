@@ -31,11 +31,43 @@ pub struct Build {
     pub leg: f32,
     pub torso: f32,
     pub arm: f32,
+    pub joints: Joints,
+}
+
+/// How the limbs meet the torso.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Joints {
+    /// Boxes beside the torso, as on the classic body.
+    Loose,
+    /// Shoulders and hips are balls sunk into the torso (`unido.rs`).
+    Ball,
+    /// Square body of classic proportions: each limb is half as wide as the torso (`unido.rs`).
+    Block,
 }
 
 impl Build {
     pub fn of(kind: &str) -> Self {
-        if kind == crate::isco::KIND { crate::isco::ISCO } else if crate::isco::slim(kind) { crate::isco::BUILD } else { Self { leg: 1.0, torso: 1.0, arm: 1.0 } }
+        if kind == crate::isco::KIND { crate::isco::ISCO } else if crate::isco::slim(kind) { crate::isco::BUILD } else { Self { leg: 1.0, torso: 1.0, arm: 1.0, joints: Joints::Loose } }
+    }
+    pub fn of_actor(spec: &ResolvedActor) -> Self {
+        let k = Self::of(&spec.kind);
+        match crate::unido::wants(spec) {
+            Joints::Loose => k,
+            joints @ Joints::Ball => Self { arm: 1.0, joints, ..k },
+            // Shorter legs, so the torso stops looking narrow.
+            joints @ Joints::Block => Self { arm: 1.0, leg: k.leg * 0.9, joints, ..k },
+        }
+    }
+    pub fn joined(&self) -> bool {
+        self.joints != Joints::Loose
+    }
+    /// Sideways distance of each hip.
+    pub fn hip_x(&self) -> f32 {
+        match self.joints {
+            Joints::Loose => 0.215,
+            Joints::Ball => crate::unido::HIP_X,
+            Joints::Block => crate::unido::BLOCK_HIP_X,
+        }
     }
     /// Torso origin above the floor.
     pub fn hip(&self) -> f32 {
@@ -43,6 +75,10 @@ impl Build {
         0.86 * self.leg
     }
     pub fn shoulder(&self, right: bool) -> Vec3 {
+        if self.joined() {
+            let s = if self.joints == Joints::Block { crate::unido::BLOCK_SHOULDER } else { crate::unido::SHOULDER };
+            return Vec3::new(if right { s.x } else { -s.x }, s.y, s.z);
+        }
         Vec3::new(if right { 0.635 } else { -0.635 }, 0.0, 0.82 * self.torso)
     }
 }
@@ -310,7 +346,10 @@ fn solve_leg(forward: f32, down: f32) -> (f32, f32) {
 
 /// Shoe length in front of and behind the leg axis.
 fn shoe(spec: &ResolvedActor) -> (f32, f32) {
-    if spec.kind.starts_with("star_") || crate::isco::wears_shoes(spec) { (0.29, 0.21) } else if spec.kind == crate::isco::KIND { (0.19, 0.19) } else { (0.22, 0.22) }
+    let joints = crate::unido::wants(spec);
+    if joints == Joints::Block {
+        if crate::isco::wears_shoes(spec) { (0.32, 0.235) } else { (0.225, 0.225) }
+    } else if spec.kind.starts_with("star_") || crate::isco::wears_shoes(spec) { (0.29, 0.21) } else if joints == Joints::Ball { (0.31, 0.19) } else if spec.kind == crate::isco::KIND { (0.19, 0.19) } else { (0.22, 0.22) }
 }
 
 /// Lowest point of a leg relative to the sole height of a straight standing leg, in leg units.
@@ -340,11 +379,13 @@ struct Gait {
     run: f32,
     /// +1 walking where the actor looks, -1 backwards.
     along: f32,
+    /// Square body: runs upright on a straight supporting leg, with a small hop between steps.
+    block: bool,
 }
 
-/// Length of a full two-step cycle relative to body size.
-fn cycle_length(run: f32) -> f32 {
-    1.24 + 1.06 * run
+/// Length of a full two-step cycle relative to body size. The square body takes shorter, quicker steps.
+fn cycle_length(run: f32, block: bool) -> f32 {
+    1.24 + if block { 0.62 } else { 1.06 } * run
 }
 
 /// `size` is the size of the legs: long legs take longer strides.
@@ -360,6 +401,7 @@ fn gait(spec: &ResolvedActor, frame: f32, shot_start: f32, yaw: f32, size: f32) 
     let at = |f: f32| Vec3::from(eval_spline_vec3(&pts, f, [0.0; 3])).truncate();
     let unit_speed = |d: Vec2, frames: f32| d.length() * 30.0 / frames / size;
     let run_of = |v: f32| smootherstep((v - 1.8) / 2.4);
+    let block = crate::unido::wants(spec) == Joints::Block;
 
     // The stride opens with speed, so count steps along the path instead of dividing by one length.
     let mut phase = name_phase(&spec.name) / TAU;
@@ -370,7 +412,7 @@ fn gait(spec: &ResolvedActor, frame: f32, shot_start: f32, yaw: f32, size: f32) 
         let cur = at(f + step);
         let v = unit_speed(cur - prev, step);
         if v < 14.0 {
-            phase += (cur - prev).length() / size / cycle_length(run_of(v));
+            phase += (cur - prev).length() / size / cycle_length(run_of(v), block);
         }
         prev = cur;
         f += step;
@@ -384,13 +426,13 @@ fn gait(spec: &ResolvedActor, frame: f32, shot_start: f32, yaw: f32, size: f32) 
         return None;
     }
     let facing = Vec2::new(yaw.to_radians().sin(), -yaw.to_radians().cos());
-    Some(Gait { phase, weight: smootherstep((v - 0.12) / 0.75), run: run_of(v), along: d.normalize_or_zero().dot(facing) })
+    Some(Gait { phase, weight: smootherstep((v - 0.12) / 0.75), run: run_of(v), along: d.normalize_or_zero().dot(facing), block })
 }
 
 /// One leg of the cycle: planted and moving back with the ground, then lifted through.
 fn gait_leg(phase: f32, g: &Gait, pelvis: f32, shoe: (f32, f32)) -> (f32, f32) {
     let stance = 0.60 - 0.24 * g.run;
-    let half = cycle_length(g.run) * stance * 0.5;
+    let half = cycle_length(g.run, false) * stance * 0.5;
     let p = phase.rem_euclid(1.0);
     let (fwd, lift) = if p < stance {
         (half * (1.0 - 2.0 * p / stance), 0.0)
@@ -432,7 +474,7 @@ const STANCE: f32 = 0.60;
 /// the ankles are rigid. `ground` sets the height of the body.
 fn walk_leg(phase: f32, along: f32, shoe: (f32, f32)) -> (f32, f32) {
     let stance = STANCE;
-    let half = cycle_length(0.0) * stance * 0.5;
+    let half = cycle_length(0.0, false) * stance * 0.5;
     let p = phase.rem_euclid(1.0);
     if p < stance {
         return (rolling_hip(half * (1.0 - 2.0 * p / stance) * along, shoe), 0.0);
@@ -445,6 +487,23 @@ fn walk_leg(phase: f32, along: f32, shoe: (f32, f32)) -> (f32, f32) {
     let knee = most * bend;
     let lead = 10.0 * (PI * u).sin().max(0.0).powf(1.2);
     (back + (front - back) * u * u * (3.0 - 2.0 * u) - lead - knee * 0.35, knee)
+}
+
+/// Share of a running cycle each foot of the square body spends on the ground.
+const BLOCK_STANCE: f32 = 0.38;
+
+/// One leg of the upright run of the square body: like a walk with a longer swing, so the hips never sink.
+fn block_run_leg(phase: f32, along: f32, shoe: (f32, f32)) -> (f32, f32) {
+    let half = cycle_length(1.0, true) * BLOCK_STANCE * 0.5;
+    let p = phase.rem_euclid(1.0);
+    if p < BLOCK_STANCE {
+        return (rolling_hip(half * (1.0 - 2.0 * p / BLOCK_STANCE) * along, shoe), 0.0);
+    }
+    let u = (p - BLOCK_STANCE) / (1.0 - BLOCK_STANCE);
+    let (back, front) = (rolling_hip(-half * along, shoe), rolling_hip(half * along, shoe));
+    let knee = 68.0 * (PI * u.powf(0.74)).sin().max(0.0).powf(1.3);
+    let lead = 16.0 * (PI * u).sin().max(0.0).powf(1.2) * along.max(0.0);
+    (back + (front - back) * u * u * (3.0 - 2.0 * u) - lead - knee * 0.30, knee)
 }
 
 /// Add the walk/run cycle, natural joint flexion and actions on top of the keyed pose.
@@ -472,7 +531,8 @@ pub fn animate(p: &mut EvalActorPose, spec: &ResolvedActor, frame: f32, shot_sta
         let bob = (2.0 * TAU * (g.phase - 0.30 + 0.12 * g.run)).cos();
         let pelvis = HIP - 0.060 - 0.035 * g.run - bob * (0.014 + 0.030 * g.run);
         for (i, off) in [0.0, 0.5].into_iter().enumerate() {
-            let (walk, run) = (walk_leg(g.phase + off, g.along, shoe), gait_leg(g.phase + off, &g, pelvis, shoe));
+            let walk = walk_leg(g.phase + off, g.along, shoe);
+            let run = if g.block { block_run_leg(g.phase + off, g.along, shoe) } else { gait_leg(g.phase + off, &g, pelvis, shoe) };
             let hip = walk.0 + (run.0 - walk.0) * g.run;
             let knee = walk.1 + (run.1 - walk.1) * g.run;
             p.legs[i] += (hip - p.legs[i]) * w;
@@ -488,15 +548,18 @@ pub fn animate(p: &mut EvalActorPose, spec: &ResolvedActor, frame: f32, shot_sta
                 p.foot_lift[i] += (low[1 - i] - low[i] + 0.012).clamp(0.0, 0.07) * ramp * leg * w * (1.0 - g.run);
             }
         }
-        p.gait_drop = (pelvis - HIP) * g.run * w * p.size * leg;
+        p.gait_drop = if g.block {
+            // Both feet are in the air half way between supports.
+            0.055 * (0.5 + 0.5 * (2.0 * TAU * (g.phase - (0.5 + BLOCK_STANCE) * 0.5)).cos()).powi(3)
+        } else { pelvis - HIP } * g.run * w * p.size * leg;
         p.loc.z += p.gait_drop;
         p.gait = w;
 
         let swing = (TAU * (g.phase - 0.03)).cos() * g.along;
-        p.torso[0] += (3.0 + 9.0 * g.run) * g.along.max(0.0) * w;
+        p.torso[0] += if g.block { 1.0 + 3.0 * g.run } else { 3.0 + 9.0 * g.run } * g.along.max(0.0) * w;
         p.torso[1] += (TAU * (g.phase - 0.3)).cos() * 1.8 * w;
         p.torso[2] -= (5.0 + 5.0 * g.run) * swing * w;
-        p.head[0] -= 5.0 * g.run * g.along.max(0.0) * w;
+        p.head[0] -= if g.block { 3.0 } else { 5.0 } * g.run * g.along.max(0.0) * w;
         p.head[2] += (4.0 + 3.6 * g.run) * swing * w;
         for (i, sign) in [(0, 1.0), (1, -1.0)] {
             let arm = if i == 0 { &mut p.arm_l } else { &mut p.arm_r };
@@ -616,7 +679,9 @@ fn torso_matrix(p: &EvalActorPose) -> Mat4 {
 }
 
 fn reach(p: &mut EvalActorPose, right: bool, goal: Vec3, weight: f32, lower: f32) {
+    let p_joined = p.build.joined();
     let arm_len = p.build.arm;
+    let slide = |arm| if p_joined { Vec3::ZERO } else { shoulder_slide(arm, right) };
     let shoulder = p.build.shoulder(right) + p.shoulders[right as usize];
     let local = |p: &EvalActorPose| torso_matrix(p).inverse().transform_point3(goal) - shoulder;
     // Lean and turn into targets just beyond the arm.
@@ -628,7 +693,7 @@ fn reach(p: &mut EvalActorPose, right: bool, goal: Vec3, weight: f32, lower: f32
     let goal = local(p);
     let (mut arm, mut elbow) = solve_arm(goal / arm_len, right, lower);
     for _ in 0..6 {
-        (arm, elbow) = solve_arm((goal - shoulder_slide(arm, right)) / arm_len, right, lower);
+        (arm, elbow) = solve_arm((goal - slide(arm)) / arm_len, right, lower);
     }
     let (a, e) = if right { (&mut p.arm_r, &mut p.elbows[1]) } else { (&mut p.arm_l, &mut p.elbows[0]) };
     *a = blend_euler(*a, arm, weight);
@@ -657,8 +722,10 @@ pub fn hands(p: &mut EvalActorPose, spec: &ResolvedActor, frame: f32) {
         reach(p, a.side == Side::R, goal, w, KNUCKLES);
         p.head[0] += 2.0 * hit * w;
     }
-    p.shoulders[0] += shoulder_slide(p.arm_l, false);
-    p.shoulders[1] += shoulder_slide(p.arm_r, true);
+    if !p.build.joined() {
+        p.shoulders[0] += shoulder_slide(p.arm_l, false);
+        p.shoulders[1] += shoulder_slide(p.arm_r, true);
+    }
 }
 
 #[cfg(test)]
@@ -677,7 +744,7 @@ mod tests {
 
     fn sole_corners(m: Mat4, a: &ResolvedActor) -> [Vec3; 2] {
         let (toe, heel) = shoe(a);
-        [-toe, heel].map(|y| m.transform_point3(Vec3::new(0.0, y, -SHIN * Build::of(&a.kind).leg)))
+        [-toe, heel].map(|y| m.transform_point3(Vec3::new(0.0, y, -SHIN * Build::of_actor(a).leg)))
     }
 
     fn runner(speed: f64) -> ResolvedActor {
@@ -729,10 +796,11 @@ mod tests {
 
     #[test]
     fn feet_never_sink_and_planted_feet_do_not_slide() {
-        for (speed, kind) in [1.0, 2.0, 4.5].into_iter().flat_map(|v| [(v, ""), (v, crate::isco::KIND)]) {
+        for (speed, kind, body) in [1.0, 2.0, 4.5].into_iter().flat_map(|v| [(v, "", ""), (v, crate::isco::KIND, ""), (v, crate::isco::KIND, "bloque")]) {
             let mut a = runner(speed);
             if !kind.is_empty() {
                 a.kind = kind.into();
+                a.opts.insert("body".into(), body.into());
             }
             let (mut slide, mut contact) = (0.0_f32, 0.0_f32);
             for step in 0..120 {

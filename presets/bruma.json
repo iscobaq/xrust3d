@@ -1,0 +1,41 @@
+{
+  "about": "Una pared de neblina de verdad al fondo: tapa todo lo que queda detrás y lo que se mete en ella desaparece. Para mares, bosques y secretos. La cámara puede entrar.",
+  "params": {
+    "set": {
+      "about": "Escenario donde pasa"
+    },
+    "lejos": {
+      "about": "A cuántos metros al norte (+Y) empieza",
+      "default": 60
+    },
+    "alto": {
+      "about": "Altura de la pared en metros",
+      "default": 8
+    },
+    "espesor": {
+      "about": "1 se traga un bote en unos 15 m; menos, deja ver más adentro",
+      "default": 1
+    }
+  },
+  "example": {
+    "use": "bruma",
+    "set": "Escena",
+    "lejos": 14
+  },
+  "adds": {
+    "lights": {
+      "{set}": [
+        [
+          0,
+          {
+            "fog_bank": [
+              "{lejos}",
+              "{alto}",
+              "{espesor}"
+            ]
+          }
+        ]
+      ]
+    }
+  }
+}

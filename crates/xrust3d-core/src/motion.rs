@@ -646,6 +646,16 @@ pub struct LightKey {
     /// Pale distance mist and sun shafts: 1 as always, 0 clear air.
     #[serde(default)]
     pub haze: Option<f64>,
+    /// Puffy white clouds in the sky: 0 the usual sky, 1 many.
+    #[serde(default)]
+    pub clouds: Option<f64>,
+    /// Height, in metres, of a sea of clouds under the scene. Without it there is none.
+    #[serde(default)]
+    pub cloud_sea: Option<f64>,
+    /// Wall of real fog that fills everything beyond a line: `[y where it starts, height of its top, thickness]`.
+    /// Thickness 1 swallows a boat in some 15 m; 0 is no fog. Without it there is none.
+    #[serde(default)]
+    pub fog_bank: Option<[f64; 3]>,
     /// Realistic night (starry sky, moonlit mist, film grade): 0 studio look, 1 full. Ignored by day.
     #[serde(default)]
     pub cinema: Option<f64>,
@@ -733,6 +743,8 @@ pub enum PartShape {
     Cone,
     Torus,
     Gem,
+    /// Blades of grass over a rectangle: `size` is `[width, depth, height of a blade]`.
+    Grass,
     /// A model exported from Bob, Blender or any other tool.
     Glb,
 }
@@ -755,6 +767,16 @@ pub enum PartMaterial {
     Snow,
     Tile,
     Skin,
+    /// Lawn seen from above, to go under the blades.
+    Turf,
+    /// Earth with roots and pebbles.
+    Dirt,
+    /// Thick wool with its stitches.
+    Knit,
+    /// Crown of a block tree, leaf by leaf.
+    Leaves,
+    /// Trunks and roots, with the grain going up.
+    Bark,
 }
 
 /// One primitive of a model. `size` is the full bounding box in metres; for a torus
@@ -785,7 +807,13 @@ pub struct ModelPart {
     /// Top/bottom ratio of a cone (`0` = pointed).
     #[serde(default)]
     pub taper: f64,
+    /// Blades of a `grass` part per square metre (90 by default).
+    #[serde(default)]
+    pub density: Option<f64>,
 }
+
+/// Blades one `grass` part may ask for.
+pub const MAX_BLADES: f64 = 400_000.0;
 
 pub type Models = HashMap<String, Vec<ModelPart>>;
 
@@ -811,6 +839,12 @@ pub fn validate_models(models: &Models) -> Result<()> {
                     bail!("El modelo '{name}': un .glb trae sus colores y materiales; quitar `color`, `material`, `bevel`, `glow` y `taper`");
                 }
                 continue;
+            }
+            if let Some(d) = p.density {
+                let blades = d * p.size[0] * p.size[1];
+                if p.shape != PartShape::Grass || !(d > 0.0) || blades > MAX_BLADES {
+                    bail!("El modelo '{name}': `density` son hojas por metro cuadrado, solo con \"shape\": \"grass\", y como mucho {MAX_BLADES} hojas por pieza");
+                }
             }
             if p.file.is_some() {
                 bail!("El modelo '{name}': `file` solo se usa con \"shape\": \"glb\"");

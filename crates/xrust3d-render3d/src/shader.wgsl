@@ -30,6 +30,8 @@ struct CameraUniform {
     fog_params: vec4<f32>,     // x = fog_start, y = fog_density, z = max_fog, w = contact_count
     v38_flags: vec4<f32>,      // x = gi_str, y = vol_str, z = ssr_str, w = taa_alpha
     style: vec4<f32>,          // x = clear daytime sky, y = storm, z = clear air (1 - haze), w = cinema night (0..1)
+    air: vec4<f32>,            // x = puffy clouds (0..1), y = height of the sea of clouds, z = there is a sea
+    bank: vec4<f32>,           // wall of fog: x = y where it starts, y = height of its top, z = thickness (0 = none)
 };
 
 struct PointLight {
@@ -264,6 +266,60 @@ fn voronoi_cobble(p: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(edge, best_id);
 }
 
+// Stones scattered on a plane: xy = slope of the dome, z = height (0 outside), w = which stone.
+fn pebbles(p: vec2<f32>, share: f32) -> vec4<f32> {
+    let n = floor(p);
+    var best = vec4<f32>(0.0);
+    for (var j = -1; j <= 1; j = j + 1) {
+        for (var i = -1; i <= 1; i = i + 1) {
+            let c = n + vec2<f32>(f32(i), f32(j));
+            let id = hash21(c + vec2<f32>(3.7, 9.1));
+            if id > share { continue; }
+            let r2 = hash22(c + vec2<f32>(11.3, 5.9));
+            let rad = 0.14 + 0.30 * r2.x * r2.x;
+            var d = p - c - vec2<f32>(0.2) - hash22(c) * 0.6;
+            let a = r2.y * 6.283;
+            d = vec2<f32>(d.x * cos(a) + d.y * sin(a), (d.y * cos(a) - d.x * sin(a)) * 1.45);
+            // Rounded corners instead of a circle.
+            let q = pow(pow(abs(d.x), 2.6) + pow(abs(d.y), 2.6), 1.0 / 2.6) / rad;
+            let h = 1.0 - smoothstep(0.62, 1.0, q);
+            if h > best.z {
+                let slope = d / rad * (1.0 - h * 0.7);
+                best = vec4<f32>(slope.x * cos(a) - slope.y * sin(a), slope.x * sin(a) + slope.y * cos(a), h, id / share);
+            }
+        }
+    }
+    return best;
+}
+
+fn hash31(p: vec3<f32>) -> f32 {
+    var q = fract(p * 0.1031);
+    q = q + vec3<f32>(dot(q, q.zyx + 31.32));
+    return fract((q.x + q.y) * q.z);
+}
+
+fn vnoise3(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let lo = mix(mix(hash31(i), hash31(i + vec3<f32>(1.0, 0.0, 0.0)), u.x), mix(hash31(i + vec3<f32>(0.0, 1.0, 0.0)), hash31(i + vec3<f32>(1.0, 1.0, 0.0)), u.x), u.y);
+    let hi = mix(mix(hash31(i + vec3<f32>(0.0, 0.0, 1.0)), hash31(i + vec3<f32>(1.0, 0.0, 1.0)), u.x), mix(hash31(i + vec3<f32>(0.0, 1.0, 1.0)), hash31(i + vec3<f32>(1.0, 1.0, 1.0)), u.x), u.y);
+    return mix(lo, hi, u.z);
+}
+
+// Billows: round tops with creases between them.
+fn billow(p: vec3<f32>) -> f32 {
+    var v = 0.0;
+    var a = 0.52;
+    var q = p;
+    for (var i = 0; i < 4; i = i + 1) {
+        v = v + a * (1.0 - abs(vnoise3(q) * 2.0 - 1.0));
+        q = q * 2.17 + vec3<f32>(13.1, 7.7, 5.3);
+        a = a * 0.47;
+    }
+    return v;
+}
+
 fn ign(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
@@ -368,6 +424,185 @@ fn cinema_sky(ray: vec3<f32>, elev: f32, t_sec: f32) -> vec3<f32> {
     return finite_rgb(col);
 }
 
+// Clouds with volume: a layer of white cumulus overhead and, under the scene, a sea of them.
+const CLOUD_LOW: f32 = 90.0;
+const CLOUD_HIGH: f32 = 150.0;
+
+fn cumulus(p: vec3<f32>, t_sec: f32) -> f32 {
+    let h = (p.z - CLOUD_LOW) / (CLOUD_HIGH - CLOUD_LOW);
+    if h <= 0.0 || h >= 1.0 { return 0.0; }
+    let w = vec3<f32>(p.x + t_sec * 1.6, p.y, p.z);
+    let where_ = vnoise2(w.xy * 0.0085 + vec2<f32>(3.1, 8.4)) * 0.7 + vnoise2(w.xy * 0.021) * 0.3;
+    let cover = mix(0.78, 0.40, cam.air.x);
+    // Flat base, tops that rise where the cloud is thick.
+    let body = (where_ - cover) * 3.2 - h * 0.62 + smoothstep(0.0, 0.10, h) * 0.12 - 0.12;
+    if body < -0.62 { return 0.0; }
+    return clamp((body + (billow(w * 0.030) - 0.42) * 0.95) * 3.0, 0.0, 1.0);
+}
+
+// Union of balls resting on a plane: the round heads of a cloud seen from above or from the side.
+fn balls(p: vec2<f32>) -> f32 {
+    let n = floor(p);
+    var h = 0.0;
+    for (var j = -1; j <= 1; j = j + 1) {
+        for (var i = -1; i <= 1; i = i + 1) {
+            let c = n + vec2<f32>(f32(i), f32(j));
+            let d = p - c - hash22(c);
+            let r = 0.62 + 0.38 * hash21(c + 5.7);
+            h = max(h, sqrt(max(r * r - dot(d, d), 0.0)));
+        }
+    }
+    return h;
+}
+
+fn heads(p: vec2<f32>) -> f32 {
+    return balls(p) * 0.62 + balls(p * 2.3 + 7.1) * 0.27 + balls(p * 5.1 + 3.3) * 0.11;
+}
+
+fn sea_height(p: vec2<f32>, t_sec: f32) -> f32 {
+    let q = vec2<f32>(p.x + t_sec * 0.7, p.y);
+    return vnoise2(q * 0.021) * 9.0 + heads(q * 0.062) * 11.0 - 14.0;
+}
+
+fn sky_clouds(sky: vec3<f32>, ray: vec3<f32>, t_sec: f32, px: vec2<f32>) -> vec3<f32> {
+    let eye = cam.eye_pos.xyz;
+    let sun = safe_norm(cam.sun_dir.xyz, vec3<f32>(0.0, -0.4, 0.9));
+    let power = clamp(cam.sun_dir.w * 0.5, 0.0, 1.0);
+    // Bright, but short of burning, so the relief is still seen.
+    let lit = mix(cam.sky_color.rgb * 0.75, vec3<f32>(dot(cam.sun_color.rgb, vec3<f32>(0.33))) * 0.40 + cam.sun_color.rgb * 0.52, power);
+    let shade = mix(cam.sky_color.rgb * 0.40, cam.sky_color.rgb * 0.74 + cam.sun_color.rgb * 0.05, power);
+    var col = sky;
+    if cam.air.x > 0.001 && ray.z > 0.03 && eye.z < CLOUD_LOW {
+        let t0 = (CLOUD_LOW - eye.z) / ray.z;
+        let t1 = min((CLOUD_HIGH - eye.z) / ray.z, t0 + 260.0);
+        let step_len = (t1 - t0) / 30.0;
+        var t = t0 + step_len * ign(px);
+        var through = 1.0;
+        var sum = vec3<f32>(0.0);
+        for (var i = 0; i < 30 && through > 0.03; i = i + 1) {
+            let p = eye + ray * t;
+            let d = cumulus(p, t_sec);
+            if d > 0.01 {
+                let toward = cumulus(p + sun * 9.0, t_sec) * 0.65 + cumulus(p + sun * 22.0, t_sec) * 0.45;
+                let light = exp(-toward * 1.5) * mix(0.72, 1.0, clamp((p.z - CLOUD_LOW) / 34.0, 0.0, 1.0));
+                let a = 1.0 - exp(-d * step_len * 0.16);
+                sum = sum + through * a * mix(shade, lit, light);
+                through = through * (1.0 - a);
+            }
+            t = t + step_len;
+        }
+        // Far ones sink into the air of the horizon.
+        let near = smoothstep(0.03, 0.16, ray.z);
+        col = mix(col, sum + col * through, near);
+    }
+    if cam.air.z > 0.5 && eye.z > cam.air.y + 1.0 {
+        let top = cam.air.y;
+        let far_white = mix(shade, lit, 0.62);
+        // The horizon of the sea is a bank of cloud, not a line.
+        let az = atan2(ray.y, ray.x);
+        for (var k = 0; k < 3; k = k + 1) {
+            // Three rows of heads, each nearer one lower and brighter.
+            let f = f32(k);
+            let size = 9.0 + f * 1.5;
+            let q = vec2<f32>(az * size + f * 7.7 + t_sec * 0.004, f * 5.3);
+            let rise = 0.008 + 0.026 * vnoise2(vec2<f32>(az * 2.6 + f * 3.1, f));
+            let crest = 0.030 - f * 0.022 + heads(q) * rise * 2.2;
+            let body = smoothstep(crest, crest - 0.004, ray.z);
+            if body <= 0.0 { continue; }
+            // Relief of the row, lit from above and from the side of the sun.
+            let w = vec2<f32>(q.x * 2.4, ray.z * size * 2.4 + f * 9.0);
+            let g = vec2<f32>(heads(w - vec2<f32>(0.10, 0.0)) - heads(w + vec2<f32>(0.10, 0.0)), heads(w - vec2<f32>(0.0, 0.10)) - heads(w + vec2<f32>(0.0, 0.10))) * 2.4;
+            let toward = select(-0.35, 0.35, sun.x * -sin(az) + sun.y * cos(az) > 0.0);
+            let depth = clamp((crest - ray.z) / 0.085, 0.0, 1.0);
+            let tone = clamp(0.62 + g.y * 0.42 + g.x * toward - depth * 0.42, 0.0, 1.0);
+            col = mix(col, mix(mix(shade, lit, tone), cam.sky_color.rgb * 0.95, 0.34 - f * 0.12), body);
+        }
+        if ray.z < -0.012 {
+            var t = (top + 3.0 - eye.z) / ray.z;
+            let last = (top - 14.0 - eye.z) / ray.z;
+            let step_len = (last - t) / 26.0;
+            var p = eye + ray * t;
+            for (var i = 0; i < 26; i = i + 1) {
+                p = eye + ray * t;
+                if p.z < top + sea_height(p.xy, t_sec) { break; }
+                t = t + step_len;
+            }
+            var back = step_len * 0.5;
+            t = t - back;
+            for (var i = 0; i < 5; i = i + 1) {
+                p = eye + ray * t;
+                back = back * 0.5;
+                t = t + select(back, -back, p.z < top + sea_height(p.xy, t_sec));
+            }
+            let e = 0.7 + t * 0.006;
+            let h0 = sea_height(p.xy, t_sec);
+            let n = normalize(vec3<f32>(h0 - sea_height(p.xy + vec2<f32>(e, 0.0), t_sec), h0 - sea_height(p.xy + vec2<f32>(0.0, e), t_sec), e * 1.5));
+            let light = smoothstep(0.05, 1.0, dot(n, sun) * 0.62 + 0.38) * mix(0.12, 1.0, smoothstep(-9.0, 1.0, h0));
+            let c = mix(shade, lit, light);
+            col = mix(col, mix(c, far_white, 1.0 - exp(-t * 0.0022)), smoothstep(-0.012, -0.06, ray.z));
+        }
+    }
+    return col;
+}
+
+// How thick the wall of fog is at a point: it leans forward and back in slow billows, and its top is ragged.
+fn fog_wall_at(p: vec3<f32>) -> f32 {
+    let t = cam.eye_pos.w;
+    let big = vnoise3(vec3<f32>(p.x * 0.045 + t * 0.05, p.y * 0.05, p.z * 0.09 - t * 0.02));
+    let small = vnoise3(vec3<f32>(p.x * 0.16 - t * 0.09, p.y * 0.15 + t * 0.04, p.z * 0.24));
+    let lump = big * 0.68 + small * 0.32;
+    let front = smoothstep(-9.0, 11.0, p.y - cam.bank.x + (lump - 0.5) * 26.0);
+    let top = 1.0 - smoothstep(-5.0, 2.5, p.z - cam.bank.y - (lump - 0.5) * 11.0);
+    return front * top * mix(0.35, 1.25, lump);
+}
+
+// Fog between the eye and `far_p`, walked in steps and lit by the sky from above and by the sun.
+fn fog_wall(col: vec3<f32>, far_p: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
+    let eye = cam.eye_pos.xyz;
+    let to = far_p - eye;
+    let dist = length(to);
+    let ray = to / max(dist, 0.001);
+    let y0 = cam.bank.x - 23.0;
+    let z1 = cam.bank.y + 9.0;
+    var a = 0.0;
+    var b = dist;
+    if ray.y > 0.0001 { a = max(a, (y0 - eye.y) / ray.y); } else if ray.y < -0.0001 { b = min(b, (y0 - eye.y) / ray.y); } else if eye.y < y0 { return col; }
+    if ray.z > 0.0001 { b = min(b, (z1 - eye.z) / ray.z); } else if ray.z < -0.0001 { a = max(a, (z1 - eye.z) / ray.z); } else if eye.z > z1 { return col; }
+    if b <= a { return col; }
+    // Beyond this much fog nothing is seen anyway.
+    let reach = min(b - a, 95.0);
+    let steps = 18;
+    let jit = ign(px + vec2<f32>(5.588238 * floor(cam.eye_pos.w * 60.0 % 8.0), 0.0));
+    let sun_l = safe_norm(cam.sun_dir.xyz, vec3<f32>(0.0, 0.0, 1.0));
+    let base = cam.sky_color.rgb * max(cam.sky_color.w, 0.25);
+    let grey = vec3<f32>(dot(base, vec3<f32>(0.30, 0.52, 0.18)));
+    let shade = mix(base, grey, 0.35) * 0.62;
+    let lit = mix(base, grey, 0.55) * 1.30 + cam.sun_color.rgb * cam.sun_dir.w * 0.16;
+    let through = cam.sun_color.rgb * cam.sun_dir.w * safe_pow(max(dot(ray, sun_l), 0.0), 14.0) * 0.42;
+    var seen = 1.0;
+    var light = vec3<f32>(0.0);
+    var last = 0.0;
+    for (var i = 0; i < steps; i = i + 1) {
+        // Short steps at first, long ones deep inside.
+        let f = (f32(i) + jit) / f32(steps);
+        let s = reach * f * f;
+        let len = max(s - last, 0.0);
+        last = s;
+        let p = eye + ray * (a + s);
+        let d = fog_wall_at(p);
+        if d < 0.004 { continue; }
+        let up = clamp(0.5 + (d - fog_wall_at(p + sun_l * 4.5 + vec3<f32>(0.0, 0.0, 2.0))) * 0.9, 0.0, 1.0);
+        let high = smoothstep(cam.bank.y - 16.0, cam.bank.y + 2.0, p.z);
+        let c = mix(shade, lit, clamp(up * 0.62 + high * 0.38, 0.0, 1.0)) + through;
+        let keep = exp(-d * cam.bank.z * 0.20 * len);
+        light = light + c * seen * (1.0 - keep);
+        seen = seen * keep;
+        if seen < 0.01 { break; }
+    }
+    if b - a > 95.0 && seen < 0.35 { light = light + shade * seen; seen = 0.0; }
+    return col * seen + light;
+}
+
 @fragment
 fn fs_sky(in: SkyOut) -> MainFragOut {
     let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
@@ -393,7 +628,7 @@ fn fs_sky(in: SkyOut) -> MainFragOut {
     }
 
     // Layered sunlit twilight clouds
-    if ray.z > 0.025 {
+    if ray.z > 0.025 && cam.air.x < 0.001 {
         let cloud_uv = ray.xy / (ray.z + 0.22) * 1.35 + vec2<f32>(t_sec * 0.006, 0.0);
         let c1 = fbm2(cloud_uv * 1.8);
         let c2 = fbm2(cloud_uv * 3.8 + vec2<f32>(4.2, -2.8));
@@ -444,6 +679,13 @@ fn fs_sky(in: SkyOut) -> MainFragOut {
         sky = mix(sky, cinema_sky(ray, elev, t_sec), cinema);
     }
 
+    if cam.air.x > 0.001 || cam.air.z > 0.5 {
+        sky = finite_rgb(sky_clouds(sky, ray, t_sec, in.pos.xy));
+    }
+    if cam.bank.z > 0.0 {
+        sky = finite_rgb(fog_wall(sky, cam.eye_pos.xyz + ray * 900.0, in.pos.xy));
+    }
+
     var out: MainFragOut;
     out.hdr = vec4<f32>(sky, 80.0);
     out.gbuf = vec4<f32>(oct_encode(-ray), 0.0, 0.0);
@@ -464,12 +706,23 @@ struct MainOut {
     @location(5) @interpolate(flat) id: u32,
 };
 
+// Gusts that cross the lawn: the tip moves, the root stays.
+fn blade_wind(p: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let t = cam.eye_pos.w;
+    let gust = sin(p.x * 0.55 + p.y * 0.35 + t * 1.7) * 0.6 + sin(p.x * 2.1 - p.y * 1.3 + t * 3.1 + uv.x * 6.0) * 0.4;
+    let bend = uv.y * uv.y * 0.035;
+    return vec3<f32>(gust * bend, gust * bend * 0.4, 0.0);
+}
+
 @vertex
 fn vs_main(v: VertexIn) -> MainOut {
     var out: MainOut;
     out.id = draw_ids[v.inst];
     draw_u = draws[out.id];
-    let world_p = draw_u.model * vec4<f32>(v.pos, 1.0);
+    var world_p = draw_u.model * vec4<f32>(v.pos, 1.0);
+    if abs(draw_u.surface_fx.x - 20.0) < 0.5 {
+        world_p = world_p + vec4<f32>(blade_wind(world_p.xyz, v.uv), 0.0);
+    }
     let n = safe_norm((draw_u.normal_mat * vec4<f32>(v.normal, 0.0)).xyz, vec3<f32>(0.0, 0.0, 1.0));
     out.clip_pos = cam.view_proj * world_p;
     out.world_pos = world_p.xyz;
@@ -980,6 +1233,91 @@ fn eval_surface(
         out.rough = mix(0.78, clamp(base_rough, 0.24, 0.42), seam);
         out.clearcoat = max(base_cc, 0.30 * seam);
         out.ssr_mask = 0.24 * seam;
+    } else if sid == 16 {
+        // 16: LAWN SEEN FROM ABOVE: short strokes in every direction
+        let q = uv * 13.0;
+        var shine = 0.0;
+        var bump = vec2<f32>(0.0);
+        for (var k = 0; k < 3; k = k + 1) {
+            let o = q * (1.0 + f32(k) * 0.37) + vec2<f32>(f32(k) * 7.3, f32(k) * 3.9);
+            let c = floor(o + (vec2<f32>(vnoise2(o * 1.7), vnoise2(o * 1.7 + 9.0)) - 0.5) * 0.9);
+            let a = hash21(c + f32(k) * 17.0) * 6.283;
+            let dir = vec2<f32>(cos(a), sin(a));
+            let s = vnoise2(vec2<f32>(dot(o, dir) * 1.3, dot(o, vec2<f32>(-dir.y, dir.x)) * 7.5));
+            shine = shine + (s - 0.5) * 0.62;
+            bump = bump + vec2<f32>(-dir.y, dir.x) * (s - 0.5) * 0.55;
+        }
+        let patch_ = fbm2(uv * 0.55);
+        let warm = mix(vec3<f32>(0.86, 0.96, 0.90), vec3<f32>(1.16, 1.06, 0.86), patch_);
+        out.albedo = base_alb * warm * clamp(0.92 + shine * 0.95, 0.35, 1.7);
+        out.normal = normalize(tf * vec3<f32>(bump, 1.0));
+        out.rough = 0.9;
+        out.wrap_rgb = vec3<f32>(0.24, 0.32, 0.18);
+    } else if sid == 17 {
+        // 17: EARTH: soft clods and pebbles of two sizes
+        let n0 = fbm2(uv * 2.6);
+        let fine = fbm2(uv * 11.0);
+        let nx = fbm2(uv * 11.0 + vec2<f32>(0.22, 0.0));
+        let ny = fbm2(uv * 11.0 + vec2<f32>(0.0, 0.22));
+        var alb = base_alb * (0.66 + n0 * 0.44 + (fine - 0.5) * 0.50);
+        var bump = vec2<f32>(fine - nx, fine - ny) * 2.4;
+        let s1 = pebbles(uv * 1.9, 0.52);
+        let s2 = pebbles(uv * 5.6 + 4.7, 0.30);
+        let s = select(s2, s1, s1.z > 0.0);
+        let stone = mix(vec3<f32>(0.20, 0.175, 0.16), vec3<f32>(0.40, 0.37, 0.34), s.w) * (0.86 + fine * 0.28);
+        let k = smoothstep(0.02, 0.30, s.z);
+        // A dark seam where the stone sinks into the earth.
+        alb = alb * (1.0 - 0.45 * smoothstep(0.0, 0.05, s.z) * (1.0 - k));
+        out.albedo = mix(alb, stone, k);
+        out.normal = normalize(tf * vec3<f32>(mix(bump, s.xy * 0.75, k), 1.0));
+        out.rough = mix(0.94, 0.70, k);
+    } else if sid == 18 {
+        // 18: THICK WOOL: columns of V stitches
+        let q = uv * vec2<f32>(11.0, 14.0);
+        let fx = fract(q.x) - 0.5;
+        let row = fract(q.y - abs(fx) * 1.35);
+        let across = 1.0 - pow(abs(row - 0.5) * 2.0, 2.4);
+        let column = 1.0 - smoothstep(0.34, 0.50, abs(fx)) * 0.85;
+        let middle = smoothstep(0.0, 0.07, abs(fx));
+        let h = across * column * (0.45 + 0.55 * middle);
+        let fibre = vnoise2(vec2<f32>(q.x * 9.0 + q.y * 9.0 * sign(fx), row * 5.0)) - 0.5;
+        let slope = (row - 0.5) * -1.7;
+        let side = select(1.0, -1.0, fx < 0.0);
+        let graze = safe_pow(clamp(1.0 - dot(base_n, v), 0.0, 1.0), 2.4);
+        out.albedo = base_alb * (0.42 + 0.66 * h + fibre * 0.14);
+        out.normal = normalize(tf * vec3<f32>(-slope * 0.55 * side + fx * 0.5, slope, 1.35));
+        out.extra_spec = mix(base_alb, vec3<f32>(1.0), 0.25) * graze * 0.10;
+        out.rough = 0.92;
+        out.wrap_rgb = vec3<f32>(0.26);
+        out.cloth_sheen = 0.9;
+    } else if sid == 19 {
+        // 19: CROWN OF A BLOCK TREE, leaf by leaf
+        let a = voronoi_cobble(uv * 5.5 + (vec2<f32>(vnoise2(uv * 9.0), vnoise2(uv * 9.0 + 5.0)) - 0.5) * 0.5);
+        let b = voronoi_cobble(uv * 11.5 + 3.3);
+        let tilt = vec2<f32>(fract(a.y * 17.3) - 0.5, fract(a.y * 41.9) - 0.5) + vec2<f32>(fract(b.y * 23.1) - 0.5, fract(b.y * 57.7) - 0.5) * 0.7;
+        let edge = smoothstep(0.0, 0.22, a.x) * 0.55 + smoothstep(0.0, 0.24, b.x) * 0.45;
+        let tone = 0.62 + 0.36 * a.y + 0.26 * b.y;
+        out.albedo = base_alb * mix(vec3<f32>(0.90, 0.98, 0.92), vec3<f32>(1.12, 1.05, 0.80), a.y) * tone * (0.68 + 0.38 * edge);
+        out.normal = normalize(tf * vec3<f32>(tilt * 0.62, 1.0));
+        out.rough = 0.82;
+        out.wrap_rgb = vec3<f32>(0.26, 0.34, 0.20);
+    } else if sid == 20 {
+        // 20: BLADE OF GRASS: dark at the root, lit through at the tip
+        let own = mix(vec3<f32>(0.80, 0.92, 0.84), vec3<f32>(1.22, 1.10, 0.78), fract(mesh_uv.x * 7.31));
+        out.albedo = base_alb * own * mix(0.42, 1.30, mesh_uv.y);
+        out.rough = 0.74;
+        out.wrap_rgb = vec3<f32>(0.42, 0.50, 0.26);
+    } else if sid == 21 {
+        // 21: BARK: long ridges that split and join
+        let q = vec2<f32>(uv.x * 7.0 + (vnoise2(uv * vec2<f32>(3.0, 1.1)) - 0.5) * 1.6, uv.y * 0.85);
+        let n0 = fbm2(q * vec2<f32>(1.6, 1.3));
+        let nx = fbm2((q + vec2<f32>(0.12, 0.0)) * vec2<f32>(1.6, 1.3));
+        let ridge = abs(n0 * 2.0 - 0.94);
+        let crack = smoothstep(0.0, 0.20, ridge);
+        let fine = vnoise2(uv * vec2<f32>(46.0, 5.0)) - 0.5;
+        out.albedo = base_alb * mix(0.46, 0.84 + n0 * 0.42, crack) * (1.0 + fine * 0.26);
+        out.normal = normalize(tf * vec3<f32>((n0 - nx) * 3.4 + fine * 0.18, 0.0, 1.0));
+        out.rough = 0.86;
     } else if base_cc > 0.3 || base_rough < 0.25 {
         out.ssr_mask = clamp((0.35 - base_rough) * 2.0 + base_cc * 0.35, 0.0, 0.65);
     }
@@ -1213,6 +1551,10 @@ fn fs_main(in: MainOut) -> MainFragOut {
             cinema,
         );
         color = mix(color, fog_col, fog_f);
+    }
+
+    if cam.bank.z > 0.0 {
+        color = fog_wall(color, in.world_pos, in.clip_pos.xy);
     }
 
     let is_blend = draw_u.pbr.w > 0.5;

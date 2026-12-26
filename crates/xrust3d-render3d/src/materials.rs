@@ -37,6 +37,13 @@ pub mod surface {
     pub const TILE: u32 = 14;
     /// Moon or planet lit by its own raking sun.
     pub const CELESTIAL: u32 = 15;
+    pub const TURF: u32 = 16;
+    pub const DIRT: u32 = 17;
+    pub const KNIT: u32 = 18;
+    pub const LEAVES: u32 = 19;
+    /// One blade of grass: `uv.x` tells blades apart, `uv.y` climbs from the root to the tip.
+    pub const BLADE: u32 = 20;
+    pub const BARK: u32 = 21;
 }
 
 #[derive(Clone, Debug)]
@@ -172,6 +179,30 @@ impl MaterialSpec {
 
     pub fn foliage(hex: &str) -> Self {
         Self::solid(hex, 0.01, 0.70).with_surface(surface::FOLIAGE, 2.4, 0.0)
+    }
+
+    pub fn turf(hex: &str) -> Self {
+        Self::solid(hex, 0.0, 0.88).with_surface(surface::TURF, 1.0, 0.0)
+    }
+
+    pub fn dirt(hex: &str) -> Self {
+        Self::solid(hex, 0.0, 0.90).with_surface(surface::DIRT, 1.0, 0.0)
+    }
+
+    pub fn knit(hex: &str) -> Self {
+        Self::solid(hex, 0.0, 0.86).with_surface(surface::KNIT, 1.0, 0.0)
+    }
+
+    pub fn leaves(hex: &str) -> Self {
+        Self::solid(hex, 0.0, 0.80).with_surface(surface::LEAVES, 1.0, 0.0)
+    }
+
+    pub fn bark(hex: &str) -> Self {
+        Self::solid(hex, 0.0, 0.84).with_surface(surface::BARK, 1.0, 0.0)
+    }
+
+    pub fn blade(hex: &str) -> Self {
+        Self::solid(hex, 0.0, 0.78).with_surface(surface::BLADE, 1.0, 0.0)
     }
 
     pub fn emissive(hex: &str, metallic: f32, roughness: f32, glow: f32) -> Self {

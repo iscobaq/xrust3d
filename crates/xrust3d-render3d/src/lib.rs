@@ -18,6 +18,7 @@ pub mod live;
 pub mod isco;
 pub mod star_village;
 pub mod ugc_hair;
+mod unido;
 pub mod vecino;
 pub mod weather;
 pub mod worlds;
@@ -68,6 +69,8 @@ struct CameraUniform {
     fog_params: [f32; 4],
     v38_flags: [f32; 4],
     style: [f32; 4],
+    air: [f32; 4],
+    bank: [f32; 4],
 }
 
 #[repr(C)]
@@ -1989,7 +1992,7 @@ impl Render3dEngine {
         let light_view = Mat4::look_at_rh(light_eye, shadow_center, Vec3::Z);
         let light_proj = Mat4::orthographic_rh(-sh_half, sh_half, -sh_half, sh_half, 1.0, ease(56.0, 76.0));
         let mut light_view_proj = light_proj * light_view;
-        let (reach, lamp_level) = weather::large_set(light_keys, sample_center);
+        let (reach, lamp_level) = weather::large_set(light_keys, sample_center); let air = weather::air(light_keys, sample_center); let bank = weather::fog_bank(light_keys, sample_center);
 
         // Exposure multiplier: crisp sunlit anime daylight vs rich dramatic twilight contrast!
         let is_daylight = st.lighting.sky_color[2] > 0.62 && st.lighting.sun_energy >= 1.65;
@@ -2616,7 +2619,7 @@ impl Render3dEngine {
                 shadow_params: [0.0014, 1.0 / SHADOW_RES as f32, lighting.shadow_strength, focus_dist],
                 fog_params: fog_p,
                 v38_flags,
-                style: [if lighting.day { 1.0 } else { 0.0 }, storm, 1.0 - haze, cinema],
+                style: [if lighting.day { 1.0 } else { 0.0 }, storm, 1.0 - haze, cinema], air, bank,
             };
             self.queue.write_buffer(&self.cam_buf, 0, bytemuck::bytes_of(&cam_u));
             self.queue.write_buffer(&self.contacts_buf, 0, bytemuck::bytes_of(&contacts));
@@ -2853,7 +2856,7 @@ impl Render3dEngine {
             shadow_params: [0.0014, 1.0 / SHADOW_RES as f32, lighting.shadow_strength, focus_dist],
             fog_params: fog_post,
             v38_flags,
-            style: [if lighting.day { 1.0 } else { 0.0 }, storm, 1.0 - haze, cinema],
+            style: [if lighting.day { 1.0 } else { 0.0 }, storm, 1.0 - haze, cinema], air, bank,
         };
         self.queue.write_buffer(&self.cam_buf, 0, bytemuck::bytes_of(&cam_post));
 

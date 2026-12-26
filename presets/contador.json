@@ -1,0 +1,27 @@
+{
+  "about": "Un número con volumen que corre sobre la cabeza de un personaje: vida, energía, dinero…",
+  "params": {
+    "actor": {"about": "Personaje que lo lleva"},
+    "set": {"about": "Escenario donde pasa"},
+    "at": {"about": "Cuadro en que empieza (30 por segundo), o una palabra: \"@luz\""},
+    "dura": {"about": "Cuadros que tarda en ir de un número a otro", "default": 90},
+    "desde": {"about": "Primer número", "default": 100},
+    "hasta": {"about": "Último número", "default": 0},
+    "final": {"about": "Texto después del número", "default": " %"},
+    "color": {"about": "Color en hexadecimal", "default": "7fe6ff"},
+    "alto": {"about": "Metros por encima de la cabeza", "default": 1.0}
+  },
+  "example": {"use": "contador", "actor": "Isco", "set": "Escena", "at": 30},
+  "adds": {
+    "stage_props": [
+      {
+        "name": "contador",
+        "kind": "label",
+        "set": "{set}",
+        "loc": [0, 0, "{alto}"],
+        "follow": {"to": "{actor}.head", "lag": 3},
+        "label": {"count": [["{at}", "{desde}"], ["{at+dura}", "{hasta}"]], "suffix": "{final}", "color": "{color}"}
+      }
+    ]
+  }
+}

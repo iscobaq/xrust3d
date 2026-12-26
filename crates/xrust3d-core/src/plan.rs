@@ -2,7 +2,6 @@ use crate::motion::{
     check_hex, check_model_ref, resolve_track, validate_models, Action, Aura, Bob, Copies, Facing, Follow, Grow, Label, Lamp, LightKey, Models,
     Pattern, Physics, Rain, Shatter, SwarmMode, SwarmPhase, Target, Track, MAX_BODIES, MAX_COPIES,
 };
-use crate::paths::read_text_utf8_bom;
 use crate::time::{load_words, FrameRef, TimeResolver};
 use anyhow::{bail, Result};
 use regex::Regex;
@@ -467,7 +466,7 @@ fn valid_slug(s: &str) -> bool {
 }
 
 pub fn compile_plan(plan_path: &Path, episodes_root: &Path) -> Result<SceneIr> {
-    let spec: PlanSpec = serde_json::from_str(&read_text_utf8_bom(plan_path)?)
+    let spec: PlanSpec = serde_json::from_value(crate::presets::read_plan(plan_path)?)
         .map_err(|e| anyhow::anyhow!("Plan inválido en {}: {e}", plan_path.display()))?;
     let stem = plan_path
         .file_stem()

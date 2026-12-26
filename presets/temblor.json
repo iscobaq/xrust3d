@@ -1,0 +1,11 @@
+{
+  "about": "La cámara tiembla: un golpe, un monstruo que se acerca, un terremoto.",
+  "params": {
+    "plano": {"about": "Plano que tiembla"},
+    "at": {"about": "Cuadro en que empieza (30 por segundo), o una palabra: \"@luz\""},
+    "dura": {"about": "Cuadros que dura", "default": 40},
+    "fuerza": {"about": "1 = cámara en mano, 3 = terremoto", "default": 2.5}
+  },
+  "example": {"use": "temblor", "plano": "Plano", "at": 60, "dura": 40},
+  "adds": {"shots": {"{plano}": {"shake": [["{at}", 0], ["{at+5}", "{fuerza}"], ["{at+dura}", 0]]}}}
+}

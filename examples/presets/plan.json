@@ -1,0 +1,50 @@
+{
+  "source": "presets",
+  "portrait": false,
+  "fps": 30,
+  "end": 660,
+  "exposure": -0.6,
+  "sky_color": "7fa3d8",
+  "sky_strength": 0.7,
+  "presets": [
+    {"use": "fuego", "actor": "A_fuego", "at": 0, "dura": 60},
+    {"use": "energia", "actor": "A_energia", "at": 60, "dura": 60},
+    {"use": "trueno", "at": 144, "loc": [1.3, 2, 0], "plano": "trueno", "set": "trueno"},
+    {"use": "tormenta", "at": 180, "dura": 60, "set": "tormenta"},
+    {"use": "lluvia", "at": 240, "dura": 60, "set": "lluvia"},
+    {"use": "nieve", "at": 300, "dura": 60, "set": "nieve"},
+    {"use": "explosion", "at": 374, "loc": [1.7, 1.5, 1.1], "tam": 1.9, "plano": "explosion", "set": "explosion"},
+    {"use": "remolino", "at": 420, "dura": 60, "destino": "A_remolino.torso", "set": "remolino"},
+    {"use": "temblor", "plano": "temblor", "at": 480, "dura": 59},
+    {"use": "noche", "set": "noche"},
+    {"use": "contador", "actor": "A_contador", "at": 600, "dura": 59, "set": "contador"}
+  ],
+  "sets": {"fuego": ["day", "model:piso"], "energia": ["day", "model:piso"], "trueno": ["sky", "model:piso"], "tormenta": ["day", "model:piso"], "lluvia": ["day", "model:piso"], "nieve": ["day", "model:piso"], "explosion": ["day", "model:piso"], "remolino": ["day", "model:piso"], "temblor": ["day", "model:piso"], "noche": ["sky", "model:piso"], "contador": ["day", "model:piso"]},
+  "models": {"piso": [{"shape": "box", "size": [50, 50, 0.4], "loc": [0, 10, -0.2], "color": "7f8a78", "material": "cobble"}]},
+  "actors": [
+    {"name": "A_fuego", "kind": "isco_v4", "set": "fuego", "rig": "articulated", "size": 0.95, "opts": {"body": "unido"}, "faces": [[0, "baam_classic_happy"]], "poses": [[0, {"L": [0, 14, 0], "R": [0, -14, 0], "elbows": [14, 14]}], [59, {"L": [-12, 24, 0], "R": [-12, -24, 0], "elbows": [40, 40]}]]},
+    {"name": "A_energia", "kind": "isco_v4", "set": "energia", "rig": "articulated", "size": 0.95, "opts": {"body": "unido"}, "faces": [[0, "baam_classic_happy"]], "poses": [[60, {"L": [0, 14, 0], "R": [0, -14, 0], "elbows": [14, 14]}], [119, {"L": [-12, 24, 0], "R": [-12, -24, 0], "elbows": [40, 40]}]]},
+    {"name": "A_trueno", "kind": "isco_v4", "set": "trueno", "rig": "articulated", "size": 0.95, "opts": {"body": "unido"}, "faces": [[0, "baam_classic_happy"]], "poses": [[120, {"L": [0, 14, 0], "R": [0, -14, 0], "elbows": [14, 14]}], [179, {"L": [-12, 24, 0], "R": [-12, -24, 0], "elbows": [40, 40]}]]},
+    {"name": "A_tormenta", "kind": "isco_v4", "set": "tormenta", "rig": "articulated", "size": 0.95, "opts": {"body": "unido"}, "faces": [[0, "baam_classic_happy"]], "poses": [[180, {"L": [0, 14, 0], "R": [0, -14, 0], "elbows": [14, 14]}], [239, {"L": [-12, 24, 0], "R": [-12, -24, 0], "elbows": [40, 40]}]]},
+    {"name": "A_lluvia", "kind": "isco_v4", "set": "lluvia", "rig": "articulated", "size": 0.95, "opts": {"body": "unido"}, "faces": [[0, "baam_classic_happy"]], "poses": [[240, {"L": [0, 14, 0], "R": [0, -14, 0], "elbows": [14, 14]}], [299, {"L": [-12, 24, 0], "R": [-12, -24, 0], "elbows": [40, 40]}]]},
+    {"name": "A_nieve", "kind": "isco_v4", "set": "nieve", "rig": "articulated", "size": 0.95, "opts": {"body": "unido"}, "faces": [[0, "baam_classic_happy"]], "poses": [[300, {"L": [0, 14, 0], "R": [0, -14, 0], "elbows": [14, 14]}], [359, {"L": [-12, 24, 0], "R": [-12, -24, 0], "elbows": [40, 40]}]]},
+    {"name": "A_explosion", "kind": "isco_v4", "set": "explosion", "rig": "articulated", "size": 0.95, "opts": {"body": "unido"}, "faces": [[0, "baam_classic_happy"]], "poses": [[360, {"L": [0, 14, 0], "R": [0, -14, 0], "elbows": [14, 14]}], [419, {"L": [-12, 24, 0], "R": [-12, -24, 0], "elbows": [40, 40]}]]},
+    {"name": "A_remolino", "kind": "isco_v4", "set": "remolino", "rig": "articulated", "size": 0.95, "opts": {"body": "unido"}, "faces": [[0, "baam_classic_happy"]], "poses": [[420, {"L": [0, 14, 0], "R": [0, -14, 0], "elbows": [14, 14]}], [479, {"L": [-12, 24, 0], "R": [-12, -24, 0], "elbows": [40, 40]}]]},
+    {"name": "A_temblor", "kind": "isco_v4", "set": "temblor", "rig": "articulated", "size": 0.95, "opts": {"body": "unido"}, "faces": [[0, "baam_classic_happy"]], "poses": [[480, {"L": [0, 14, 0], "R": [0, -14, 0], "elbows": [14, 14]}], [539, {"L": [-12, 24, 0], "R": [-12, -24, 0], "elbows": [40, 40]}]]},
+    {"name": "A_noche", "kind": "isco_v4", "set": "noche", "rig": "articulated", "size": 0.95, "opts": {"body": "unido"}, "faces": [[0, "baam_classic_happy"]], "poses": [[540, {"L": [0, 14, 0], "R": [0, -14, 0], "elbows": [14, 14]}], [599, {"L": [-12, 24, 0], "R": [-12, -24, 0], "elbows": [40, 40]}]]},
+    {"name": "A_contador", "kind": "isco_v4", "set": "contador", "rig": "articulated", "size": 0.95, "opts": {"body": "unido"}, "faces": [[0, "baam_classic_happy"]], "poses": [[600, {"L": [0, 14, 0], "R": [0, -14, 0], "elbows": [14, 14]}], [659, {"L": [-12, 24, 0], "R": [-12, -24, 0], "elbows": [40, 40]}]]}
+  ],
+  "shots": [
+    {"name": "fuego", "set": "fuego", "camera": [[0, [0, -7.4, 1.9], [0.25, 0, 1.6], 35, 0], [59, [0.4, -7.0, 1.8], [0.25, 0, 1.6], 35, 0]]},
+    {"name": "energia", "set": "energia", "camera": [[60, [0, -7.4, 1.9], [0.25, 0, 1.6], 35, 0], [119, [0.4, -7.0, 1.8], [0.25, 0, 1.6], 35, 0]]},
+    {"name": "trueno", "set": "trueno", "camera": [[120, [0, -7.4, 1.9], [0.25, 0, 1.6], 35, 0], [179, [0.4, -7.0, 1.8], [0.25, 0, 1.6], 35, 0]]},
+    {"name": "tormenta", "set": "tormenta", "camera": [[180, [0, -7.4, 1.9], [0.25, 0, 1.6], 35, 0], [239, [0.4, -7.0, 1.8], [0.25, 0, 1.6], 35, 0]]},
+    {"name": "lluvia", "set": "lluvia", "camera": [[240, [0, -7.4, 1.9], [0.25, 0, 1.6], 35, 0], [299, [0.4, -7.0, 1.8], [0.25, 0, 1.6], 35, 0]]},
+    {"name": "nieve", "set": "nieve", "camera": [[300, [0, -7.4, 1.9], [0.25, 0, 1.6], 35, 0], [359, [0.4, -7.0, 1.8], [0.25, 0, 1.6], 35, 0]]},
+    {"name": "explosion", "set": "explosion", "camera": [[360, [0, -7.4, 1.9], [0.25, 0, 1.6], 35, 0], [419, [0.4, -7.0, 1.8], [0.25, 0, 1.6], 35, 0]]},
+    {"name": "remolino", "set": "remolino", "camera": [[420, [0, -7.4, 1.9], [0.25, 0, 1.6], 35, 0], [479, [0.4, -7.0, 1.8], [0.25, 0, 1.6], 35, 0]]},
+    {"name": "temblor", "set": "temblor", "camera": [[480, [0, -7.4, 1.9], [0.25, 0, 1.6], 35, 0], [539, [0.4, -7.0, 1.8], [0.25, 0, 1.6], 35, 0]]},
+    {"name": "noche", "set": "noche", "camera": [[540, [0, -7.4, 1.9], [0.25, 0, 1.6], 35, 0], [599, [0.4, -7.0, 1.8], [0.25, 0, 1.6], 35, 0]]},
+    {"name": "contador", "set": "contador", "camera": [[600, [0, -7.4, 1.9], [0.25, 0, 1.6], 35, 0], [659, [0.4, -7.0, 1.8], [0.25, 0, 1.6], 35, 0]]}
+  ]
+}

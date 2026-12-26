@@ -1,0 +1,113 @@
+{
+  "about": "Bola de fuego que crece y se deshace, chispas, trozos que saltan y temblor de cámara.",
+  "params": {
+    "set": {"about": "Escenario donde pasa"},
+    "at": {"about": "Cuadro en que empieza (30 por segundo), o una palabra: \"@luz\""},
+    "loc": {"about": "Centro de la explosión", "default": [0, 2, 1]},
+    "tam": {"about": "Tamaño de la bola de fuego en metros", "default": 2.4},
+    "color": {"about": "Color del fuego", "default": "ff7a1a"},
+    "chispas": {"about": "Cantidad de chispas", "default": 140},
+    "base": {"about": "`exposure` que ya tenía la luz del escenario", "default": 0},
+    "plano": {"about": "Plano que tiembla. Vacío = no tiembla", "default": ""},
+    "temblor": {"about": "Fuerza del temblor", "default": 2.8},
+    "luz": {"about": "Luz que echa sobre la escena", "default": 5}
+  },
+  "example": {"use": "explosion", "set": "Escena", "at": 60, "loc": [0, 2, 1], "plano": "Plano"},
+  "adds": {
+    "models": {
+      "fuego": [{"shape": "sphere", "size": ["{tam*0.44}", "{tam*0.44}", "{tam*0.44}"], "color": "ffffff"}],
+      "nucleo": [{"shape": "sphere", "size": ["{tam*0.34}", "{tam*0.34}", "{tam*0.34}"], "color": "ffffff"}],
+      "chispa": [{"shape": "box", "size": [0.05, 0.05, 0.05], "color": "ffc24d", "glow": 5}],
+      "trozo": [{"shape": "box", "size": [0.16, 0.13, 0.1], "color": "5a4a42", "material": "stone"}]
+    },
+    "stage_props": [
+      {
+        "name": "fuego",
+        "kind": "model:fuego",
+        "set": "{set}",
+        "loc": "{loc}",
+        "window": ["{at}", "{at+44}"],
+        "copies": {
+          "pattern": "scatter",
+          "count": 30,
+          "size": ["{tam*0.30}", "{tam*0.30}", "{tam*0.24}"],
+          "vary": 0.45,
+          "stagger": 0.15,
+          "seed": 4
+        },
+        "grow": {"mode": "pop", "at": "{at}", "frames": 6},
+        "vanish": {"mode": "pop", "at": "{at+18}", "frames": 20},
+        "tint": [["{at}", "ffe2a0"], ["{at+5}", "{color}"], ["{at+13}", "c43a12"], ["{at+24}", "4a4048"]],
+        "glow": [["{at}", 3], ["{at+6}", 1.5], ["{at+14}", 0.5], ["{at+22}", 0]],
+        "poses": [
+          ["{at}", {"loc": "{loc}", "scale": 0.75}],
+          ["{at+9}", {"loc": ["{loc.0}", "{loc.1}", "{tam*0.22000000000000003+loc.2}"], "scale": 1.05}],
+          ["{at+42}", {"loc": ["{loc.0}", "{loc.1}", "{tam*0.55+loc.2}"], "scale": 1.2}]
+        ]
+      },
+      {
+        "name": "nucleo",
+        "kind": "model:nucleo",
+        "set": "{set}",
+        "loc": "{loc}",
+        "window": ["{at}", "{at+18}"],
+        "copies": {
+          "pattern": "scatter",
+          "count": 18,
+          "size": ["{tam*0.22}", "{tam*0.22}", "{tam*0.22}"],
+          "vary": 0.45,
+          "stagger": 0.12,
+          "seed": 9
+        },
+        "grow": {"mode": "pop", "at": "{at}", "frames": 6},
+        "vanish": {"mode": "pop", "at": "{at+8}", "frames": 9},
+        "tint": [["{at}", "fff6d8"], ["{at+7}", "ffcf5a"], ["{at+15}", "ff8a2a"]],
+        "glow": [["{at}", 5], ["{at+8}", 2.6], ["{at+16}", 1]],
+        "poses": [
+          ["{at}", {"loc": "{loc}", "scale": 0.75}],
+          ["{at+9}", {"loc": ["{loc.0}", "{loc.1}", "{tam*0.08000000000000002+loc.2}"], "scale": 1.0}],
+          ["{at+18}", {"loc": ["{loc.0}", "{loc.1}", "{tam*0.2+loc.2}"], "scale": 1.0}]
+        ],
+        "lamp": {"color": "{color}", "energy": "{luz}", "range": 12}
+      },
+      {
+        "name": "chispas",
+        "kind": "model:chispa",
+        "set": "{set}",
+        "loc": "{loc}",
+        "window": ["{at}", "{at+40}"],
+        "copies": {
+          "pattern": "scatter",
+          "count": "{chispas}",
+          "size": ["{tam*0.15}", "{tam*0.15}", "{tam*0.15}"],
+          "vary": 0.6,
+          "seed": 1
+        },
+        "swarm": [{"mode": "burst", "at": "{at}", "frames": 38, "to": "{loc}", "radius": "{tam*1.7}"}]
+      },
+      {
+        "name": "trozos",
+        "kind": "model:trozo",
+        "set": "{set}",
+        "loc": "{loc}",
+        "window": ["{at}", "{at+55}"],
+        "copies": {
+          "pattern": "scatter",
+          "count": 26,
+          "size": ["{tam*0.15}", "{tam*0.15}", "{tam*0.15}"],
+          "vary": 0.7,
+          "seed": 2
+        },
+        "swarm": [{"mode": "burst", "at": "{at}", "frames": 54, "to": "{loc}", "radius": "{tam*1.3}"}]
+      }
+    ],
+    "lights": {
+      "{set}": [
+        ["{at-1}", {"exposure": "{base}"}],
+        ["{at}", {"exposure": "{base+0.35}"}],
+        ["{at+12}", {"exposure": "{base}"}]
+      ]
+    },
+    "shots": {"{plano}": {"shake": [["{at-1}", 0], ["{at+1}", "{temblor}"], ["{at+30}", 0]]}}
+  }
+}

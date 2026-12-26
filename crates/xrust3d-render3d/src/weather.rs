@@ -95,6 +95,19 @@ pub fn large_set(keys: Option<&Vec<(u32, LightKey)>>, frame: f32) -> (f32, f32) 
     (if reach < 1.0 { 0.0 } else { reach.max(40.0) }, num(|k| k.lamps).unwrap_or(1.0).max(0.0))
 }
 
+/// Clouds of the sky (0 to 1), height of the sea of clouds and whether there is one.
+pub fn air(keys: Option<&Vec<(u32, LightKey)>>, frame: f32) -> [f32; 4] {
+    let num = |get: fn(&LightKey) -> Option<f64>| keys.and_then(|k| sample(k, frame, |k| get(k).map(|v| [v as f32]))).map(|v| v[0]);
+    let sea = num(|k| k.cloud_sea);
+    [num(|k| k.clouds).unwrap_or(0.0).clamp(0.0, 1.0), sea.unwrap_or(0.0), if sea.is_some() { 1.0 } else { 0.0 }, 0.0]
+}
+
+/// Wall of fog: y where it starts, height of its top, thickness (0: there is none).
+pub fn fog_bank(keys: Option<&Vec<(u32, LightKey)>>, frame: f32) -> [f32; 4] {
+    let b = keys.and_then(|k| sample(k, frame, |k| k.fog_bank.map(|b| b.map(|v| v as f32)))).unwrap_or([0.0; 3]);
+    [b[0], b[1], b[2].max(0.0), 0.0]
+}
+
 // ---------- Rain ----------
 
 /// Long drop: two four-sided points joined, thicker near the front.

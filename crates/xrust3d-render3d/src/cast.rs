@@ -679,7 +679,12 @@ pub fn build_actor(
 ) -> BuiltActor {
     let mut built = build_actor_2d(spec, stage_origin, rig_heads, ropa2d_dir, faces_dir, needed_textures);
     if spec.rig == Rig::Articulated {
-        crate::rig::articulate(&mut built, crate::rig::Build::of(&spec.kind));
+        let k = crate::rig::Build::of_actor(spec);
+        if k.joined() {
+            let bare = (!crate::isco::wears_shoes(spec)).then(crate::isco::skin);
+            crate::unido::join(&mut built.pieces, k, bare);
+        }
+        crate::rig::articulate(&mut built, k);
         let limbs = built.pieces.iter_mut().map(|(_, p)| p).chain(built.timed_pieces.iter_mut().map(|(.., p)| p));
         limbs.for_each(|p| anchor_surface(&mut p.mat));
     }
@@ -1193,7 +1198,7 @@ pub fn compute_bones(stage_origin: Vec3, pose: &EvalActorPose, sec: SecondaryPos
     let palm_l = palm(arm_l, forearm_l, pose.elbows[0]);
     let palm_r = palm(arm_r, forearm_r, pose.elbows[1]);
     let leg = |side: f32, i: usize| {
-        root * Mat4::from_translation(Vec3::new(side * 0.215, 0.0, k.hip() + foot_lift[i]))
+        root * Mat4::from_translation(Vec3::new(side * k.hip_x(), 0.0, k.hip() + foot_lift[i]))
             * Mat4::from_rotation_x(legs_rot[i].to_radians())
     };
     let leg_l = leg(-1.0, 0);

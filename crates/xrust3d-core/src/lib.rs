@@ -3,6 +3,7 @@ pub mod coherence;
 pub mod motion;
 pub mod paths;
 pub mod plan;
+pub mod presets;
 pub mod time;
 
 pub use ayudas::{

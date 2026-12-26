@@ -1,3 +1,6 @@
+# Personal folder: code, plans and presets that never leave this computer (see presets/README.md)
+/privado/
+
 # Rust build artifacts
 /target/
 **/*.rs.bk

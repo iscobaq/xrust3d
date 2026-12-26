@@ -1,0 +1,60 @@
+{
+  "about": "Cae un rayo doble y toda la escena se ilumina de golpe.",
+  "params": {
+    "set": {"about": "Escenario donde pasa"},
+    "at": {"about": "Cuadro en que empieza (30 por segundo), o una palabra: \"@luz\""},
+    "loc": {"about": "Punto donde cae", "default": [0, 2, 0]},
+    "alto": {"about": "Altura desde la que cae, en metros", "default": 9},
+    "color": {"about": "Color del rayo", "default": "d9e4ff"},
+    "grosor": {"about": "Grosor en metros", "default": 0.06},
+    "destello": {"about": "Cuánto se ilumina todo (0 = nada)", "default": 1.3},
+    "base": {"about": "`exposure` que ya tenía la luz del escenario", "default": 0},
+    "plano": {"about": "Plano que tiembla con el golpe. Vacío = no tiembla", "default": ""},
+    "temblor": {"about": "Fuerza del temblor", "default": 1.6}
+  },
+  "example": {"use": "trueno", "set": "Escena", "at": 60, "loc": [0, 2, 0], "plano": "Plano"},
+  "adds": {
+    "stage_props": [
+      {
+        "name": "rayo_a",
+        "kind": "bolt",
+        "set": "{set}",
+        "loc": ["{loc.0+0.8}", "{loc.1}", "{loc.2+alto}"],
+        "window": ["{at}", "{at+4}"],
+        "opts": {
+          "to": [-0.8, 0, "{alto*-1}"],
+          "width": "{grosor}",
+          "branches": 5,
+          "seed": 3,
+          "color": "{color}",
+          "glow": 8
+        }
+      },
+      {
+        "name": "rayo_b",
+        "kind": "bolt",
+        "set": "{set}",
+        "loc": ["{loc.0+0.8}", "{loc.1}", "{loc.2+alto}"],
+        "window": ["{at+6}", "{at+11}"],
+        "opts": {
+          "to": [-0.8, 0, "{alto*-1}"],
+          "width": "{grosor*0.8}",
+          "branches": 4,
+          "seed": 8,
+          "color": "{color}",
+          "glow": 7
+        }
+      }
+    ],
+    "lights": {
+      "{set}": [
+        ["{at-1}", {"exposure": "{base}"}],
+        ["{at}", {"exposure": "{base+destello}"}],
+        ["{at+4}", {"exposure": "{destello*0.15+base}"}],
+        ["{at+6}", {"exposure": "{destello*0.7+base}"}],
+        ["{at+14}", {"exposure": "{base}"}]
+      ]
+    },
+    "shots": {"{plano}": {"shake": [["{at-1}", 0], ["{at+1}", "{temblor}"], ["{at+18}", 0]]}}
+  }
+}

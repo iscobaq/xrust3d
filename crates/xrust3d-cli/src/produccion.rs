@@ -303,7 +303,7 @@ fn mezclar(paths: &StudioPaths, dir: &Path, p: &Proyecto, total: u32, fps: u32) 
 pub fn preparar(paths: &StudioPaths, episodio: &str, remix: bool, aplicar: bool) -> Result<()> {
     let src = paths.episode_source(episodio);
     let p: Proyecto = leer(&src.join("produccion.json"))?;
-    let spec: PlanSpec = leer(&src.join("plan.json"))?;
+    let spec: PlanSpec = serde_json::from_value(xrust3d_core::presets::read_plan(&src.join("plan.json"))?).context("Plan inválido")?;
     ensure!(
         spec.fps > 0 && spec.source == episodio,
         "Revisa fps y source en plan.json"

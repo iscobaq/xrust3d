@@ -155,6 +155,8 @@ Produces a single self-contained executable at `target/release/xrust3d` (`target
 | [`examples/academia_practica/`](examples/academia_practica/) | **Yes** (100% procedural) | 3D action scene + live 2D `resvg` SVG stickers (`LOSS #7`, `REPLAY`), manga FX, and word-timed captions (`plan.json`, `ayudas.json`, `words.json`) |
 | [`examples/motor_vivo/`](examples/motor_vivo/) | **Yes** (100% procedural) | Articulated rig, procedural growth, 600-item coin swarms, Rapier3D physics, Voronoi shatter & reverse reconstruction |
 | [`examples/llamas/`](examples/llamas/) | **Yes** (100% procedural) | Procedural fire & energy auras bound to animated characters |
+| [`examples/calidad/`](examples/calidad/) | **Yes** (100% procedural) | Real grass, earth with pebbles, bark, leaves, thick wool and clouds with volume, by day, at dusk, at night and indoors |
+| [`examples/presets/`](examples/presets/) | **Yes** (100% procedural) | Eleven of the ready-made effects of [`presets/`](presets/README.md): `"presets": [{"use": "trueno", "set": "Calle", "at": 60}]`. List them with `xrust3d presets` |
 | [`examples/ciudad_viva/`](examples/ciudad_viva/) | External `.glb` assets | 13,262-object instanced city, day→night lighting, far shadow cascades (`shadow_reach`), and 256 dynamic lamps |
 | [`examples/nino_luna_bosque/`](examples/nino_luna_bosque/) | External `.glb` assets | 12 s 4-shot nocturnal forest + approaching moon showcasing full glTF 2.0 PBR maps, skeletal skinning, and AgX night sky |
 
@@ -203,6 +205,8 @@ xrust3d/
 │   ├── MOTOR_VIVO.md            # Living scenes guide (Spanish): rigs, growth, swarms, physics, lamps
 │   └── media/                   # Lightweight README showcase assets (demo.gif, showcase_grid.jpg)
 ├── examples/                    # Curated JSON scene plans
+├── presets/                     # Ready-made effects, one JSON each (fire, thunder, rain…) + how to add yours
+├── privado/                     # Your own code and presets: git-ignored, never published
 ├── mcp/                         # MCP client config template
 └── crates/
     ├── xrust3d-core/            # Scene IR compiler, 2D cue timeline, 3D coherence validator

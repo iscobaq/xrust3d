@@ -166,10 +166,22 @@ fn tool_err(message: &str) -> Value {
     })
 }
 
+/// Ready-made effects for `"presets"` in a plan.
+fn presets_json() -> Value {
+    let near = std::env::current_dir().unwrap_or_default().join("plan.json");
+    let all = xrust3d_core::presets::list(&xrust3d_core::presets::folders(&near)).unwrap_or_default();
+    let one = |(name, (_, p)): (String, (_, xrust3d_core::presets::Preset))| {
+        let params: serde_json::Map<String, Value> = p.params.into_iter().map(|(k, q)| (k, json!({"about": q.about, "default": q.default}))).collect();
+        (name, json!({"about": p.about, "params": params, "example": p.example}))
+    };
+    Value::Object(all.into_iter().map(one).collect())
+}
+
 pub fn catalog_json() -> Value {
     json!({
         "engine": "xRust3D",
         "version": env!("CARGO_PKG_VERSION"),
+        "presets": presets_json(),
         "v38_subsystems": [
             "gi (32 dynamic lights + 6-axis irradiance + GPU SSGI + HBAO)",
             "pcss_4k (4096x4096 PCSS Vogel 24-tap + 8-step screen-space contact shadows)",
@@ -221,7 +233,7 @@ pub fn catalog_json() -> Value {
             "guide": "docs/MOTOR_VIVO.md",
             "example": "examples/motor_vivo/plan.json",
             "actor": {
-                "isco": "kind isco_v4 (official look, use with rig articulated); faces baam_* (default baam_classic_happy); opts {outfit: hoodie} for street clothes",
+                "isco": "kind isco_v4 (official look, use with rig articulated); faces baam_* (default baam_classic_happy); opts {outfit: hoodie} for street clothes, {outfit: camisa, bottom_color, shoes, cuff_color, tie} for a white shirt under the braces, {badge: true, streak: hex} for details, {body: bloque} for the square classic Roblox body (also on vecino; needs rig articulated)",
                 "rig": ["r6 (default, one-piece limbs)", "articulated (elbows, knees, automatic walk/run)"],
                 "pose": ["elbows: [L,R] 0..150", "knees: [L,R] 0..150", "scale: number"],
                 "actions": ["{do: knock, at, frames, side, target: [x,y,z], reps}", "{do: kneel, at, frames, side}"],
@@ -230,10 +242,11 @@ pub fn catalog_json() -> Value {
             },
             "models": {
                 "use": "stage_props kind \"model:<name>\", sets [\"model:<name>\"], hand props",
-                "shape": ["box", "sphere", "cylinder", "cone", "torus", "gem", "glb"],
+                "shape": ["box", "sphere", "cylinder", "cone", "torus", "gem", "grass", "glb"],
+                "grass": "{shape: grass, size: [width, depth, blade height 0.15..0.35], color, density: blades per m2 (90)}; real blades that sway, with a fringe over the edges: put it on top of a turf box",
                 "glb": "{shape: glb, file: path from the studio root, size: optional, 0 keeps proportions}; new props are modelled in Bob and saved in assets/models/bob",
-                "material": ["plain", "metal", "wood", "stone", "cobble", "stucco", "shingles", "cloth", "foliage", "water", "glass", "snow", "tile", "skin"],
-                "fields": ["size", "loc", "rot", "color (hex)", "bevel", "glow", "taper"]
+                "material": ["plain", "metal", "wood", "stone", "cobble", "stucco", "shingles", "cloth", "foliage", "water", "glass", "snow", "tile", "skin", "turf (lawn)", "dirt (earth with pebbles)", "bark (trunks)", "leaves (block tree crowns)", "knit (thick wool)"],
+                "fields": ["size", "loc", "rot", "color (hex)", "bevel", "glow", "taper", "density"]
             },
             "set_components": ["day (blue sky, clouds)", "sky", "studio", "model:<name>"],
             "stage_prop": {
@@ -251,8 +264,8 @@ pub fn catalog_json() -> Value {
                 "lamp": "{color, energy, range (m), at: [x,y,z] in the prop, shadows}: light carried by the prop and by each copy",
                 "smooth": "opts {smooth: true} eases rotations"
             },
-            "neighbour": "actor kind vecino + opts {skin, hair, hair_color, top, top_color, trim_color, bottom_color, shoes, belly, apron, shawl, glasses, beard, cap, crowd_pack}",
-            "lights": "plan root: {Set: [[frame, {sky, sky_strength, ground, sun, sun_energy, sun_dir, exposure, storm, haze, cinema, shadow_reach (40..400 m: sun shadows across large sets), lamps (0..1 level of every lamp)}]]}",
+            "neighbour": "actor kind vecino + opts {skin, hair, hair_color, top, top_color, trim_color, wool (true: thick knitted top), bottom_color, shoes, belly, apron, shawl, glasses, beard, cap, crowd_pack}",
+            "lights": "plan root: {Set: [[frame, {sky, sky_strength, ground, sun, sun_energy, sun_dir, exposure, storm, haze, clouds (0..1 puffy clouds with volume), cloud_sea (height in m of a sea of clouds under the scene), cinema, shadow_reach (40..400 m: sun shadows across large sets), lamps (0..1 level of every lamp), fog_bank ([y start, height, thickness 0..1]: a wall of fog that swallows what enters)}]]}",
             "shake": "per shot track: 1 handheld, 3 earthquake"
         },
         "non_modal_2d_cues": [

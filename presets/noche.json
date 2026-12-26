@@ -1,0 +1,29 @@
+{
+  "about": "Noche de cine: cielo con estrellas, luz de luna y sombras. El escenario debe usar `sky`, no `day`.",
+  "params": {
+    "set": {"about": "Escenario donde pasa"},
+    "cielo": {"about": "Color del cielo", "default": "0b1636"},
+    "luna": {"about": "Fuerza de la luna", "default": 0.9},
+    "exposicion": {"about": "Más claro (+) o más oscuro (-)", "default": 0.3},
+    "faroles": {"about": "Fuerza de las lámparas del escenario", "default": 1}
+  },
+  "example": {"use": "noche", "set": "Escena"},
+  "adds": {
+    "lights": {
+      "{set}": [
+        [
+          0,
+          {
+            "sky": "{cielo}",
+            "cinema": 1,
+            "haze": 0.08,
+            "sun": "a9c1ff",
+            "sun_energy": "{luna}",
+            "exposure": "{exposicion}",
+            "lamps": "{faroles}"
+          }
+        ]
+      ]
+    }
+  }
+}

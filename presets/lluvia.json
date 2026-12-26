@@ -1,0 +1,36 @@
+{
+  "about": "Llueve sobre una zona, con gotas que salpican al llegar al suelo.",
+  "params": {
+    "set": {"about": "Escenario donde pasa"},
+    "at": {"about": "Cuadro en que empieza (30 por segundo), o una palabra: \"@luz\""},
+    "dura": {"about": "Cuadros que dura", "default": 150},
+    "loc": {"about": "Centro de la zona, en el suelo", "default": [0, 0, 0]},
+    "ancho": {"about": "Lado de la zona en metros", "default": 9},
+    "alto": {"about": "Altura desde la que cae", "default": 6},
+    "gotas": {"about": "Cantidad de gotas", "default": 1400},
+    "color": {"about": "Color en hexadecimal", "default": "8fd0ff"},
+    "viento": {"about": "Metros que se inclina hacia un lado", "default": 0.6},
+    "inicio": {"about": "1 = ya está cayendo al empezar, 0 = empieza a caer desde arriba", "default": 1}
+  },
+  "example": {"use": "lluvia", "set": "Escena", "at": 0, "dura": 150},
+  "adds": {
+    "stage_props": [
+      {
+        "name": "lluvia",
+        "kind": "rain",
+        "set": "{set}",
+        "loc": ["{loc.0}", "{loc.1}", "{loc.2+alto}"],
+        "rain": {
+          "size": ["{ancho}", "{ancho}", "{alto}"],
+          "drops": "{gotas}",
+          "speed": 9,
+          "slant": ["{viento}", 0],
+          "color": "{color}",
+          "splash": true,
+          "amount": [["{at}", "{inicio}"], ["{at+15}", 1], ["{at+dura-15}", 1], ["{at+dura}", 0]]
+        },
+        "window": ["{at}", "{at+dura}"]
+      }
+    ]
+  }
+}

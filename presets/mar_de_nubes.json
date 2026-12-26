@@ -1,0 +1,28 @@
+{
+  "about": "Un mar de nubes debajo de la escena, para islas, torres y montañas muy altas. Se suma a `nubes`, `atardecer` o `noche`.",
+  "params": {
+    "set": {
+      "about": "Escenario donde pasa"
+    },
+    "altura": {
+      "about": "Altura del mar en metros; negativa, por debajo del suelo",
+      "default": -26
+    }
+  },
+  "example": {
+    "use": "mar_de_nubes",
+    "set": "Escena"
+  },
+  "adds": {
+    "lights": {
+      "{set}": [
+        [
+          0,
+          {
+            "cloud_sea": "{altura}"
+          }
+        ]
+      ]
+    }
+  }
+}

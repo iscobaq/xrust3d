@@ -9,6 +9,8 @@ members = [
     "crates/xrust3d-blender",
     "crates/xrust3d-cli",
 ]
+# Personal crates may use the engine without being part of it.
+exclude = ["privado"]
 
 [workspace.package]
 version = "0.40.0"

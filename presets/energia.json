@@ -1,0 +1,30 @@
+{
+  "about": "Poder alrededor del personaje: llamas de energía, rayitos y un anillo en el suelo.",
+  "params": {
+    "actor": {"about": "Personaje que lo lleva"},
+    "at": {"about": "Cuadro en que empieza (30 por segundo), o una palabra: \"@luz\""},
+    "dura": {"about": "Cuadros que dura, contando encenderse y apagarse", "default": 90},
+    "cantidad": {"about": "Fuerza: 0.3 unas llamitas, 1 normal, 3 enorme", "default": 1.4},
+    "color": {"about": "Color en hexadecimal", "default": "39b6ff"},
+    "partes": {"about": "Dónde: head, body, hands, feet. Vacío = todo el cuerpo", "default": []},
+    "tam": {"about": "Tamaño de cada llama", "default": 1},
+    "luz": {"about": "Luz que echa sobre la escena", "default": 1}
+  },
+  "example": {"use": "energia", "actor": "Isco", "at": 30, "dura": 90, "cantidad": 1.4},
+  "adds": {
+    "actors": {
+      "{actor}": {
+        "auras": [
+          {
+            "style": "energy",
+            "color": "{color}",
+            "on": "{partes}",
+            "size": "{tam}",
+            "light": "{luz}",
+            "amount": [["{at}", 0], ["{at+10}", "{cantidad}"], ["{at+dura-15}", "{cantidad}"], ["{at+dura}", 0]]
+          }
+        ]
+      }
+    }
+  }
+}

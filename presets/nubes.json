@@ -1,0 +1,48 @@
+{
+  "about": "Cielo limpio de día con nubes blancas con volumen. El escenario debe usar `day`.",
+  "params": {
+    "set": {
+      "about": "Escenario donde pasa"
+    },
+    "cuantas": {
+      "about": "Cantidad de nubes, de 0 a 1",
+      "default": 0.45
+    },
+    "cielo": {
+      "about": "Color del cielo",
+      "default": "6fb0ee"
+    },
+    "sol": {
+      "about": "Fuerza del sol",
+      "default": 2.5
+    }
+  },
+  "example": {
+    "use": "nubes",
+    "set": "Escena"
+  },
+  "adds": {
+    "lights": {
+      "{set}": [
+        [
+          0,
+          {
+            "sky": "{cielo}",
+            "sky_strength": 0.85,
+            "sun": "fff1dc",
+            "sun_energy": "{sol}",
+            "sun_dir": [
+              -0.45,
+              -0.55,
+              0.75
+            ],
+            "ground": "9aa58a",
+            "haze": 0.08,
+            "shadow_reach": 60,
+            "clouds": "{cuantas}"
+          }
+        ]
+      ]
+    }
+  }
+}

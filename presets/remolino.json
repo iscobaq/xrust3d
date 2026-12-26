@@ -1,0 +1,40 @@
+{
+  "about": "Partículas brillantes que giran alrededor de un punto o personaje y al final se meten en él.",
+  "params": {
+    "set": {"about": "Escenario donde pasa"},
+    "at": {"about": "Cuadro en que empieza (30 por segundo), o una palabra: \"@luz\""},
+    "dura": {"about": "Cuadros que dura", "default": 90},
+    "loc": {"about": "De dónde salen", "default": [0, 0, 1]},
+    "destino": {"about": "Punto [x, y, z] o parte de un personaje: \"Isco.torso\""},
+    "cantidad": {"about": "Cuántas partículas", "default": 120},
+    "color": {"about": "Color en hexadecimal", "default": "b06bff"},
+    "radio": {"about": "Radio del giro en metros", "default": 1.5},
+    "vueltas": {"about": "Vueltas que dan", "default": 2}
+  },
+  "example": {"use": "remolino", "set": "Escena", "at": 30, "dura": 90, "destino": "Isco.torso"},
+  "adds": {
+    "models": {"mota": [{"shape": "gem", "size": [0.07, 0.07, 0.1], "color": "{color}", "glow": 3.5}]},
+    "stage_props": [
+      {
+        "name": "motas",
+        "kind": "model:mota",
+        "set": "{set}",
+        "loc": "{loc}",
+        "window": ["{at}", "{at+dura}"],
+        "copies": {"pattern": "scatter", "count": "{cantidad}", "size": [1.6, 1.6, 0.9], "vary": 0.5, "seed": 5},
+        "grow": {"mode": "pop", "at": "{at}", "frames": 10},
+        "swarm": [
+          {
+            "mode": "orbit",
+            "at": "{at+4}",
+            "frames": "{dura-28}",
+            "to": "{destino}",
+            "radius": "{radio}",
+            "turns": "{vueltas}"
+          },
+          {"mode": "vortex", "at": "{at+dura-24}", "frames": 24, "to": "{destino}", "radius": "{radio*0.6}"}
+        ]
+      }
+    ]
+  }
+}

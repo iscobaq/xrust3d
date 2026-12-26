@@ -46,10 +46,14 @@ Las manos son siempre de Roblox, sin dedos.
 
 ### Personaje preconfigurado (`isco_v4`)
 
-Cuerpo liso de estilo bloque con gorro de punto acanalado, pelo plateado por mechones y tirantes con hebilla dorada.
+Cuerpo liso de estilo Roblox con gorro de punto acanalado, pelo plateado por mechones y tirantes con hebilla dorada.
 
 - **Caras**: admite expresiones `faces: [[0, "baam_classic_happy"], [60, "baam_crying_laugh"]]` (o expresiones procedurales SVG `acad_face:*`).
 - **Ropa opcional**: `"opts": {"outfit": "hoodie"}` activa sudadera, pantalón y zapatillas.
+- **Camisa blanca**: `"opts": {"outfit": "camisa"}` pone camisa de manga larga con cuello y botones verdes, los tirantes encima, pantalón negro y zapatillas blancas. Se ajusta con `bottom_color` (`"none"` deja las piernas sin pantalón), `shoes`, `cuff_color` (puños) y `tie` (color de la pajarita; sin él no lleva).
+- **Detalles para cualquier ropa**: `"badge": true` prende una insignia dorada con la «I» en el gorro y `"streak": "3f8f63"` tiñe unos mechones del flequillo.
+- **Cuerpo unido**: `"opts": {"body": "unido"}` pega hombros y caderas al torso, redondea brazos y piernas y da forma a puños y pies. Vale para `isco_v4` y `vecino`, con cualquier ropa, y necesita `"rig": "articulated"`. Sin él, el cuerpo es el de siempre.
+- **Cuerpo cuadrado**: `"opts": {"body": "bloque"}` da las proporciones de Roblox clásico: torso cuadrado, brazos y piernas de la mitad de su ancho y esquinas marcadas, sin huecos en las articulaciones. Vale para `isco_v4` y `vecino` con cualquier ropa y necesita `"rig": "articulated"`. Queda unos 10 cm más bajo: en primeros planos de ISCO, apuntar a `z` 2.2. Los brazos lucen mejor casi rectos (`"L": [0, 2, 0]`). Este cuerpo corre erguido: pierna de apoyo recta, torso casi vertical y un pequeño salto. No sumar `torso` inclinado al correr. El paso automático solo actúa en suelo plano (`loc.z` cerca de 0); en una escalera hay que escribir cada pisada.
 - **Gorro a medida**: `"opts": {"beanie_fit": 1.1}` agranda o achica solo el gorro (1 = normal). Sirve para que le quede grande cuando la historia lo pide.
 - **Estatura**: ~28 cm más alto que el resto del elenco base; para primeros planos apuntar la cámara a `z` 2.32 (`crates/xrust3d-render3d/src/isco.rs`).
 - **Luz**: con `day` en el escenario las sombras son neutras; en el resto mantienen tinte ambiental.
@@ -64,10 +68,14 @@ Se dibujan con piezas en `models` y se usan como `"kind": "model:nombre"`, tambi
   {"shape": "cone", "size": [2, 2, 1.4], "loc": [0, 0, 4.1], "color": "c8453b", "material": "shingles"}]}
 ```
 
-- **`shape`**: `box`, `sphere`, `cylinder`, `cone`, `torus`, `gem`.
-- **`material`**: `plain`, `metal`, `wood`, `stone`, `cobble`, `stucco`, `shingles`, `cloth`, `foliage`, `water`, `glass`, `snow`, `tile`, `skin`. `glass` es brillante pero no transparente.
+- **`shape`**: `box`, `sphere`, `cylinder`, `cone`, `torus`, `gem`, `grass`.
+- **`grass`**: hojas de pasto de verdad que se mecen con el viento y cuelgan por los bordes. `size` es `[ancho, fondo, alto de la hoja]` y `density`, las hojas por metro cuadrado (90 si no se dice). Va encima de una caja de `turf`.
+- **`material`**: `plain`, `metal`, `wood`, `stone`, `cobble`, `stucco`, `shingles`, `cloth`, `foliage`, `water`, `glass`, `snow`, `tile`, `skin`, y los de naturaleza y ropa: `turf` (césped), `dirt` (tierra con piedritas), `bark` (tronco), `leaves` (copa de árbol en bloque) y `knit` (lana gruesa). `glass` es brillante pero no transparente.
+- **Ejemplo** con todos los materiales de naturaleza y las nubes: [`examples/calidad/plan.json`](../examples/calidad/plan.json).
 - **`glow`**: brillo propio; si el objeto no tiene `copies`, también ilumina la escena.
 - **Escenarios**: `"day"` pone cielo azul con nubes; `"sky"`, el cielo del plan; `"studio"`, un plató.
+
+![Antes y ahora: pasto, tierra, tronco, lana y nubes](media/calidad.jpg)
 
 ### Modelos de Bob, Blender u otro programa (`.glb`)
 
@@ -148,6 +156,8 @@ Con `"reverse": true` los trozos vuelan y lo montan. Para romper y después reco
 
 ## 8. Clima, luz y objetos que acompañan
 
+> Para fuego, truenos, lluvia, nieve o explosiones sin escribirlos a mano: [`presets/`](../presets/README.md).
+
 ```json
 {"kind": "rain", "loc": [0, 0, 3], "follow": {"to": "Isco.root", "lag": 4},
  "rain": {"size": [0.95, 0.6, 3], "drops": 320, "speed": 7, "splash": true, "amount": [[0, 0], [10, 1]]}}
@@ -157,7 +167,8 @@ Con `"reverse": true` los trozos vuelan y lo montan. Para romper y después reco
 - **Rayo** (`"kind": "bolt"`): va desde `loc` hasta `opts.to`, medido desde `loc`. `opts`: `width`, `branches`, `seed`, `color`, `glow`.
 - **`follow`**: el objeto acompaña a `"Actor.hueso"` y `loc` pasa a ser la distancia a ese hueso. `lag: 0` lo pega; `5` lo hace flotar detrás.
 - **`tint`**: color que multiplica al objeto en el tiempo, `[[0, "ffffff"], [40, "3a3f55"]]`. **`glow`**: brillo en el tiempo.
-- **`lights`** (en la raíz del plan): luz de cada escenario en el tiempo, `{"Plaza": [[0, {"storm": 0}], [60, {"storm": 1, "exposure": -0.5}]]}`. Admite `sky`, `sky_strength`, `ground`, `sun`, `sun_energy`, `sun_dir`, `exposure`, `storm` y `haze` (neblina clara de lo lejano: 1 = la de siempre, 0 = aire limpio; en calles largas usar 0–0.2 o el fondo se ve lavado) y `cinema` (noche realista con estrellas, bruma de luna y color de cine: 0 = aspecto del estudio, 1 = completa; hay que pedirla, entra poco a poco entre claves y de día no hace nada). Un relámpago son tres o cuatro claves seguidas de `exposure`.
+- **`lights`** (en la raíz del plan): luz de cada escenario en el tiempo, `{"Plaza": [[0, {"storm": 0}], [60, {"storm": 1, "exposure": -0.5}]]}`. Admite `sky`, `sky_strength`, `ground`, `sun`, `sun_energy`, `sun_dir`, `exposure`, `storm` y `haze` (neblina clara de lo lejano: 1 = la de siempre, 0 = aire limpio; en calles largas usar 0–0.2 o el fondo se ve lavado) `clouds` (nubes blancas con volumen, de 0 a 1; sin él, el cielo de siempre), `cloud_sea` (altura en metros de un mar de nubes debajo de la escena; negativa) y `cinema` (noche realista con estrellas, bruma de luna y color de cine: 0 = aspecto del estudio, 1 = completa; hay que pedirla, entra poco a poco entre claves y de día no hace nada). Un relámpago son tres o cuatro claves seguidas de `exposure`.
+- **`fog_bank`** (clave de `lights`): pared de neblina con cuerpo, `[y donde empieza, altura, espesor]`. Tapa lo que hay detrás, se traga lo que entra y la cámara puede meterse en ella. Espesor `1` esconde un bote en unos 15 m; `0` la quita. Lista para usar: preset `bruma`.
 - **`shadow_reach`** (clave de `lights`, de 40 a 400 metros): sombras del sol o la luna hasta esa distancia. Sin él solo hay sombra cerca de los personajes. Para calles, ciudades y bosques, `160`.
 - **`lamp`** (en un objeto): luz que lleva él y cada una de sus copias, `{"color": "ffc983", "energy": 3.4, "range": 13, "at": [0, 0, 3.75]}`. `at` es el sitio de la bombilla dentro del objeto. Las seis más cercanas a la cámara dan sombra (`"shadows": false` lo quita) y se iluminan hasta 256 a la vez. `lamps` en `lights` las sube, baja o apaga: `0` de día, `1` de noche.
   Ejemplo: [`examples/ciudad_viva/plan.json`](../examples/ciudad_viva/plan.json), 13 262 objetos de día y de noche.

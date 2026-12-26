@@ -2,7 +2,7 @@ mod mcp;
 mod vivo;
 mod produccion;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use xrust3d_audio::render_audio_plan;
 use xrust3d_blender::{find_blender, run_blender_render, BlenderRenderConfig, RenderFrames};
@@ -62,6 +62,11 @@ enum Commands {
     /// Muestra información de GPU y los 8 subsistemas cinematográficos V38 activos de xRust3D
     Info,
 
+    /// Lista los efectos listos para usar en un plan (fuego, trueno, lluvia…) o explica uno
+    Presets {
+        /// Nombre del efecto. Sin él, los lista todos.
+        nombre: Option<String>,
+    },
     /// Inicia el servidor MCP nativo (JSON-RPC 2.0 sobre stdio) para usar xRust3D desde asistentes IA
     Mcp,
 
@@ -292,8 +297,33 @@ enum Commands {
     },
 }
 
+fn cmd_presets(nombre: Option<&str>, near: &Path) -> Result<()> {
+    use xrust3d_core::presets;
+    let dirs = presets::folders(near);
+    let all = presets::list(&dirs)?;
+    let Some(name) = nombre else {
+        for (name, (file, p)) in &all {
+            let own = if file.parent().is_some_and(presets::is_private) { " (privado)" } else { "" };
+            println!("{name:<12}{own} {}", p.about);
+        }
+        println!("\n{} efectos. `xrust3d presets <nombre>` enseña sus ajustes y un ejemplo.", all.len());
+        return Ok(());
+    };
+    let (file, p) = all.get(name).with_context(|| format!("No existe el efecto '{name}'. Usa `xrust3d presets` para verlos"))?;
+    println!("{name}: {}\n{}\n", p.about, file.display().to_string().trim_start_matches(r"\\?\"));
+    for (k, q) in &p.params {
+        let d = q.default.as_ref().map_or("obligatorio".to_string(), |d| format!("si falta, {d}"));
+        println!("  {k:<10} {} ({d})", q.about);
+    }
+    println!("\nPara el plan.json:\n\n\"presets\": [\n  {}\n]", serde_json::to_string(&p.example)?);
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Commands::Presets { nombre } = &cli.command {
+        return cmd_presets(nombre.as_deref(), &std::env::current_dir()?.join("plan.json"));
+    }
     let paths = StudioPaths::discover(cli.root.as_deref())?;
 
     match cli.command {
@@ -317,6 +347,7 @@ fn main() -> Result<()> {
             println!("==============================================================");
             Ok(())
         }
+        Commands::Presets { .. } => unreachable!("se atiende sin estudio"),
         Commands::Mcp => mcp::run_stdio_server(&paths),
         Commands::Preparar { episode, remix, aplicar } =>
             produccion::preparar(&paths, &episode, remix, aplicar),

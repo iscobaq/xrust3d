@@ -520,8 +520,8 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
         knees: [0.0; 2],
         gait: 0.0,
         gait_drop: 0.0,
-        shoulders: [1.0, -1.0].map(|s| Vec3::X * s * crate::isco::shoulder_inset(&spec.kind)),
-        build: rig::Build::of(&spec.kind),
+        shoulders: [1.0, -1.0].map(|s| if crate::unido::wants(spec) != rig::Joints::Loose { Vec3::ZERO } else { Vec3::X * s * crate::isco::shoulder_inset(&spec.kind) }),
+        build: rig::Build::of_actor(spec),
     };
     if spec.rig == Rig::Articulated {
         rig::animate(&mut pose, spec, frame_f, shot_start_f);

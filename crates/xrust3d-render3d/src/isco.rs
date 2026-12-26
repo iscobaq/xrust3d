@@ -1,12 +1,13 @@
 //! ISCO's official look (`isco_v4`): smooth Roblox body, ribbed knit beanie, sculpted silver hair and
-//! green braces. `"opts": {"outfit": "hoodie"}` dresses him in a hoodie, trousers and sneakers. Everything is modelled here as smooth surfaces with folds and ribs, so it
+//! green braces. `"opts": {"outfit": "hoodie"}` dresses him in a hoodie, trousers and sneakers;
+//! `"camisa"`, in a white long-sleeved shirt under the braces. Everything is modelled here as smooth surfaces with folds and ribs, so it
 //! needs no textures except the painted hair gradient and the Baam face decals.
 
 use crate::cast::{build_hand_prop_pieces, BoneId, BuiltActor, MeshPiece};
 use crate::materials::{surface, MaterialSpec};
 use crate::mesh::{cylinder, torus, trs_deg, uv_sphere, CpuMesh, RigHeadMeshes, Vertex};
 use crate::models::hash01;
-use crate::rig::{Build, THIGH, UPPER_ARM};
+use crate::rig::{Build, Joints, THIGH, UPPER_ARM};
 use glam::{Mat4, Vec2, Vec3};
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -27,11 +28,43 @@ pub fn slim(kind: &str) -> bool {
 
 /// The street outfit is optional; by default he wears just the beanie and the braces.
 pub fn wears_shoes(spec: &ResolvedActor) -> bool {
-    spec.kind == crate::vecino::KIND || spec.kind == KIND && spec.opts.get("outfit").and_then(|v| v.as_str()) == Some("hoodie")
+    spec.kind == crate::vecino::KIND
+        || spec.kind == KIND
+            && match Outfit::of(spec) {
+                Outfit::Plain => false,
+                Outfit::Hoodie => true,
+                Outfit::Shirt => trousers(spec).is_some(),
+            }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Outfit {
+    Plain,
+    Hoodie,
+    Shirt,
+}
+
+impl Outfit {
+    fn of(spec: &ResolvedActor) -> Self {
+        match text(spec, "outfit") {
+            Some("hoodie") => Self::Hoodie,
+            Some("camisa") => Self::Shirt,
+            _ => Self::Plain,
+        }
+    }
+}
+
+fn text<'a>(spec: &'a ResolvedActor, key: &str) -> Option<&'a str> {
+    spec.opts.get(key).and_then(|v| v.as_str())
+}
+
+/// Colour of the trousers that go with the shirt; `"bottom_color": "none"` leaves his legs bare.
+fn trousers(spec: &ResolvedActor) -> Option<&str> {
+    Some(text(spec, "bottom_color").unwrap_or("26262c")).filter(|c| *c != "none")
 }
 
 /// Tall and slim: mostly longer legs, with torso and arms following.
-pub const BUILD: Build = Build { leg: 1.16, torso: 1.08, arm: 1.10 };
+pub const BUILD: Build = Build { leg: 1.16, torso: 1.08, arm: 1.10, joints: Joints::Loose };
 /// ISCO himself: the same body on longer legs.
 pub const ISCO: Build = Build { leg: 1.25, ..BUILD };
 /// Heights (classic body) between which each part stretches; the rest only shifts and keeps its shape.
@@ -55,6 +88,7 @@ fn before(z: f32, zone: [f32; 2], extra: f32) -> f32 {
 
 /// Beanie and braces share it.
 const KNIT: &str = "1a5631";
+const SHIRT: &str = "f4f3ef";
 const GREEN: [&str; 2] = ["265c3c", "204f34"];
 const BLACK: [&str; 2] = ["232327", "1b1b1f"];
 pub(crate) const TORSO: [f32; 2] = [0.74, 0.41];
@@ -388,8 +422,13 @@ pub(crate) fn beanie(fit: f32) -> CpuMesh {
         Vec3::new((k - dent) * a.sin() * 1.02 + 0.045 * h * h, -(k - dent) * a.cos() + 0.055 * h * h, z)
     });
     let mut m = CpuMesh::new();
-    m.append_transformed(&shape, trs_deg([0.006, 0.036, 0.572 - 0.10 * (fit - 1.0)], [-14.0, 6.0, 0.0], [fit; 3]));
+    m.append_transformed(&shape, beanie_place(fit));
     m
+}
+
+/// Where the beanie sits on the head.
+fn beanie_place(fit: f32) -> Mat4 {
+    trs_deg([0.006, 0.036, 0.572 - 0.10 * (fit - 1.0)], [-14.0, 6.0, 0.0], [fit; 3])
 }
 
 /// Hoodie in a main and a darker colour.
@@ -535,6 +574,94 @@ fn brace(side: f32) -> Vec<(CpuMesh, MaterialSpec)> {
     ]
 }
 
+fn placed(m: &CpuMesh, loc: [f32; 3], rot: [f32; 3]) -> CpuMesh {
+    let mut o = CpuMesh::new();
+    o.append_transformed(m, trs_deg(loc, rot, [1.0; 3]));
+    o
+}
+
+/// White shirt with collar and button line, tucked into the waistband when there are `trousers`.
+fn shirt_items(trousers: Option<&str>) -> Vec<(CpuMesh, MaterialSpec)> {
+    let front = -TORSO[1] * 0.5;
+    // Tucked in, the button line ends at the waistband.
+    let low = if trousers.is_some() { 0.095 } else { 0.02 };
+    let mut v = vec![
+        (soft_box(TORSO, 0.0, 0.850, 0.040, [180, 100], crate::vecino::body_folds(0.0)), cloth(SHIRT)),
+        (soft_box([0.27, 0.25], 0.80, 0.895, 0.10, [60, 20], |_, _, _| 0.0), skin()),
+        (placed(&soft_box([0.082, 0.018], low, 0.80, 0.008, [24, 30], |_, _, _| 0.0), [0.0, front - 0.003, 0.0], [0.0; 3]), cloth(SHIRT)),
+    ];
+    // Collar: a band round the neck and two points folded over it.
+    let mut band = CpuMesh::new();
+    band.append_transformed(&torus(0.212, 0.030, 48, 14), trs_deg([0.0, 0.0, 0.862], [0.0; 3], [1.0, 0.88, 1.0]));
+    v.push((band, cloth(SHIRT)));
+    for s in [-1.0_f32, 1.0] {
+        // Closed sheet with real thickness: the points stand off the chest and cast a shadow.
+        let flap = sheet(28, 24, true, |u, w| {
+            let a = u * TAU;
+            let sq = |x: f32, e: f32| x.signum() * x.abs().powf(e);
+            let (across, out) = (0.5 + 0.5 * sq(a.sin(), 0.6), sq(a.cos(), 0.6));
+            // The front edges part as they go down, and each ends in a point.
+            let x = 0.010 + 0.205 * across + 0.062 * w * (1.0 - across);
+            let drop = (0.165 - 0.120 * across) * w;
+            let thick = 0.013 * (1.0 - w.powi(8)).max(0.0).sqrt();
+            Vec3::new(s * x, front - 0.024 - 0.014 * (w * PI * 0.7).sin() + 0.075 * across * across - out * thick, 0.880 - 0.012 * across - drop)
+        });
+        v.push((flap, cloth(SHIRT)));
+    }
+    let mut buttons = CpuMesh::new();
+    for k in 0..4 {
+        buttons.append_transformed(&cylinder(0.016, 0.010, 18), trs_deg([0.0, front - 0.016, 0.175 + 0.155 * k as f32], [90.0, 0.0, 0.0], [1.0; 3]));
+    }
+    v.push((buttons, MaterialSpec::solid(KNIT, 0.0, 0.32).with_clearcoat(0.5)));
+    if let Some(hex) = trousers {
+        v.push((soft_box([TORSO[0] + 0.016, TORSO[1] + 0.016], -0.004, 0.112, 0.044, [140, 16], |_, _, _| 0.0), cloth(hex)));
+    }
+    v
+}
+
+/// Bow tie under the collar.
+fn bow_tie(hex: &str) -> Vec<(CpuMesh, MaterialSpec)> {
+    let y = -TORSO[1] * 0.5 - 0.050;
+    let mut m = CpuMesh::new();
+    for s in [-1.0_f32, 1.0] {
+        let wing = sheet(40, 40, true, |u, v| {
+            let a = u * TAU;
+            let sq = |x: f32, e: f32| x.signum() * x.abs().powf(e);
+            // Pinched at the knot, open at the end.
+            let close = (1.0 - (2.0 * v - 1.0).max(0.0).powi(10)).sqrt();
+            let h = (0.024 + 0.046 * smooth(0.0, 0.85, v)) * close;
+            let t = (0.014 + 0.014 * (v * PI).sin()) * close;
+            let pleat = 0.004 * (a.sin() * 7.0).cos() * (1.0 - v);
+            Vec3::new(s * (0.012 + 0.118 * v), y - sq(a.cos(), 0.8) * (t + pleat), 0.792 + sq(a.sin(), 0.7) * h)
+        });
+        m.append_transformed(&wing, Mat4::IDENTITY);
+    }
+    let knot = placed(&soft_box([0.050, 0.046], 0.764, 0.820, 0.016, [40, 16], |_, _, _| 0.0), [0.0, y - 0.004, 0.0], [0.0; 3]);
+    vec![(m, cloth(hex)), (knot, cloth(hex))]
+}
+
+/// Gold box pinned to the cuff of the beanie, in the space of the head.
+fn badge(fit: f32) -> Vec<(CpuMesh, MaterialSpec)> {
+    let deg = 24.0_f32;
+    let on_cuff = beanie_place(fit) * trs_deg([0.402 * deg.to_radians().sin(), -0.402 * deg.to_radians().cos(), 0.0], [90.0, 0.0, deg], [1.0; 3]);
+    let put = |m: &CpuMesh, mat: MaterialSpec| {
+        let mut o = CpuMesh::new();
+        o.append_transformed(m, on_cuff);
+        (o, mat)
+    };
+    let gold = || MaterialSpec::solid("d9a93a", 0.30, 0.28).with_clearcoat(0.7);
+    let bar = |size: [f32; 2], at: f32| placed(&soft_box(size, 0.010, 0.026, 0.006, [32, 8], |_, _, _| 0.0), [0.0, at, 0.0], [0.0; 3]);
+    let mut letter = bar([0.022, 0.066], 0.0);
+    for at in [-0.030, 0.030] {
+        letter.append_transformed(&bar([0.052, 0.018], at), Mat4::IDENTITY);
+    }
+    vec![
+        put(&soft_box([0.122, 0.122], -0.014, 0.012, 0.022, [60, 10], |_, _, _| 0.0), gold()),
+        put(&soft_box([0.096, 0.096], -0.010, 0.0155, 0.014, [50, 10], |_, _, _| 0.0), MaterialSpec::solid("f6f4ec", 0.0, 0.35)),
+        put(&letter, MaterialSpec::solid(KNIT, 0.0, 0.35)),
+    ]
+}
+
 /// Smooth body part from `z0` to `z1`.
 fn body(size: [f32; 2], z0: f32, z1: f32) -> (CpuMesh, MaterialSpec) {
     (soft_box(size, z0, z1, 0.040, [120, 80], |_, _, _| 0.0), skin())
@@ -609,7 +736,7 @@ pub(crate) fn leg_items(build: Build, side: f32, [trousers, shoes]: [&str; 2]) -
     v
 }
 
-fn skin() -> MaterialSpec {
+pub(crate) fn skin() -> MaterialSpec {
     MaterialSpec::skin("cdd0d3")
 }
 
@@ -642,13 +769,26 @@ pub fn try_build(
     let fit = spec.opts.get("beanie_fit").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
     put(BoneId::Head, vec![(head.head_mesh.clone(), skin()), (front, strands.clone()), (scalp, MaterialSpec::skin("a9a6b6")), (beanie(fit), cloth(KNIT))]);
     put(BoneId::HairSec, vec![(back, strands)]);
+    // Details that go with any outfit: a coloured lock in the fringe and a pin on the beanie.
+    if let Some(hex) = text(spec, "streak") {
+        let mut m = CpuMesh::new();
+        for t in [tuft(9.0, -13.5, [0.340, 0.312], 0.034, 7.0, 0.036), tuft(15.0, 6.0, [0.336, 0.362], 0.030, 6.0, 0.030), tuft(39.0, 50.0, [0.336, 0.240], 0.034, 8.0, 0.030)] {
+            m.append_transformed(&t.mesh(0.610, 0.3), Mat4::IDENTITY);
+        }
+        put(BoneId::Head, vec![(m, MaterialSpec::textured(hex, &hair_tex, 0.0, 0.62).with_surface(surface::SKIN, 1.0, 0.0))]);
+    }
+    if spec.opts.get("badge").and_then(|v| v.as_bool()) == Some(true) {
+        put(BoneId::Head, badge(fit));
+    }
 
-    let dressed = wears_shoes(spec);
+    let outfit = Outfit::of(spec);
     let (mut torso, mut strings) = (Vec::new(), Vec::new());
-    if dressed {
-        torso_items(&mut torso, &mut strings, GREEN);
-    } else {
-        torso.push(body(TORSO, 0.0, 0.855));
+    match outfit {
+        Outfit::Hoodie => torso_items(&mut torso, &mut strings, GREEN),
+        Outfit::Shirt => torso.extend(shirt_items(trousers(spec)).into_iter().chain(text(spec, "tie").map(bow_tie).unwrap_or_default())),
+        Outfit::Plain => torso.push(body(TORSO, 0.0, 0.855)),
+    }
+    if outfit != Outfit::Hoodie {
         torso.extend([-1.0, 1.0].into_iter().flat_map(brace));
     }
     let extra = 0.855 * (BUILD.torso - 1.0);
@@ -660,8 +800,17 @@ pub fn try_build(
         lengthen(&mut v[0].0, zone, extra);
         v
     };
-    let arm = |s: f32| if dressed { arm_items(s, GREEN, skin()) } else { long(body(SLEEVE, -0.830, 0.0), ARM_ZONE, 0.753 * (BUILD.arm - 1.0)) };
-    let leg = |s: f32| if dressed { leg_items(ISCO, s, BLACK) } else { long(body(TROUSER, -0.860, 0.0), LEG_ZONE, ISCO.hip() - 0.86) };
+    let arm = |s: f32| match outfit {
+        Outfit::Hoodie => arm_items(s, GREEN, skin()),
+        Outfit::Shirt => crate::vecino::sleeve(s, true, SHIRT, text(spec, "cuff_color").unwrap_or(SHIRT), &skin()),
+        Outfit::Plain => long(body(SLEEVE, -0.830, 0.0), ARM_ZONE, 0.753 * (BUILD.arm - 1.0)),
+    };
+    let build = Build::of_actor(spec);
+    let leg = |s: f32| match (outfit, trousers(spec)) {
+        (Outfit::Hoodie, _) => leg_items(build, s, BLACK),
+        (Outfit::Shirt, Some(hex)) => leg_items(build, s, [hex, text(spec, "shoes").unwrap_or("f4f3ef")]),
+        _ => long(body(TROUSER, -0.860, 0.0), LEG_ZONE, build.hip() - 0.86),
+    };
     put(BoneId::Torso, torso);
     put(BoneId::ScarfSec, strings);
     put(BoneId::ArmL, arm(-1.0));
@@ -770,7 +919,7 @@ mod tests {
         let mut parts = vec![a, b, c, beanie(1.0), beanie(1.3)];
         let (mut torso, mut strings) = (Vec::new(), Vec::new());
         torso_items(&mut torso, &mut strings, GREEN);
-        parts.extend(torso.into_iter().chain(strings).chain(arm_items(1.0, GREEN, skin())).chain(leg_items(ISCO, -1.0, BLACK)).chain(brace(1.0)).chain([body(TORSO, 0.0, 0.855)]).map(|(m, _)| m));
+        parts.extend(torso.into_iter().chain(strings).chain(arm_items(1.0, GREEN, skin())).chain(leg_items(ISCO, -1.0, BLACK)).chain(brace(1.0)).chain([body(TORSO, 0.0, 0.855)]).chain(shirt_items(Some("26262c"))).chain(bow_tie(KNIT)).chain(badge(1.0)).map(|(m, _)| m));
         for (k, m) in parts.iter().enumerate() {
             assert!(!m.indices.is_empty());
             let mut agree = 0usize;

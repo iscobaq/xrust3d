@@ -1,0 +1,48 @@
+{
+  "about": "Última luz del día: sol bajo y naranja, nubes rosadas y sombras largas. El escenario debe usar `day`.",
+  "params": {
+    "set": {
+      "about": "Escenario donde pasa"
+    },
+    "cuantas": {
+      "about": "Cantidad de nubes, de 0 a 1",
+      "default": 0.5
+    },
+    "cielo": {
+      "about": "Color del cielo",
+      "default": "c9a0c8"
+    },
+    "sol": {
+      "about": "Fuerza del sol",
+      "default": 2.1
+    }
+  },
+  "example": {
+    "use": "atardecer",
+    "set": "Escena"
+  },
+  "adds": {
+    "lights": {
+      "{set}": [
+        [
+          0,
+          {
+            "sky": "{cielo}",
+            "sky_strength": 0.72,
+            "sun": "ffb27a",
+            "sun_energy": "{sol}",
+            "sun_dir": [
+              -0.8,
+              -0.5,
+              0.34
+            ],
+            "ground": "8a6a78",
+            "haze": 0.1,
+            "shadow_reach": 60,
+            "clouds": "{cuantas}"
+          }
+        ]
+      ]
+    }
+  }
+}

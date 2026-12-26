@@ -10,6 +10,9 @@ use xrust3d_core::motion::{ModelPart, PartMaterial, PartShape};
 
 fn part_material(p: &ModelPart) -> MaterialSpec {
     let c = p.color.as_str();
+    if p.shape == PartShape::Grass {
+        return MaterialSpec::blade(c);
+    }
     if p.glow > 0.0 {
         return MaterialSpec::emissive(c, 0.05, 0.25, p.glow as f32);
     }
@@ -29,7 +32,55 @@ fn part_material(p: &ModelPart) -> MaterialSpec {
         PartMaterial::Snow => MaterialSpec::snow(c),
         PartMaterial::Tile => MaterialSpec::tile(c),
         PartMaterial::Skin => MaterialSpec::skin(c),
+        PartMaterial::Turf => MaterialSpec::turf(c),
+        PartMaterial::Dirt => MaterialSpec::dirt(c),
+        PartMaterial::Knit => MaterialSpec::knit(c),
+        PartMaterial::Leaves => MaterialSpec::leaves(c),
+        PartMaterial::Bark => MaterialSpec::bark(c),
     }
+}
+
+/// Bent blades rooted on `z = 0`, thicker in tufts, and a fringe that hangs over the edges of the patch.
+fn grass([w, d, h]: [f32; 3], density: f32) -> CpuMesh {
+    let n = (w * d * density).ceil().max(1.0) as u32;
+    let fringe = ((w + d) * 2.0 * density.sqrt() * 1.6) as u32;
+    let mut m = CpuMesh::new();
+    for i in 0..n + fringe {
+        let r = |k| hash01(0x6A55, i, k);
+        let hanging = i >= n;
+        let (at, turn) = if hanging {
+            // Along one of the four sides, facing out.
+            let t = r(0) * (w + d) * 2.0;
+            let (x, y, a) = if t < w {
+                (t - w * 0.5, -d * 0.5, -0.5)
+            } else if t < w + d {
+                (w * 0.5, t - w - d * 0.5, 0.0)
+            } else if t < w * 2.0 + d {
+                (t - w * 1.5 - d, d * 0.5, 0.5)
+            } else {
+                (-w * 0.5, t - w * 2.0 - d * 1.5, 1.0)
+            };
+            (Vec3::new(x, y, -r(5) * h * 0.35), (a + (r(1) - 0.5) * 0.5) * std::f32::consts::PI)
+        } else {
+            (Vec3::new((r(0) - 0.5) * w, (r(6) - 0.5) * d, 0.0), r(1) * std::f32::consts::TAU)
+        };
+        let tuft = 0.5 + 0.5 * ((at.x * 2.3 + 1.7).sin() * (at.y * 2.9 - 0.6).sin() + (at.x * 0.9 - at.y * 1.3).cos() * 0.6);
+        let tall = h * if hanging { 0.55 + 0.45 * r(2) } else { (0.35 + 0.65 * tuft.clamp(0.0, 1.0)) * (0.6 + 0.4 * r(2)) };
+        let wide = h * (0.11 + 0.07 * r(3));
+        let out = Vec3::new(turn.cos(), turn.sin(), 0.0);
+        let side = Vec3::new(-out.y, out.x, 0.0);
+        // Root, middle and tip of the curve.
+        let (lean, drop) = if hanging { (0.75, -0.35 - 0.5 * r(4)) } else { (0.25 + 0.55 * r(4), 1.0) };
+        let mid = at + out * lean * tall * 0.35 + Vec3::Z * tall * if hanging { 0.16 } else { 0.58 };
+        let tip = at + out * lean * tall + Vec3::Z * tall * drop;
+        let face = (out * 0.35 + Vec3::Z).normalize();
+        let base = m.vertices.len() as u32;
+        for (p, v) in [(at - side * wide, 0.0), (at + side * wide, 0.0), (mid - side * wide * 0.75, 0.55), (mid + side * wide * 0.75, 0.55), (tip, 1.0)] {
+            m.vertices.push(Vertex { pos: p.to_array(), normal: face.to_array(), uv: [r(7), v] });
+        }
+        m.indices.extend([0u32, 1, 2, 1, 3, 2, 2, 3, 4].map(|k| base + k));
+    }
+    m
 }
 
 fn part_mesh(p: &ModelPart) -> CpuMesh {
@@ -58,6 +109,7 @@ fn part_mesh(p: &ModelPart) -> CpuMesh {
             out.append_transformed(&torus(major, tube, segs.max(32), 12), Mat4::from_scale(Vec3::new(1.0, s[1] / s[0], 1.0)));
             out
         }
+        PartShape::Grass => grass(s, p.density.unwrap_or(90.0) as f32),
         PartShape::Glb => unreachable!("los GLB se leen en glb.rs"),
     }
 }
@@ -325,6 +377,18 @@ mod tests {
                 p[0].dot(p[1].cross(p[2])) / 6.0
             })
             .sum()
+    }
+
+    #[test]
+    fn grass_covers_the_patch_and_only_hangs_a_little() {
+        let m = grass([4.0, 2.0, 0.3], 90.0);
+        let blades = m.vertices.len() / 5;
+        assert!(blades >= 720 && blades < 1200, "{blades}");
+        assert_eq!(m.indices.len(), blades * 9);
+        assert!(m.vertices.iter().all(|v| v.pos[0].abs() < 2.4 && v.pos[1].abs() < 1.4 && v.pos[2] > -0.5 && v.pos[2] < 0.35));
+        for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            assert!(m.vertices.iter().any(|v| v.pos[0] * sx > 1.6 && v.pos[1] * sy > 0.7));
+        }
     }
 
     #[test]
