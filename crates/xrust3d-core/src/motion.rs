@@ -59,6 +59,70 @@ pub enum ActionKind {
     Jump,
     LookAround,
     Sigh,
+    // Feelings.
+    Think,
+    Facepalm,
+    Cry,
+    Cheer,
+    Clap,
+    Stomp,
+    Shiver,
+    /// Hands over the head, knees bent.
+    Cover,
+    Stretch,
+    // Hands and manners; they also work while walking.
+    Bow,
+    Salute,
+    /// "Come here".
+    Beckon,
+    Phone,
+    Drink,
+    Type,
+    Hug,
+    Carry,
+    /// Arms overhead, holding something up.
+    Lift,
+    // The whole body.
+    /// On `target` (the middle of the seat), or on an invisible chair.
+    Sit,
+    SitFloor,
+    Lie,
+    Crouch,
+    Crawl,
+    FallBack,
+    FallForward,
+    Climb,
+    Push,
+    Pull,
+    /// Bend, take something from the floor and hold it.
+    PickUp,
+    Throw,
+    Punch,
+    Kick,
+    Dodge,
+    Dance,
+    Groove,
+    Spin,
+    Backflip,
+    Float,
+    Fly,
+}
+
+/// How someone feels, seen in the way they stand and walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mood {
+    Normal,
+    Sad,
+    Happy,
+    Proud,
+    Angry,
+    Scared,
+    Tired,
+    Sneaky,
+    Drunk,
+    Zombie,
+    Hurt,
 }
 
 impl ActionKind {
@@ -88,6 +152,16 @@ pub struct Action<F> {
     pub target: Option<[f64; 3]>,
     #[serde(default = "reps")]
     pub reps: u32,
+    /// Hold the action until this frame. `frames` is then the length of one round of `reps`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<F>,
+}
+
+impl Action<u32> {
+    /// First frame after the action.
+    pub fn end(&self) -> u32 {
+        self.until.unwrap_or(self.at + self.frames)
+    }
 }
 
 impl Action<FrameRef> {
@@ -98,13 +172,19 @@ impl Action<FrameRef> {
         if self.frames < 6 || self.reps == 0 {
             bail!("Acción de '{who}' demasiado corta: usa frames >= 6 y reps >= 1");
         }
+        let at = frame(r, &self.at)?;
+        let until = self.until.as_ref().map(|u| frame(r, u)).transpose()?;
+        if until.is_some_and(|u| u < at + 6) {
+            bail!("La acción de '{who}' que empieza en f{at} acaba demasiado pronto: `until` debe ser al menos f{}", at + 6);
+        }
         Ok(Action {
             kind: self.kind,
-            at: frame(r, &self.at)?,
+            at,
             frames: self.frames,
             side: self.side,
             target: self.target,
             reps: self.reps,
+            until,
         })
     }
 }

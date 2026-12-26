@@ -1,3 +1,4 @@
+mod acting;
 pub mod academy_textures;
 pub mod academy_world;
 pub mod anim;

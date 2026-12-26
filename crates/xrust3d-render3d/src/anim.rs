@@ -282,6 +282,10 @@ pub struct EvalActorPose {
     pub squash: f32,
     /// How much the thighs tuck in under a bent or twisted waist, 0..0.15.
     pub tuck: f32,
+    /// Lying, crawling, falling: rest on whatever touches the floor first, 0..1.
+    pub settle: f32,
+    /// Height of the root on a seat, and how much it counts.
+    pub seat: Option<(f32, f32)>,
 }
 
 /// Actor size at `frame_f`, including the animated `scale` track.
@@ -536,6 +540,8 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
         build: rig::Build::of_actor(spec),
         squash: fluid.as_ref().map_or(0.0, |b| b.squash),
         tuck: fluid.as_ref().map_or(0.0, |b| b.tuck),
+        settle: fluid.as_ref().map_or(0.0, |b| b.settle),
+        seat: fluid.as_ref().and_then(|b| b.seat),
     };
     if spec.rig == Rig::Articulated {
         rig::animate(&mut pose, spec, frame_f, shot_start_f);
@@ -839,6 +845,7 @@ pub(crate) fn test_actor() -> ResolvedActor {
         flat: Vec::new(),
         hat: Vec::new(),
         erase: Vec::new(),
+        mood: Vec::new(),
     }
 }
 

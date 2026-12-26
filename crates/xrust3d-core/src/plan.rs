@@ -1,4 +1,4 @@
-use crate::motion::{
+use crate::motion::{Mood, 
     check_hex, check_model_ref, resolve_track, validate_models, Action, Aura, Bob, Copies, Critter, Facing, Follow, Grow, Label, Lamp, LightKey, Models,
     Pattern, Physics, Rain, Shatter, SwarmMode, SwarmPhase, Target, Track, MAX_BODIES, MAX_COPIES,
 };
@@ -144,6 +144,9 @@ pub struct ActorSpec {
     /// Metres the hat is off the head: a fright makes it jump.
     #[serde(default)]
     pub hat: Track<FrameRef>,
+    /// How they feel from each frame on: it changes the posture and the walk.
+    #[serde(default)]
+    pub mood: Vec<(FrameRef, Mood)>,
 }
 
 fn default_one() -> f64 {
@@ -394,6 +397,8 @@ pub struct ResolvedActor {
     pub hat: Track<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub erase: Track<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mood: Vec<(u32, Mood)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -840,6 +845,11 @@ pub fn compile_plan_spec(
         if flow == 0.0 && a.actions.iter().any(|x| x.kind.is_gesture()) {
             bail!("'{}' usa gestos en `actions`: añade \"flow\": 1 al plan", a.name);
         }
+        if !a.mood.is_empty() && (flow == 0.0 || a.rig == Rig::R6) {
+            bail!("'{}' usa `mood`: añade \"rig\": \"articulated\" al actor y \"flow\": 1 al plan", a.name);
+        }
+        let mut mood = a.mood.iter().map(|(f, m)| Ok((resolver.resolve(f)?.max(0) as u32, *m))).collect::<Result<Vec<_>>>()?;
+        mood.sort_by_key(|m| m.0);
         let actions = a
             .actions
             .iter()
@@ -918,6 +928,7 @@ pub fn compile_plan_spec(
             erase: resolve_track(&resolver, &a.erase)?,
             flat: sketch_track(&resolver, &a.flat, &a.name, "flat")?,
             hat: resolve_track(&resolver, &a.hat)?,
+            mood,
         });
     }
     crate::flow::carry_over_cuts(&mut actors);

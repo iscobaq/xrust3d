@@ -265,6 +265,23 @@ En `ayudas.json`, `"caption": {"style": "cinema", "y": 1400, "scale": 1.25}`. `s
 - **Peso.** Se inclina al arrancar y al frenar, da pasitos al girar, y se estira y se aplasta al saltar.
 - **Nadie es una estatua.** Respira, cambia el peso de pie, mira a los lados y mueve las manos.
 - **Gestos** en `actions`: `talk`, `point` (con `target` señala un punto), `startle`, `laugh`, `nod`, `deny`, `shrug`, `wave`, `jump`, `look_around` y `sigh`. `{"do": "talk", "at": 40, "frames": 60, "side": "R", "reps": 3}`.
+- **Acciones de cuerpo entero**, también en `actions`:
+
+  | Para | `do` |
+  |---|---|
+  | Emociones | `think`, `facepalm`, `cry`, `cheer`, `clap`, `stomp`, `shiver`, `cover` (manos a la cabeza), `stretch` |
+  | Manos (también andando) | `bow`, `salute`, `beckon` (ven aquí), `phone`, `drink`, `type`, `hug`, `carry`, `lift` (algo sobre la cabeza) |
+  | Suelo y asiento | `sit`, `sit_floor`, `lie`, `crouch`, `crawl`, `pick_up` |
+  | Caídas | `fall_back`, `fall_forward`: cae, se queda aturdido y se levanta |
+  | Esfuerzo | `climb`, `push`, `pull`, `throw` |
+  | Pelea | `punch`, `kick`, `dodge`; cada `reps` es un golpe |
+  | Espectáculo | `dance`, `groove`, `spin`, `backflip`, `float`, `fly` |
+
+  - `side` elige el brazo o la pierna que manda. Con `climb`, `crawl` y `fly` el avance lo pone `loc`.
+  - `sit` con `"target": [x, y, z]` lleva la cadera al centro de ese asiento, sea bajo o alto. Sin `target` se sienta en el aire, a la altura de una silla.
+  - `"until": 200` mantiene la acción hasta ese fotograma; `frames` pasa a ser lo que dura una vuelta de `reps`. Se pueden sumar: `sit` con `until` y, encima, `talk`.
+  - Una caída necesita unos 90 fotogramas para verse entera; un golpe, unos 20.
+- **Estados de ánimo.** `"mood": [[0, "sad"], [90, "proud"]]` en el actor cambia cómo está de pie y cómo camina: `normal`, `sad`, `happy`, `proud`, `angry`, `scared`, `tired`, `sneaky`, `drunk`, `zombie`, `hurt`. El cambio tarda medio segundo.
 - **El gesto cruza el corte.** Lo más seguro es un solo actor para toda la escena, con una ventana que cubra todos sus planos. Si hace falta partirlo, pon el mismo `"who": "Isco"` en cada parte.
 - **Cámara que acompaña.** En un plano, `"track": {"actor": "Isco", "amount": 0.85, "lag": 5}`.
 

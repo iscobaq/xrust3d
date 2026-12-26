@@ -6,7 +6,9 @@
 //! a small move the other way before a big one, passing the pose and settling back, head first and
 //! forearms last, and speed that never jumps. Being a pure function of time it needs no state.
 
+use crate::acting::{act, style, Ctx, Gesture, Legs};
 use crate::anim::{name_phase, smootherstep};
+use crate::rig::Build;
 use glam::{Vec2, Vec3};
 use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
@@ -134,29 +136,16 @@ fn span(a: &ResolvedActor, loc: &Keys<3>, frame: f32) -> (f32, f32) {
 
 // ---------- Gestures ----------
 
-#[derive(Clone, Copy, Default)]
-struct Gesture {
-    /// Added to the pose.
-    torso: [f32; 3],
-    head: [f32; 3],
-    hop: f32,
-    crouch: f32,
-    /// Replaces the arm `[L, R]` by this much. Written for a right arm; the left one mirrors it.
-    weight: [f32; 2],
-    arm: [[f32; 3]; 2],
-    elbow: [f32; 2],
-}
-
 /// What a gesture does `t` frames after it starts.
-fn gesture(a: &Action<u32>, t: f32) -> Gesture {
-    let total = a.frames as f32;
+fn gesture(a: &Action<u32>, t: f32, k: &Ctx) -> Gesture {
+    let total = (a.end() - a.at) as f32;
     let mut g = Gesture::default();
     if t <= 0.0 || t >= total {
         return g;
     }
     let ramp = |r: f32| smootherstep(t / r.min(total * 0.35)) * smootherstep((total - t) / (r * 1.4).min(total * 0.4));
     let u = t / total;
-    let beat = TAU * u * a.reps as f32;
+    let beat = TAU * (t / a.frames as f32) * a.reps as f32;
     let (main, other) = if a.side == Side::R { (1, 0) } else { (0, 1) };
     let s = if a.side == Side::R { 1.0 } else { -1.0 };
     let both = |g: &mut Gesture, w: f32, arm: [f32; 3], elbow: f32| (g.weight, g.arm, g.elbow) = ([w; 2], [arm; 2], [elbow; 2]);
@@ -250,16 +239,50 @@ fn gesture(a: &Action<u32>, t: f32) -> Gesture {
             g.arm = [[-9.0 * rise, -10.0 * rise - 2.0, 0.0]; 2];
             g.elbow = [10.0; 2];
         }
+        _ => return act(a, t, total, k),
     }
     g
 }
 
+/// What the actions need to know about whoever does them.
+fn context(a: &ResolvedActor, x: &Action<u32>) -> Ctx {
+    let floor = a.poses.iter().rev().filter(|(f, _)| *f <= x.at).find_map(|(_, p)| p.loc).unwrap_or(a.loc)[2];
+    Ctx { build: Build::of_actor(a), tick: a.fps as f32 / 30.0, seat: x.target.map(|t| ((t[2] - floor) / a.size) as f32) }
+}
+
 /// Height added by gestures and how crouched they leave the body.
-fn hop(a: &ResolvedActor, f: f32) -> (f32, f32) {
-    a.actions.iter().filter(|x| x.kind.is_gesture()).fold((0.0, 0.0), |(h, c), x| {
-        let g = gesture(x, f - x.at as f32);
+fn hop(gestures: &[(&Action<u32>, Ctx)], f: f32) -> (f32, f32) {
+    gestures.iter().fold((0.0, 0.0), |(h, c), (x, k)| {
+        let g = gesture(x, f - x.at as f32, k);
         (h + g.hop, c + g.crouch)
     })
+}
+
+/// Hips, knees and whole-body motion of every action at once, with the seat of whoever sits.
+fn lower(gestures: &[(&Action<u32>, Ctx)], f: f32) -> (Legs, [f32; 2], Option<[f64; 3]>) {
+    let (mut l, mut shake, mut snap, mut seat) = (Legs { stance: true, ..Default::default() }, 0.0_f32, 0.0_f32, None);
+    for (x, k) in gestures {
+        let g = gesture(x, f - x.at as f32, k);
+        (shake, snap) = (shake.max(g.shake), snap.max(g.snap));
+        let g = g.legs;
+        if g.weight > 0.0 {
+            (l.hips, l.knees) = (mix(l.hips, g.hips, g.weight), mix(l.knees, g.knees, g.weight));
+            l.weight = 1.0 - (1.0 - l.weight) * (1.0 - g.weight);
+            l.stance &= g.stance;
+        }
+        l.sag += g.sag;
+        l.pitch += g.pitch;
+        l.roll += g.roll;
+        l.spin += g.spin;
+        l.fwd += g.fwd;
+        l.side += g.side;
+        l.settle = l.settle.max(g.settle);
+        l.pivot = l.pivot.max(g.pivot);
+        if g.seat > l.seat {
+            (l.seat, seat) = (g.seat, x.target);
+        }
+    }
+    (l, [shake, snap], seat)
 }
 
 // ---------- The body ----------
@@ -282,6 +305,10 @@ pub(crate) struct Body {
     pub squash: f32,
     /// How much the thighs tuck in under a bent waist, 0..0.15.
     pub tuck: f32,
+    /// Rests on whatever touches the floor first, 0..1.
+    pub settle: f32,
+    /// Height of the torso origin over a seat, and how much it counts.
+    pub seat: Option<(f32, f32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -312,7 +339,7 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
 
     let (torso, head, arm_l, arm_r) = (keys(a, |p| p.torso), keys(a, |p| p.head), keys(a, |p| p.arm_l), keys(a, |p| p.arm_r));
     let elbows = keys(a, |p| p.elbows);
-    let gestures: Vec<_> = a.actions.iter().filter(|x| x.kind.is_gesture()).collect();
+    let gestures: Vec<(&Action<u32>, Ctx)> = a.actions.iter().filter(|x| x.kind.is_gesture()).map(|x| (x, context(a, x))).collect();
     let was = a.carry.as_ref().filter(|_| a.window.is_some_and(|w| w[0] as f32 == since)).map(|c| {
         let get = |v: Option<[f64; 3]>| v.unwrap_or([0.0; 3]).map(|x| x as f32);
         Upper { torso: get(c.torso), head: get(c.head), arms: [get(c.arm_l), get(c.arm_r)], elbows: c.elbows.unwrap_or([9.0; 2]).map(|x| x as f32) }
@@ -326,8 +353,20 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
             arms: [curve(&arm_l, f, [0.0; 3], span), curve(&arm_r, f, [0.0; 3], span)],
             elbows: curve(&elbows, f, [9.0; 2], span),
         };
-        for x in &gestures {
-            let g = gesture(x, f - x.at as f32);
+        if !a.mood.is_empty() {
+            let m = style(&a.mood, f, tick);
+            p.torso[0] += m.torso;
+            p.head[0] += m.head;
+            for (i, mirror) in [(0, -1.0), (1, 1.0)] {
+                // Busy arms keep the pose they were given.
+                let free = 1.0 - smootherstep((p.arms[i][0].abs() - 14.0) / 30.0);
+                p.arms[i][0] += m.arm * free;
+                p.arms[i][1] += m.open * mirror * free;
+                p.elbows[i] += m.elbow * free;
+            }
+        }
+        for (x, k) in &gestures {
+            let g = gesture(x, f - x.at as f32, k);
             for i in 0..3 {
                 p.torso[i] += g.torso[i];
                 p.head[i] += g.head[i];
@@ -361,10 +400,12 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
     let (lo, hi) = (frame - PAST as f32 * tick, frame + AHEAD as f32 * tick);
     let still = |ks: &[f32]| !ks.iter().any(|k| *k > lo && *k < hi) && !(ks.iter().any(|k| *k <= lo) && ks.iter().any(|k| *k >= hi));
     let times: Vec<f32> = a.poses.iter().filter(|(_, p)| p.torso.or(p.head).or(p.arm_l).or(p.arm_r).is_some() || p.elbows.is_some()).map(|(k, _)| *k as f32).collect();
-    let calm = still(&times) && !gestures.iter().any(|x| (x.at as f32) < hi && (x.at + x.frames) as f32 > lo) && !(carried && frame - since < 24.0 * tick);
+    let calm = still(&times) && !gestures.iter().any(|(x, _)| (x.at as f32) < hi && x.end() as f32 > lo) && !a.mood.iter().any(|m| m.0 as f32 > lo - 16.0 * tick && (m.0 as f32) < hi) && !(carried && frame - since < 24.0 * tick);
 
     let w = weights();
+    let (body, [mut shake, snap], seat) = lower(&gestures, frame);
     let mut p = ask(frame);
+    let raw = p;
     if !calm {
         let samples: [Upper; TAPS] = std::array::from_fn(|i| ask(frame + (i as i32 - PAST) as f32 * tick));
         let sum = |k: &Kernel, get: &dyn Fn(&Upper) -> f32| samples.iter().zip(k).map(|(s, w)| get(s) * w).sum::<f32>();
@@ -378,16 +419,30 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
         for side in 0..2 {
             p.elbows[side] = sum(&w.elbow, &|s| s.elbows[side]);
         }
+        if snap > 0.0 {
+            p = Upper {
+                torso: mix(p.torso, raw.torso, snap),
+                head: mix(p.head, raw.head, snap),
+                arms: std::array::from_fn(|i| mix(p.arms[i], raw.arms[i], snap)),
+                elbows: mix(p.elbows, raw.elbows, snap),
+            };
+        }
     }
     let Upper { mut torso, mut head, arms: [mut arm_l, mut arm_r], mut elbows } = p;
 
     let yaw_at = |f: f32| curve(&yaws, f.clamp(since, edge.max(since)), [a.yaw as f32], span)[0];
     let yaw = if yaws.len() < 2 { yaw_at(frame) } else { w.yaw.iter().enumerate().map(|(i, k)| yaw_at(frame + (i as i32 - PAST) as f32 * tick) * k).sum() };
-    let root_rot = curve(&keys(a, |p| p.root_rot), frame, [0.0; 2], span);
+    let mood = style(&a.mood, frame, tick);
+    shake = shake.max(mood.shake);
+    let mut root_rot = curve(&keys(a, |p| p.root_rot), frame, [0.0; 2], span);
     let mut legs = curve(&keys(a, |p| p.legs), frame, [0.0; 2], span);
     let mut knees = curve(&keys(a, |p| p.knees), frame, [0.0; 2], span);
     let mut loc = place(frame);
     let mut foot_lift = [0.0; 2];
+    if body.pitch != 0.0 || body.roll != 0.0 {
+        root_rot[0] = (root_rot[0] + body.pitch + 180.0).rem_euclid(360.0) - 180.0;
+        root_rot[1] += body.roll;
+    }
 
     let lying = smootherstep((root_rot[0].abs().max(root_rot[1].abs()) - 10.0) / 30.0);
     let up = 1.0 - lying;
@@ -416,8 +471,35 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
     }
 
     // Leaps and landings.
-    let (rise, crouch) = hop(a, frame);
-    loc.z += rise * a.size as f32;
+    let (rise, crouch) = hop(&gestures, frame);
+    let size = a.size as f32;
+    loc.z += rise * size;
+    let still_w = 1.0 - smootherstep(v.length() / 0.5);
+    let hold = body.weight * if body.stance { still_w } else { 1.0 };
+    if hold > 0.0 {
+        (legs, knees) = (mix(legs, body.hips, hold), mix(knees, body.knees, hold));
+    }
+    if body.sag != 0.0 {
+        for i in 0..2 {
+            legs[i] -= body.sag * still_w * 1.02;
+            knees[i] += body.sag * still_w * 2.0;
+        }
+    }
+    let build = Build::of_actor(a);
+    let mut sat = None;
+    if body.pitch != 0.0 || body.roll != 0.0 || body.fwd != 0.0 || body.side != 0.0 || body.seat > 0.0 {
+        // The root turns about the feet; put the hips where the action wants them.
+        let (pitch, roll) = (body.pitch.to_radians(), body.roll.to_radians());
+        let tilt = build.hip() * pitch.sin();
+        let (sin, cos) = (yaw + body.spin).to_radians().sin_cos();
+        let (fwd, side) = ((body.fwd - tilt) * size, (body.side - build.hip() * roll.sin()) * size);
+        let mut to = Vec2::new(sin, -cos) * fwd + Vec2::new(cos, sin) * side;
+        if let Some(t) = seat {
+            to = to.lerp(Vec2::new(t[0] as f32, t[1] as f32) - loc.truncate(), body.seat);
+            sat = Some((t[2] as f32 + (crate::acting::SEAT - build.hip()) * size, body.seat));
+        }
+        loc += to.extend(body.pivot * build.hip() * (1.0 - pitch.cos()) * size);
+    }
     if crouch > 0.0 {
         let deg = 46.0 * crouch.min(1.0);
         for i in 0..2 {
@@ -425,7 +507,7 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
             knees[i] += deg * 2.0;
         }
     }
-    let height = |f: f32| place(f).z + hop(a, f).0;
+    let height = |f: f32| place(f).z + hop(&gestures, f).0;
     let climb = |f: f32| (height(f + 0.5 * tick) - height(f - 0.5 * tick)) * 30.0;
     let mut squash = 0.0;
     if moving || !gestures.is_empty() {
@@ -464,11 +546,24 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
         arm[1] += side * (1.4 + 1.6 * breath) * free;
         elbows[i] = (elbows[i] + (4.0 + 4.0 * wave(0.45, 2.1 + 1.3 * i as f32)) * free).clamp(0.0, 150.0);
     }
+    if mood.sway > 0.0 || mood.drift > 0.0 {
+        let k = up * (1.0 - body.settle);
+        torso[1] += (mood.sway * 0.35 * sway + mood.drift * wave(0.27, 0.9)) * k;
+        torso[0] += mood.drift * 0.6 * wave(0.21, 2.7) * k;
+        head[1] += mood.drift * 1.3 * wave(0.33, 1.4) * k;
+    }
+    if shake > 0.0 {
+        let tremble = |hz: f32, k: f32| (TAU * hz * t + k).sin() * shake;
+        torso[1] += 0.55 * tremble(9.7, 0.0);
+        head[2] += 0.9 * tremble(8.9, 1.0);
+        arm_l[0] += 1.5 * tremble(9.3, 2.0);
+        arm_r[0] += 1.5 * tremble(10.1, 4.0);
+    }
     // The hips go with a twisting chest, or the trousers would show through the hem.
     let hips = (torso[2] * 0.72).clamp(-30.0, 30.0) * up;
     torso[2] -= hips;
     let tuck = ((torso[0].abs() + torso[1].abs() + torso[2].abs() * 1.4 - 1.5) / 14.0).clamp(0.0, 1.0) * 0.15;
-    Body { since, loc, yaw: yaw + hips, root_rot, torso, head, arm_l, arm_r, elbows, legs, knees: knees.map(|k| k.clamp(0.0, 150.0)), foot_lift, squash, tuck }
+    Body { since, loc, yaw: yaw + hips + body.spin, root_rot, torso, head, arm_l, arm_r, elbows, legs, knees: knees.map(|k| k.clamp(0.0, 150.0)), foot_lift, squash, tuck, settle: body.settle, seat: sat }
 }
 
 #[cfg(test)]
@@ -539,12 +634,111 @@ mod tests {
         for kind in [ActionKind::Talk, ActionKind::Point, ActionKind::Startle, ActionKind::Laugh, ActionKind::Nod, ActionKind::Deny, ActionKind::Shrug, ActionKind::Wave, ActionKind::Jump, ActionKind::LookAround, ActionKind::Sigh] {
             let mut a = actor(vec![(0, arm(0.0))]);
             a.flow = 1e-6;
-            a.actions = vec![Action { kind, at: 20, frames: 40, side: Side::R, target: None, reps: 2 }];
+            a.actions = vec![Action { kind, at: 20, frames: 40, side: Side::R, target: None, reps: 2, until: None }];
             let shape = |f: f32| { let b = body(&a, f); [b.torso, b.head, b.arm_r].concat() };
             let rest = shape(2.0);
             let far = |f: f32| shape(f).iter().zip(&rest).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
             assert!((20..60).any(|f| far(f as f32) > 9.0), "{kind:?} does nothing");
             assert!(far(85.0) < 0.7, "{kind:?} leaves the body bent: {}", far(85.0));
+        }
+    }
+
+    const WIDE: [ActionKind; 39] = {
+        use ActionKind::*;
+        [
+            Think, Facepalm, Cry, Cheer, Clap, Stomp, Shiver, Cover, Stretch, Bow, Salute, Beckon, Phone, Drink, Type, Hug, Carry, Lift, Sit, SitFloor, Lie, Crouch, Crawl,
+            FallBack, FallForward, Climb, Push, Pull, PickUp, Throw, Punch, Kick, Dodge, Dance, Groove, Spin, Backflip, Float, Fly,
+        ]
+    };
+
+    /// The three bodies stories use, each doing `kind` for 60 frames from frame 20.
+    fn doing(kind: ActionKind, body: &str, target: Option<[f64; 3]>) -> ResolvedActor {
+        let mut a = actor(vec![(0, arm(0.0))]);
+        a.flow = 1e-6;
+        a.window = Some([0, 140]);
+        if body != "classic" {
+            a.kind = crate::isco::KIND.into();
+            a.opts.insert("body".into(), body.into());
+        }
+        a.actions = vec![Action { kind, at: 20, frames: 60, side: Side::R, target, reps: 2, until: None }];
+        a
+    }
+
+    #[test]
+    fn whole_body_actions_move_smoothly_stay_above_the_floor_and_end_where_they_began() {
+        use crate::anim::eval_actor_pose_ik;
+        let mut wrong = std::collections::BTreeMap::new();
+        for kind in WIDE {
+            for name in ["classic", "", "bloque"] {
+                let a = doing(kind, name, None);
+                let bones = |f: f32| {
+                    let b = crate::cast::compute_bones(Vec3::ZERO, &eval_actor_pose_ik(&a, &[], f, 0.0, true), Default::default());
+                    [b.torso, b.head, b.palm_l, b.palm_r, b.shin_l, b.shin_r]
+                };
+                let (first, last) = (bones(4.0), bones(120.0));
+                let mut farthest = 0.0_f32;
+                for i in 0..6 {
+                    let d = first[i].w_axis.distance(last[i].w_axis);
+                    if d > 0.03 { wrong.insert(format!("{kind:?} {name}: part {i} does not return"), d); }
+                }
+                let mut before = bones(18.0);
+                for step in 1..=140 {
+                    let f = 18.0 + step as f32 * 0.5;
+                    let now = bones(f);
+                    for i in 0..6 {
+                        let d = now[i].w_axis.distance(before[i].w_axis);
+                        if d > if matches!(kind, ActionKind::Backflip | ActionKind::Throw | ActionKind::Punch) { 0.42 } else { 0.30 } { wrong.insert(format!("{kind:?} {name}: part {i} jumps at {f}"), d); }
+                        farthest = farthest.max(now[i].w_axis.distance(first[i].w_axis));
+                    }
+                    for (i, z) in [(0, 0.10), (1, 0.05)] {
+                        if now[i].w_axis.z < z { wrong.insert(format!("{kind:?} {name}: part {i} sinks at {f}"), now[i].w_axis.z); }
+                    }
+                    before = now;
+                }
+                if farthest < 0.18 { wrong.insert(format!("{kind:?} {name} hardly moves"), farthest); }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn sitting_lands_on_the_seat_and_holds_until_told() {
+        use crate::anim::eval_actor_pose_ik;
+        for seat in [0.2, 0.45, 0.8] {
+            let mut a = doing(ActionKind::Sit, "bloque", Some([0.0, 0.5, seat]));
+            a.actions[0].until = Some(110);
+            for f in [45.0, 90.0] {
+                let p = eval_actor_pose_ik(&a, &[], f, 0.0, true);
+                let hips = crate::cast::compute_bones(Vec3::ZERO, &p, Default::default()).torso.w_axis;
+                assert!((hips.y - 0.5).abs() < 0.02 && (hips.z - seat as f32 - crate::acting::SEAT).abs() < 0.02, "seat {seat}: hips at {hips:?} in f{f}");
+            }
+        }
+    }
+
+    #[test]
+    fn moods_change_the_walk_without_sinking_the_feet() {
+        use crate::anim::eval_actor_pose_ik;
+        use xrust3d_core::motion::Mood;
+        let walk = |mood: Vec<(u32, Mood)>| {
+            let mut a = actor(vec![]);
+            a.kind = crate::isco::KIND.into();
+            a.opts.insert("body".into(), "bloque".into());
+            a.poses = [(0, 0.0), (90, -3.6)].map(|(f, y)| (f, ActorPose { loc: Some([0.0, y, 0.0]), ..Default::default() })).to_vec();
+            a.mood = mood;
+            a
+        };
+        let shape = |a: &ResolvedActor| (20..80).map(|f| { let p = eval_actor_pose_ik(a, &[], f as f32, 0.0, true); p.torso[0] + p.head[0] + p.arm_r[0] + p.knees[0] + p.elbows[1] }).collect::<Vec<f32>>();
+        let plain = shape(&walk(vec![]));
+        assert_eq!(plain, shape(&walk(vec![(0, Mood::Normal)])));
+        for m in [Mood::Sad, Mood::Happy, Mood::Proud, Mood::Angry, Mood::Scared, Mood::Tired, Mood::Sneaky, Mood::Drunk, Mood::Zombie, Mood::Hurt] {
+            let a = walk(vec![(0, m)]);
+            let apart = shape(&a).iter().zip(&plain).map(|(x, y)| (x - y).abs()).sum::<f32>() / 60.0;
+            assert!(apart > 8.0, "{m:?} looks like the plain walk: {apart}");
+            for f in 20..80 {
+                let b = crate::cast::compute_bones(Vec3::ZERO, &eval_actor_pose_ik(&a, &[], f as f32, 0.0, true), Default::default());
+                let low = [b.shin_l, b.shin_r].iter().flat_map(|s| [-0.225, 0.225].map(|y| s.transform_point3(Vec3::new(0.0, y, -0.44 * 1.125)).z)).fold(f32::MAX, f32::min);
+                assert!(low > -0.03 && low < 0.09, "{m:?}: lowest foot at {low} in f{f}");
+            }
         }
     }
 }

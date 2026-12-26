@@ -4,6 +4,7 @@
 //! so older episodes render exactly as before. Leg angles follow the engine convention
 //! (positive = backwards), arm pitch is negative forwards, and flexion is always positive.
 
+use crate::acting::style;
 use crate::anim::{eval_pose_vec2, eval_spline_vec3, name_phase, smootherstep, EvalActorPose};
 use crate::cast::{BoneId, BuiltActor, MeshPiece};
 use crate::ik::stage_ground_height;
@@ -336,7 +337,7 @@ pub fn solve_arm(target: Vec3, is_right: bool, lower: f32) -> ([f32; 3], f32) {
 
 /// Hip and knee angles (degrees) that put the middle of the sole `forward` metres ahead of the
 /// hip and `down` below it.
-fn solve_leg(forward: f32, down: f32) -> (f32, f32) {
+pub(crate) fn solve_leg(forward: f32, down: f32) -> (f32, f32) {
     let d = forward.hypot(down).clamp(0.24, HIP - 0.002);
     let line = (-forward).atan2(down);
     let inner = ((THIGH * THIGH + d * d - SHIN * SHIN) / (2.0 * THIGH * d)).clamp(-1.0, 1.0).acos();
@@ -381,6 +382,9 @@ struct Gait {
     along: f32,
     /// Square body: runs upright on a straight supporting leg, with a small hop between steps.
     block: bool,
+    /// Length of the steps next to a neutral walk, and extra knee on the leg that swings.
+    stride: f32,
+    lift: f32,
 }
 
 /// Length of a full two-step cycle relative to body size. The square body takes shorter, quicker steps.
@@ -404,6 +408,8 @@ fn gait(spec: &ResolvedActor, frame: f32, shot_start: f32, yaw: f32, size: f32) 
     let block = crate::unido::wants(spec) == Joints::Block;
 
     // The stride opens with speed, so count steps along the path instead of dividing by one length.
+    let tick = spec.fps as f32 / 30.0;
+    let stride = |f: f32| if spec.mood.is_empty() { 1.0 } else { style(&spec.mood, f, tick).stride };
     let mut phase = name_phase(&spec.name) / TAU;
     let mut f = shot_start;
     let mut prev = at(f);
@@ -412,7 +418,7 @@ fn gait(spec: &ResolvedActor, frame: f32, shot_start: f32, yaw: f32, size: f32) 
         let cur = at(f + step);
         let v = unit_speed(cur - prev, step);
         if v < 14.0 {
-            phase += (cur - prev).length() / size / cycle_length(run_of(v), block);
+            phase += (cur - prev).length() / size / (cycle_length(run_of(v), block) * stride(f + step));
         }
         prev = cur;
         f += step;
@@ -426,13 +432,13 @@ fn gait(spec: &ResolvedActor, frame: f32, shot_start: f32, yaw: f32, size: f32) 
         return None;
     }
     let facing = Vec2::new(yaw.to_radians().sin(), -yaw.to_radians().cos());
-    Some(Gait { phase, weight: smootherstep((v - 0.12) / 0.75), run: run_of(v), along: d.normalize_or_zero().dot(facing), block })
+    Some(Gait { phase, weight: smootherstep((v - 0.12) / 0.75), run: run_of(v), along: d.normalize_or_zero().dot(facing), block, stride: stride(frame), lift: if spec.mood.is_empty() { 0.0 } else { style(&spec.mood, frame, tick).knee } })
 }
 
 /// One leg of the cycle: planted and moving back with the ground, then lifted through.
 fn gait_leg(phase: f32, g: &Gait, pelvis: f32, shoe: (f32, f32)) -> (f32, f32) {
     let stance = 0.60 - 0.24 * g.run;
-    let half = cycle_length(g.run, false) * stance * 0.5;
+    let half = cycle_length(g.run, false) * g.stride * stance * 0.5;
     let p = phase.rem_euclid(1.0);
     let (fwd, lift) = if p < stance {
         (half * (1.0 - 2.0 * p / stance), 0.0)
@@ -472,9 +478,9 @@ const STANCE: f32 = 0.60;
 /// One leg of a walk. The planted leg stays straight and rolls over the shoe; only the leg that
 /// swings through bends. Keeping the sole flat instead would need a permanent crouch, because
 /// the ankles are rigid. `ground` sets the height of the body.
-fn walk_leg(phase: f32, along: f32, shoe: (f32, f32)) -> (f32, f32) {
+fn walk_leg(phase: f32, along: f32, (stride, lift): (f32, f32), shoe: (f32, f32)) -> (f32, f32) {
     let stance = STANCE;
-    let half = cycle_length(0.0, false) * stance * 0.5;
+    let half = cycle_length(0.0, false) * stride * stance * 0.5;
     let p = phase.rem_euclid(1.0);
     if p < stance {
         return (rolling_hip(half * (1.0 - 2.0 * p / stance) * along, shoe), 0.0);
@@ -482,7 +488,7 @@ fn walk_leg(phase: f32, along: f32, shoe: (f32, f32)) -> (f32, f32) {
     let u = (p - stance) / (1.0 - stance);
     let (back, front) = (rolling_hip(-half * along, shoe), rolling_hip(half * along, shoe));
     // Long shoes need more knee so the tip does not scrape.
-    let most = 40.0 + ((shoe.0 - 0.152) * 120.0).clamp(0.0, 14.0);
+    let most = 40.0 + ((shoe.0 - 0.152) * 120.0).clamp(0.0, 14.0) + lift;
     let bend = (PI * u.powf(0.70)).sin().max(0.0).powf(1.5);
     let knee = most * bend;
     let lead = 10.0 * (PI * u).sin().max(0.0).powf(1.2);
@@ -493,8 +499,8 @@ fn walk_leg(phase: f32, along: f32, shoe: (f32, f32)) -> (f32, f32) {
 const BLOCK_STANCE: f32 = 0.38;
 
 /// One leg of the upright run of the square body: like a walk with a longer swing, so the hips never sink.
-fn block_run_leg(phase: f32, along: f32, shoe: (f32, f32)) -> (f32, f32) {
-    let half = cycle_length(1.0, true) * BLOCK_STANCE * 0.5;
+fn block_run_leg(phase: f32, along: f32, stride: f32, shoe: (f32, f32)) -> (f32, f32) {
+    let half = cycle_length(1.0, true) * stride * BLOCK_STANCE * 0.5;
     let p = phase.rem_euclid(1.0);
     if p < BLOCK_STANCE {
         return (rolling_hip(half * (1.0 - 2.0 * p / BLOCK_STANCE) * along, shoe), 0.0);
@@ -527,14 +533,15 @@ pub fn animate(p: &mut EvalActorPose, spec: &ResolvedActor, frame: f32, shot_sta
     let keyed = p.legs.iter().chain(&p.knees).fold(0.0_f32, |m, v| m.max(v.abs()));
     let free = upright * (1.0 - smootherstep((keyed - 3.0) / 12.0)) * (1.0 - smootherstep((p.loc.z.abs() - 0.03) / 0.2)) * (1.0 - down);
 
+    let mood = (!spec.mood.is_empty()).then(|| style(&spec.mood, frame, spec.fps as f32 / 30.0));
     if let Some(g) = gait(spec, frame, shot_start, p.yaw, p.size * leg).filter(|g| g.weight * free > 1e-3) {
         let w = g.weight * free;
         // Running sinks into the standing leg and springs off it; walking height comes from `ground`.
         let bob = (2.0 * TAU * (g.phase - 0.30 + 0.12 * g.run)).cos();
         let pelvis = HIP - 0.060 - 0.035 * g.run - bob * (0.014 + 0.030 * g.run);
         for (i, off) in [0.0, 0.5].into_iter().enumerate() {
-            let walk = walk_leg(g.phase + off, g.along, shoe);
-            let run = if g.block { block_run_leg(g.phase + off, g.along, shoe) } else { gait_leg(g.phase + off, &g, pelvis, shoe) };
+            let walk = walk_leg(g.phase + off, g.along, (g.stride, g.lift), shoe);
+            let run = if g.block { block_run_leg(g.phase + off, g.along, g.stride, shoe) } else { gait_leg(g.phase + off, &g, pelvis, shoe) };
             let hip = walk.0 + (run.0 - walk.0) * g.run;
             let knee = walk.1 + (run.1 - walk.1) * g.run;
             p.legs[i] += (hip - p.legs[i]) * w;
@@ -558,6 +565,7 @@ pub fn animate(p: &mut EvalActorPose, spec: &ResolvedActor, frame: f32, shot_sta
         p.gait = w;
 
         let swing = (TAU * (g.phase - 0.03)).cos() * g.along;
+        let loose = mood.map_or(1.0, |m| m.swing);
         p.torso[0] += if g.block { 1.0 + 3.0 * g.run } else { 3.0 + 9.0 * g.run } * g.along.max(0.0) * w;
         p.torso[1] += (TAU * (g.phase - 0.3)).cos() * 1.8 * w;
         p.torso[2] -= (5.0 + 5.0 * g.run) * swing * w;
@@ -567,10 +575,28 @@ pub fn animate(p: &mut EvalActorPose, spec: &ResolvedActor, frame: f32, shot_sta
             let arm = if i == 0 { &mut p.arm_l } else { &mut p.arm_r };
             let arm_free = smootherstep((58.0 - arm[0].abs()) / 30.0) * w;
             let forward = -sign * swing;
-            arm[0] += arm_free * (sign * swing * (24.0 + 20.0 * g.run) + 6.0 * g.run);
+            arm[0] += arm_free * (sign * swing * (24.0 + 20.0 * g.run) * loose + 6.0 * g.run);
             if !keyed_elbows {
                 p.elbows[i] += arm_free * (6.0 + 66.0 * g.run + forward * (7.0 + 12.0 * g.run));
             }
+        }
+        if let Some(m) = mood {
+            let side = (TAU * (g.phase - 0.3)).cos();
+            p.torso[1] += m.sway * side * w;
+            p.head[1] -= m.sway * 0.7 * side * w;
+            p.loc.z += m.bounce * (0.5 - 0.5 * (2.0 * TAU * (g.phase - 0.3)).cos()) * w * p.size;
+            // The bad leg takes the weight for a moment only, and the body drops over it.
+            let bad = smootherstep((TAU * (g.phase - 0.05)).sin() * 1.4) * m.limp * w;
+            p.torso[1] -= 8.0 * bad;
+            p.torso[0] += 5.0 * bad;
+            p.legs[0] -= 13.0 * bad;
+            p.knees[0] += 24.0 * bad;
+        }
+    }
+    if let Some(m) = mood {
+        for i in 0..2 {
+            p.legs[i] -= m.sag * 1.02 * free;
+            p.knees[i] += m.sag * 2.0 * free;
         }
     }
 
@@ -588,6 +614,45 @@ pub fn animate(p: &mut EvalActorPose, spec: &ResolvedActor, frame: f32, shot_sta
 /// Rest the lowest point of the body on the floor. `loc.z` then means height above the ground.
 pub fn ground(p: &mut EvalActorPose, spec: &ResolvedActor, stage: &[String]) {
     let w = 1.0 - smootherstep((p.root_rot[0].abs().max(p.root_rot[1].abs()) - 12.0) / 25.0);
+    let before = p.loc.z;
+    let rest = (p.settle > 0.0).then(|| before - lowest(p, spec) + stage_ground_height(stage, p.loc.x, p.loc.y));
+    stand(p, spec, stage, w);
+    if let Some(z) = rest {
+        p.loc.z += (z - p.loc.z) * p.settle;
+    }
+    if let Some((z, k)) = p.seat {
+        p.loc.z += (z + before - p.loc.z) * k;
+    }
+}
+
+/// Lowest point of the whole body, measured from its root.
+fn lowest(p: &EvalActorPose, spec: &ResolvedActor) -> f32 {
+    let b = crate::cast::compute_bones(-p.loc, p, Default::default());
+    let k = p.build;
+    let (toe, heel) = shoe(spec);
+    let mut low = f32::MAX;
+    let mut touch = |m: &Mat4, v: Vec3| low = low.min(m.transform_point3(v).z);
+    for x in [-1.0, 1.0] {
+        for y in [-0.21, 0.21] {
+            touch(&b.torso, Vec3::new(0.42 * x, y, 0.04));
+            touch(&b.torso, Vec3::new(0.42 * x, y, 0.82 * k.torso));
+            touch(&b.head, Vec3::new(0.24 * x, y * 1.25, 0.10));
+            touch(&b.head, Vec3::new(0.24 * x, y * 1.25, 0.50));
+        }
+    }
+    for (thigh, shin) in [(&b.leg_l, &b.shin_l), (&b.leg_r, &b.shin_r)] {
+        for y in [-toe, heel] {
+            touch(shin, Vec3::new(0.0, y, -SHIN * k.leg));
+        }
+        for y in [-0.20, 0.20] {
+            touch(thigh, Vec3::new(0.0, y, -0.02));
+            touch(shin, Vec3::new(0.0, y, 0.0));
+        }
+    }
+    low
+}
+
+fn stand(p: &mut EvalActorPose, spec: &ResolvedActor, stage: &[String], w: f32) {
     if w <= 0.0 {
         return;
     }
@@ -618,7 +683,7 @@ fn action_weight(spec: &ResolvedActor, frame: f32, kind: ActionKind, side: Optio
         .iter()
         .filter(|a| a.kind == kind && side.is_none_or(|s| s == a.side))
         .map(|a| {
-            let (t0, t1) = (a.at as f32, (a.at + a.frames) as f32);
+            let (t0, t1) = (a.at as f32, a.end() as f32);
             let r = ramp.min((t1 - t0) * 0.45);
             smootherstep((frame - t0) / r) * smootherstep((t1 - frame) / r)
         })
@@ -724,7 +789,7 @@ pub fn hands(p: &mut EvalActorPose, spec: &ResolvedActor, frame: f32) {
         }
     }
     for a in spec.actions.iter().filter(|a| a.kind == ActionKind::Knock) {
-        let (t0, t1) = (a.at as f32, (a.at + a.frames) as f32);
+        let (t0, t1) = (a.at as f32, a.end() as f32);
         let Some(target) = a.target.filter(|_| frame > t0 && frame < t1) else { continue };
         let ramp = 8.0_f32.min((t1 - t0) * 0.3);
         let w = smootherstep((frame - t0) / ramp) * smootherstep((t1 - frame) / ramp);
@@ -876,13 +941,13 @@ mod tests {
         a.rig = Rig::Articulated;
         a.size = 0.8;
         let door = Vec3::new(0.35, -0.62, 1.35);
-        a.actions = vec![Action { kind: ActionKind::Knock, at: 0, frames: 60, side: Side::R, target: Some([0.35, -0.62, 1.35]), reps: 3 }];
+        a.actions = vec![Action { kind: ActionKind::Knock, at: 0, frames: 60, side: Side::R, target: Some([0.35, -0.62, 1.35]), reps: 3, until: None }];
         let closest = (0..240)
             .map(|i| bones_at(&a, i as f32 * 0.25).forearm_r.transform_point3(Vec3::new(0.0, 0.0, -KNUCKLES)).distance(door))
             .fold(f32::MAX, f32::min);
         assert!(closest < 0.02, "knuckles stay {closest} m away");
 
-        a.actions = vec![Action { kind: ActionKind::Kneel, at: 0, frames: 60, side: Side::L, target: None, reps: 1 }];
+        a.actions = vec![Action { kind: ActionKind::Kneel, at: 0, frames: 60, side: Side::L, target: None, reps: 1, until: None }];
         let b = bones_at(&a, 30.0);
         let knee = b.shin_l.transform_point3(Vec3::ZERO).z / 0.8 - KNEE_RADIUS;
         let foot = sole_corners(b.shin_r, &a)[0].z;

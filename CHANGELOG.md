@@ -22,6 +22,8 @@
 - **Animals.** Props of kind `critter`: a dog or a cat that walks, gallops, looks at people and plays twelve moods, with ears, tail and tongue that follow by inertia.
 - **Split-flap boards.** `"style": "flap"` on a label turns each letter card by card.
 - **Phrase captions.** `"caption": {"style": "frase"}` shows two to four words at once, each in its own colour, on one line or two.
+- **39 whole-body actions.** Sit on any seat, lie, crawl, fall and get up, climb, push, throw, punch, kick, dance, backflip, fly, cry, hug, carry and more, in `actions`. `until` holds one as long as needed.
+- **Moods.** `mood` on an actor changes posture and walk: sad, happy, proud, angry, scared, tired, sneaky, drunk, zombie or hurt.
 - **`hat`** on an actor lifts the hat off the head.
 - **`xrust3d fluidez`** counts the kinds of framing and points at four shots in a row framed the same way.
 - Presets `billetes`, `mascota`, `tablero` and `luz_suave`.
