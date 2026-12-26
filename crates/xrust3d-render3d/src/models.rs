@@ -13,6 +13,14 @@ fn part_material(p: &ModelPart) -> MaterialSpec {
     if p.shape == PartShape::Grass {
         return MaterialSpec::blade(c);
     }
+    if p.shape == PartShape::Sheet {
+        let mut m = MaterialSpec::solid(c, 0.0, 0.78);
+        m.texture = p.file.as_ref().map(|_| print_key(p));
+        if p.glow > 0.0 {
+            m.emissive = MaterialSpec::emissive(c, 0.0, 0.78, p.glow as f32).emissive;
+        }
+        return m;
+    }
     if p.glow > 0.0 {
         return MaterialSpec::emissive(c, 0.05, 0.25, p.glow as f32);
     }
@@ -83,6 +91,57 @@ fn grass([w, d, h]: [f32; 3], density: f32) -> CpuMesh {
     m
 }
 
+/// Name of the picture printed on a sheet; the same drawing is painted again for another proportion.
+pub fn print_key(p: &ModelPart) -> String {
+    format!("print:{}:{:.3}", p.file.as_deref().unwrap_or_default(), p.size[1] / p.size[0])
+}
+
+/// Paper lying on the floor, with enough points to bend and its print on both sides.
+fn sheet([w, d, thick]: [f32; 3], curl: f32) -> CpuMesh {
+    let long = w.max(d);
+    let steps = |v: f32| ((v / long * 14.0).ceil() as u32).clamp(4, 14);
+    let (nx, ny) = (steps(w), steps(d));
+    let bend = curl.to_radians() / w;
+    let spot = |x: f32, y: f32, up: f32| {
+        if bend.abs() < 1e-4 {
+            return (Vec3::new(x, y, up), Vec3::Z);
+        }
+        let (a, r) = (x * bend, 1.0 / bend);
+        (Vec3::new(a.sin() * (r - up), y, r - a.cos() * (r - up)), Vec3::new(-a.sin(), 0.0, a.cos()))
+    };
+    let mut m = CpuMesh::new();
+    for side in [1.0f32, -1.0] {
+        let base = m.vertices.len() as u32;
+        for j in 0..=ny {
+            for i in 0..=nx {
+                let (u, v) = (i as f32 / nx as f32, j as f32 / ny as f32);
+                let (pos, n) = spot((u - 0.5) * w, (v - 0.5) * d, side * thick * 0.5);
+                m.vertices.push(Vertex { pos: pos.to_array(), normal: (n * side).to_array(), uv: [if side > 0.0 { u } else { 1.0 - u }, 1.0 - v] });
+            }
+        }
+        for j in 0..ny {
+            for i in 0..nx {
+                let a = base + j * (nx + 1) + i;
+                let (b, c, e) = (a + 1, a + nx + 2, a + nx + 1);
+                m.indices.extend(if side > 0.0 { [a, b, c, a, c, e] } else { [a, c, b, a, e, c] });
+            }
+        }
+    }
+    // The rim, so the edge is not a gap.
+    let rim: Vec<(f32, f32)> = (0..nx).map(|i| (i, 0)).chain((0..ny).map(|j| (nx, j))).chain((0..nx).map(|i| (nx - i, ny))).chain((0..ny).map(|j| (0, ny - j)))
+        .map(|(i, j)| (((i as f32 / nx as f32) - 0.5) * w, ((j as f32 / ny as f32) - 0.5) * d)).collect();
+    for (k, a) in rim.iter().enumerate() {
+        let b = rim[(k + 1) % rim.len()];
+        let out = Vec3::new(b.1 - a.1, a.0 - b.0, 0.0).normalize_or(Vec3::X);
+        let base = m.vertices.len() as u32;
+        for (q, up) in [(*a, -0.5), (b, -0.5), (b, 0.5), (*a, 0.5)] {
+            m.vertices.push(Vertex { pos: spot(q.0, q.1, up * thick).0.to_array(), normal: out.to_array(), uv: [q.0 / w + 0.5, 0.5 - q.1 / d] });
+        }
+        m.indices.extend([0u32, 1, 2, 0, 2, 3].map(|i| base + i));
+    }
+    m
+}
+
 fn part_mesh(p: &ModelPart) -> CpuMesh {
     let s = p.size.map(|v| v as f32);
     let unit = |m: CpuMesh| {
@@ -110,6 +169,7 @@ fn part_mesh(p: &ModelPart) -> CpuMesh {
             out
         }
         PartShape::Grass => grass(s, p.density.unwrap_or(90.0) as f32),
+        PartShape::Sheet => sheet(s, p.curl as f32),
         PartShape::Glb => unreachable!("los GLB se leen en glb.rs"),
     }
 }
@@ -138,14 +198,14 @@ fn glb_pieces(p: &ModelPart) -> Vec<MeshPiece> {
 }
 
 /// Return any animated GLB parts (`(clip, local_trs * scale_mat)`) referenced by `parts`.
-pub fn animated_glb_parts(parts: &[ModelPart]) -> Vec<(std::sync::Arc<crate::glb::AnimatedGlb>, Mat4)> {
+pub fn animated_glb_parts(parts: &[ModelPart]) -> anyhow::Result<Vec<(crate::glb::Playback, Mat4)>> {
     parts
         .iter()
         .filter(|p| p.shape == PartShape::Glb)
         .filter_map(|p| {
             let clip = crate::glb::animated(p.file.as_deref()?)?;
             let m = trs_deg(p.loc.map(|v| v as f32), p.rot.map(|v| v as f32), [1.0; 3]) * glb_scale_mat(p);
-            Some((clip, m))
+            Some(crate::glb::Playback::new(clip, &p.playback).map(|play| (play, m)))
         })
         .collect()
 }
@@ -247,7 +307,7 @@ fn components(mesh: &CpuMesh) -> Vec<CpuMesh> {
 }
 
 /// Keep the side of a convex solid where `n·p <= d` and close the cut.
-fn cut_solid(mesh: &CpuMesh, n: Vec3, d: f32) -> CpuMesh {
+pub(crate) fn cut_solid(mesh: &CpuMesh, n: Vec3, d: f32) -> CpuMesh {
     let dist = |v: &Vertex| d - n.dot(Vec3::from(v.pos));
     let mut out = CpuMesh::new();
     let mut rim: Vec<Vec3> = Vec::new();
@@ -389,6 +449,17 @@ mod tests {
         for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
             assert!(m.vertices.iter().any(|v| v.pos[0] * sx > 1.6 && v.pos[1] * sy > 0.7));
         }
+    }
+
+    #[test]
+    fn a_sheet_keeps_its_length_when_it_curls() {
+        let (flat, curled) = (sheet([1.0, 0.5, 0.004], 0.0), sheet([1.0, 0.5, 0.004], 90.0));
+        let span = |m: &CpuMesh, k: usize| m.vertices.iter().map(|v| v.pos[k]).fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(x), b.max(x)));
+        let (x0, x1) = span(&flat, 0);
+        assert!((x1 - x0 - 1.0).abs() < 0.01);
+        // A quarter of a circle one metre long: chord 0.9003, sagitta 0.1865.
+        let ((x0, x1), (z0, z1)) = (span(&curled, 0), span(&curled, 2));
+        assert!((x1 - x0 - 0.900).abs() < 0.02 && (z1 - z0 - 0.187).abs() < 0.02, "{} {}", x1 - x0, z1 - z0);
     }
 
     #[test]

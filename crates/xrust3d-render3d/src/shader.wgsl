@@ -30,8 +30,8 @@ struct CameraUniform {
     fog_params: vec4<f32>,     // x = fog_start, y = fog_density, z = max_fog, w = contact_count
     v38_flags: vec4<f32>,      // x = gi_str, y = vol_str, z = ssr_str, w = taa_alpha
     style: vec4<f32>,          // x = clear daytime sky, y = storm, z = clear air (1 - haze), w = cinema night (0..1)
-    air: vec4<f32>,            // x = puffy clouds (0..1), y = height of the sea of clouds, z = there is a sea
-    bank: vec4<f32>,           // wall of fog: x = y where it starts, y = height of its top, z = thickness (0 = none)
+    air: vec4<f32>,            // x = puffy clouds (0..1), y = height of the sea of clouds, z = there is a sea, w = height of the picture in pixels
+    bank: vec4<f32>,           // wall of fog: x = y where it starts, y = height of its top, z = thickness (0 = none); w = soft light (0..1)
 };
 
 struct PointLight {
@@ -55,7 +55,8 @@ struct DrawUniform {
     pbr: vec4<f32>,            // x = roughness, y = metallic, z = tex_mode (0..3), w = alpha_mode (0=opaque, 1=decal, 2=transparent)
     surface_fx: vec4<f32>,     // x = surface_id (0..14), y = detail_scale, z = wetness, w = clearcoat
     pbr2: vec4<f32>,           // x = use_normal_tex, y = normal_scale, z = use_orm_tex, w = alpha_cutoff
-    look: vec4<f32>,           // x = realistic material (brings its own PBR maps), y = celestial body
+    look: vec4<f32>,           // x = realistic material (brings its own PBR maps), y = celestial body, z = share turned into crayon,
+                               // w = share already drawn (crayon) or belongs to a character
 };
 
 @group(0) @binding(0) var<uniform> cam: CameraUniform;
@@ -108,8 +109,32 @@ struct ShadowOut {
     @builtin(position) pos: vec4<f32>,
 };
 
+// Paper giving way (objects.rs): curvature across and along, ripple, phase; waves per metre apart.
+fn can_bend() -> bool {
+    return dot(abs(draw_u.normal_mat[3].xyz), vec3<f32>(1.0)) > 0.0;
+}
+
+fn arc(s: f32, k: f32) -> vec2<f32> {
+    if abs(k) < 1e-3 {
+        return vec2<f32>(s, 0.5 * k * s * s);
+    }
+    return vec2<f32>(sin(k * s) / k, (1.0 - cos(k * s)) / k);
+}
+
+fn bent(p: vec3<f32>) -> vec3<f32> {
+    let b = draw_u.normal_mat[3];
+    let x = arc(p.x, b.x);
+    let y = arc(p.y, b.y);
+    let w = draw_u.normal_mat[2].w;
+    return vec3<f32>(x.x, y.x, p.z + x.y + y.y + b.z * sin(p.x * w + p.y * w * 0.6 + b.w));
+}
+
 fn shadow_pos(p: vec3<f32>) -> vec4<f32> {
-    let world_p = draw_u.model * vec4<f32>(p, 1.0);
+    var q0 = p;
+    if can_bend() {
+        q0 = bent(p);
+    }
+    let world_p = draw_u.model * vec4<f32>(q0, 1.0);
     var q = shadow_view.view_proj * world_p;
     if shadow_view.opts.x > 0.5 {
         q.z = max(q.z, 0.0);
@@ -714,16 +739,60 @@ fn blade_wind(p: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(gust * bend, gust * bend * 0.4, 0.0);
 }
 
+// A drawing is redrawn eight times a second, never quite the same.
+fn boil(p: vec3<f32>, size: f32, amount: f32) -> vec3<f32> {
+    let t = floor(cam.eye_pos.w * 8.0) * 2.7;
+    let q = p / max(size, 0.01);
+    let x = sin(q.z * 7.0 + t) + 0.6 * sin(q.x * 15.0 - t * 1.7 + q.z * 5.0);
+    let z = sin(q.x * 8.0 - t * 1.3) + 0.6 * sin(q.z * 17.0 + t * 2.1 + q.x * 4.0);
+    return vec3<f32>(x, 0.0, z) * size * amount * 0.0045;
+}
+
+// Crayon over paper: how much of the paper a stroke leaves covered. `dark` = 0 (light tone) to 1.
+fn hatch(px: vec2<f32>, dark: f32) -> f32 {
+    let step_t = floor(cam.eye_pos.w * 8.0);
+    let k = 1080.0 / max(cam.air.w, 1.0) * 1.7;
+    let p = px * k + hash22(vec2<f32>(step_t, 3.0)) * 23.0;
+    let bend = vnoise2(p * 0.012) * 26.0;
+    let band = (p.x * 0.80 + p.y * 0.60 + bend) / 15.0;
+    let id = floor(band);
+    let across = abs(fract(band) - 0.5) * 2.0;
+    let grain = vnoise2(p * 0.55) * 0.5 + vnoise2(p * 0.19 + vec2<f32>(id * 9.1, 0.0)) * 0.5;
+    let first = smoothstep(1.16, 0.72, across + (grain - 0.5) * 0.8 - dark * 0.22);
+    let cross_band = (p.x * 0.55 - p.y * 0.84 + bend) / 17.0;
+    let second = smoothstep(1.1, 0.5, abs(fract(cross_band) - 0.5) * 2.0 + (grain - 0.5) * 0.9) * smoothstep(0.35, 0.85, dark);
+    return clamp(max(max(first * 0.94, second), 0.30 + 0.25 * dark), 0.0, 1.0);
+}
+
+const PAPER: vec3<f32> = vec3<f32>(0.93, 0.905, 0.835);
+
+// Colour that has to reach the screen as it is: undone by the exposure and kept out of the tone curve.
+fn as_painted(c: vec3<f32>) -> vec3<f32> {
+    return c / max(cam.ground_color.w, 0.001);
+}
+
 @vertex
 fn vs_main(v: VertexIn) -> MainOut {
     var out: MainOut;
     out.id = draw_ids[v.inst];
     draw_u = draws[out.id];
     var world_p = draw_u.model * vec4<f32>(v.pos, 1.0);
+    var facing = v.normal;
+    if can_bend() {
+        world_p = draw_u.model * vec4<f32>(bent(v.pos), 1.0);
+        let b = draw_u.normal_mat[3];
+        let w = draw_u.normal_mat[2].w;
+        let wave = b.z * w * cos(v.pos.x * w + v.pos.y * w * 0.6 + b.w);
+        let slope = vec2<f32>(tan(clamp(b.x * v.pos.x, -1.3, 1.3)) + wave, tan(clamp(b.y * v.pos.y, -1.3, 1.3)) + wave * 0.6);
+        facing = normalize(v.normal - vec3<f32>(slope * v.normal.z, 0.0));
+    }
     if abs(draw_u.surface_fx.x - 20.0) < 0.5 {
         world_p = world_p + vec4<f32>(blade_wind(world_p.xyz, v.uv), 0.0);
     }
-    let n = safe_norm((draw_u.normal_mat * vec4<f32>(v.normal, 0.0)).xyz, vec3<f32>(0.0, 0.0, 1.0));
+    if draw_u.surface_fx.x > 21.5 {
+        world_p = draw_u.model * vec4<f32>(v.pos + boil(v.pos, draw_u.surface_fx.y, draw_u.surface_fx.z), 1.0);
+    }
+    let n = safe_norm((draw_u.normal_mat * vec4<f32>(facing, 0.0)).xyz, vec3<f32>(0.0, 0.0, 1.0));
     out.clip_pos = cam.view_proj * world_p;
     out.world_pos = world_p.xyz;
     out.object_pos = v.pos;
@@ -843,7 +912,8 @@ fn sample_shadow_pcss(sc: vec4<f32>, pixel_xy: vec2<f32>) -> f32 {
     let phi = ign(pixel_xy) * 6.2831853;
 
     // Step 1: 12-Tap Blocker Search via exact textureLoad on 4096x4096 depth map!
-    let search_r = texel * 11.0;
+    let soft = cam.bank.w;
+    let search_r = texel * mix(11.0, 20.0, soft);
     var blocker_sum = 0.0;
     var blocker_cnt = 0.0;
     let max_coord = i32(res) - 1;
@@ -864,15 +934,16 @@ fn sample_shadow_pcss(sc: vec4<f32>, pixel_xy: vec2<f32>) -> f32 {
     // Step 2: Estimate physical penumbra radius (contact hardening near shoes, wide soft far away!)
     let avg_blocker = blocker_sum / blocker_cnt;
     let penumbra_ratio = clamp((receiver_z - avg_blocker) / max(avg_blocker, 0.08), 0.0, 1.0);
-    let filter_r = mix(texel * 1.4, texel * 13.5, clamp(penumbra_ratio * 14.0, 0.0, 1.0));
+    let filter_r = mix(texel * mix(1.4, 2.2, soft), texel * mix(13.5, 20.0, soft), clamp(penumbra_ratio * 14.0, 0.0, 1.0));
 
     // Step 3: 24-Tap IGN-Rotated Vogel Disk Hardware PCF!
     var vis_sum = 0.0;
-    for (var i = 0; i < 24; i = i + 1) {
-        let off = vogel_disk(i, 24, phi + 1.13) * filter_r;
-        vis_sum = vis_sum + textureSampleCompare(shadow_tex, shadow_sampler, uv + off, receiver_z);
+    let taps = select(24, 56, soft > 0.0);
+    for (var i = 0; i < taps; i = i + 1) {
+        let off = vogel_disk(i, taps, phi + 1.13) * filter_r;
+        vis_sum = vis_sum + textureSampleCompareLevel(shadow_tex, shadow_sampler, uv + off, receiver_z);
     }
-    let vis = vis_sum / 24.0;
+    let vis = vis_sum / f32(taps);
     return mix(1.0, vis, cam.shadow_params.z);
 }
 
@@ -1005,6 +1076,18 @@ fn eval_sky_ibl(r_dir: vec3<f32>, rough: f32) -> vec3<f32> {
     let lobe_p = mix(96.0, 5.0, rough * rough);
     let spec_spot = safe_pow(max(dot(r_dir, s_dir), 0.0), lobe_p) * cam.sun_dir.w * mix(0.65, 0.06, rough);
     return env + cam.sun_color.rgb * spec_spot;
+}
+
+// Light that arrives from everywhere in a soft-lit set (`soft`): a pale dome above and the sunlit
+// floor giving back its warmth below, so nothing in the shade goes black.
+fn soft_irradiance(n: vec3<f32>) -> vec3<f32> {
+    let day = cam.style.x;
+    let up = n.z * 0.5 + 0.5;
+    let pale = mix(cam.sky_color.rgb, vec3<f32>(1.0, 0.97, 0.95), 0.62 * day);
+    let floor_lit = cam.ground_color.rgb * mix(1.0, 0.75, day) + cam.sun_color.rgb * cam.sun_dir.w * 0.075 * max(cam.sun_dir.z, 0.0);
+    let facing = clamp(dot(n.xy, normalize(cam.sun_dir.xy + vec2<f32>(0.0001))) * 0.5 + 0.5, 0.0, 1.0);
+    let dome = mix(floor_lit, pale, smoothstep(0.0, 1.0, up));
+    return (dome + cam.sun_color.rgb * 0.10 * facing * (1.0 - abs(n.z))) * cam.sky_color.w * 0.60;
 }
 
 struct SurfEval {
@@ -1324,9 +1407,34 @@ fn eval_surface(
     return out;
 }
 
+// Crayon drawings (drawing.rs): the part not drawn yet is not there.
+fn wax(in: MainOut) -> MainFragOut {
+    let drawn = draw_u.look.w;
+    if drawn < 0.999 && in.uv.x > drawn * 1.02 - 0.01 { discard; }
+    let paint = draw_u.base_color.rgb;
+    let dist = length(cam.eye_pos.xyz - in.world_pos);
+    var c = paint;
+    if draw_u.surface_fx.x > 22.5 {
+        let luma = dot(paint, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let cover = max(hatch(in.clip_pos.xy, 0.35), step(0.90, luma));
+        c = mix(PAPER, paint, cover);
+    } else {
+        let g = vnoise2(in.object_pos.xz / max(draw_u.surface_fx.y, 0.01) * 95.0 + vec2<f32>(floor(cam.eye_pos.w * 8.0) * 5.3, 0.0));
+        if abs(in.uv.y) + (g - 0.5) * 0.75 > 1.08 { discard; }
+        c = paint + vec3<f32>(0.05 * (g - 0.35));
+    }
+    var out: MainFragOut;
+    out.hdr = vec4<f32>(as_painted(max(c, vec3<f32>(0.0)) * draw_u.surface_fx.w), clamp(dist, 0.15, 80.0));
+    out.gbuf = vec4<f32>(oct_encode(safe_norm(in.world_normal, vec3<f32>(0.0, 0.0, 1.0))), 0.0, -0.5);
+    return out;
+}
+
 @fragment
 fn fs_main(in: MainOut) -> MainFragOut {
     draw_u = draws[in.id];
+    if draw_u.surface_fx.x > 21.5 {
+        return wax(in);
+    }
     var albedo = draw_u.base_color.rgb;
     var alpha = draw_u.base_color.a;
     let tex_mode = draw_u.pbr.z;
@@ -1346,6 +1454,16 @@ fn fs_main(in: MainOut) -> MainFragOut {
         }
     }
 
+    // Rubbed out from the feet up, in strokes that slant like a hand's.
+    var rubbed = 1.0;
+    if draw_u.look.z > 50.0 {
+        let p = in.world_pos;
+        let stroke = vnoise3(vec3<f32>((p.x + p.y) * 9.0, p.z * 3.0, 0.5)) * 0.20;
+        rubbed = in.world_pos.z - (draw_u.look.z - 100.0) - stroke;
+        if rubbed < 0.0 { discard; }
+        draw_u.look.z = 1.0;
+    }
+
     let raw_n = safe_norm(in.world_normal, vec3<f32>(0.0, 0.0, 1.0));
     let to_eye = cam.eye_pos.xyz - in.world_pos;
     let cam_dist = length(to_eye);
@@ -1358,6 +1476,7 @@ fn fs_main(in: MainOut) -> MainFragOut {
     var metallic = clamp(draw_u.pbr.y, 0.0, 1.0);
     // The realistic recipe belongs to models with their own PBR maps and to the `cinema` night.
     // Everything else keeps the studio look, so earlier episodes render the same.
+    let plain_albedo = albedo;
     let cinema = cam.style.w;
     let hd = max(cinema, draw_u.look.x);
     let is_celestial = draw_u.look.y > 0.5;
@@ -1513,7 +1632,11 @@ fn fs_main(in: MainOut) -> MainFragOut {
     let base_irr = mix(cam.ground_color.rgb, cam.sky_color.rgb, hemi);
     let ambient_light = mix(base_irr, side_gi, 0.28 * (1.0 - abs(n.z))) * cam.sky_color.w;
     let floor_ao = clamp(0.72 + 0.28 * clamp(in.world_pos.z * 0.85, 0.0, 1.0), 0.72, 1.0);
-    let ambient = albedo * ambient_light * (1.0 - metallic * mix(0.52, 0.58, hd)) * floor_ao * contact_ao;
+    var ambient = albedo * ambient_light * (1.0 - metallic * mix(0.52, 0.58, hd)) * floor_ao * contact_ao;
+    let soft = cam.bank.w;
+    if soft > 0.0 {
+        ambient = mix(ambient, albedo * soft_irradiance(n) * (1.0 - metallic * 0.40) * mix(0.80, 1.0, contact_ao), soft);
+    }
 
     // Physical Fresnel specular IBL reflection from sky dome (physically attenuated on rough diffuse surfaces!)
     let n_dot_v = max(dot(n, v), 0.001);
@@ -1522,7 +1645,7 @@ fn fs_main(in: MainOut) -> MainFragOut {
     let spec_ibl = eval_sky_ibl(reflect(-v, n), rough) * f_ibl * safe_pow(smoothness, 2.3) * contact_ao * hd;
 
     // Creamy rim highlight separating character & pine silhouettes cleanly
-    let rim = safe_pow(clamp(1.0 - dot(n, v), 0.0, 1.0), 3.0) * 0.15;
+    let rim = safe_pow(clamp(1.0 - dot(n, v), 0.0, 1.0), 3.0) * 0.15 * (1.0 - 0.6 * soft);
     let rim_tint = mix(cam.sky_color.rgb * 1.05, cam.sun_color.rgb * 1.05, 0.40);
     let rim_col = rim_tint * max(cam.sky_color.w, 0.25) * rim * (1.0 - rough * 0.45);
 
@@ -1560,7 +1683,27 @@ fn fs_main(in: MainOut) -> MainFragOut {
     let is_blend = draw_u.pbr.w > 0.5;
     let fres_alpha = select(alpha, clamp(alpha + safe_pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 3.0) * 0.55, 0.08, 0.96), draw_u.pbr.w > 1.5);
     let out_a = select(clamp(cam_dist, 0.15, 80.0), fres_alpha, is_blend);
-    let surf_class = select(select(1.0, 2.0, ssr_mask > 0.35), 0.0, glow_w > mix(0.65, 0.20, hd));
+    var surf_class = select(select(1.0, 2.0, ssr_mask > 0.35), 0.0, glow_w > mix(0.65, 0.20, hd));
+    if draw_u.look.w > 0.5 {
+        surf_class = surf_class + 4.0;
+    }
+    if draw_u.look.z > 0.0 {
+        // The paint spreads in blots until nothing solid is left.
+        let blot = vnoise3(in.world_pos * 6.5) * 0.72 + vnoise3(in.world_pos * 21.0) * 0.24;
+        if blot < draw_u.look.z * 1.02 {
+            let raw = plain_albedo + min(em_rgb, vec3<f32>(1.0));
+            let grey = dot(raw, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let vivid = clamp(mix(vec3<f32>(grey), raw, 1.25) * 1.12, vec3<f32>(0.0), vec3<f32>(1.0));
+            let facing_light = dot(raw_n, normalize(vec3<f32>(-0.45, -0.60, 0.66)));
+            let dark = smoothstep(0.35, -0.45, facing_light);
+            let cover = max(hatch(in.clip_pos.xy, dark), step(0.80, grey) * (1.0 - dark));
+            let sheet = mix(PAPER, vivid * mix(1.0, 0.66, dark), cover);
+            color = as_painted(select(sheet, min(raw, vec3<f32>(1.0)), draw_u.pbr.w > 0.5));
+            surf_class = -1.0;
+            ssr_mask = 0.0;
+        }
+        if rubbed < 0.075 { color = as_painted(vec3<f32>(1.0, 0.62, 0.74)); }
+    }
 
     var out: MainFragOut;
     out.hdr = vec4<f32>(finite_rgb(color), out_a);
@@ -1654,6 +1797,7 @@ fn fs_flame(in: FlameOut) -> MainFragOut {
 struct PostParams {
     dir_and_thresh: vec4<f32>, // xy = inv_res or step, z = focus_dist or thresh, w = dof_str or bloom_weight
     tone: vec4<f32>,           // x = exp_mult or weight, y = ssao/gi_str, z = vignette, w = misc
+    look: vec4<f32>,           // only fs_tonemap: x = style of the shot (0 = none), y = amount, z = wipe, w = who
 };
 
 @group(1) @binding(0) var post_tex0: texture_2d<f32>;
@@ -1698,6 +1842,36 @@ fn fs_accum(in: FullscreenOut) -> @location(0) vec4<f32> {
 // Output: rgb = indirect SSGI bounce light, a = combined (HBAO * contact_shadow)
 // =============================================================================
 
+// Soft light keeps two sizes of shade: a tight one where things touch and a wide, faint one around
+// them. The colour of what is near spills over the surface.
+fn soft_shade(uv: vec2<f32>, px: vec2<f32>, p0: vec3<f32>, n0: vec3<f32>, d0: f32, phi: f32) -> vec4<f32> {
+    let aspect = post_u.dir_and_thresh.x / post_u.dir_and_thresh.y;
+    var tight = 0.0;
+    var wide = 0.0;
+    var spill = vec3<f32>(0.0);
+    for (var i = 0; i < 32; i = i + 1) {
+        let near = i % 2 == 0;
+        let r = sqrt((f32(i) + 0.5) / 32.0) * clamp(select(0.62, 0.20, near) / max(d0, 1.2), 0.012, 0.20);
+        let a = phi + f32(i) * 2.3999632;
+        let suv = uv + vec2<f32>(cos(a) * aspect, sin(a)) * r;
+        if any(suv < vec2<f32>(0.001)) || any(suv > vec2<f32>(0.999)) { continue; }
+        let c = textureSampleLevel(post_tex0, post_sampler, suv, 0.0);
+        if c.a > 60.0 { continue; }
+        let to = reconstruct_world(suv, clamp(c.a, 0.15, 80.0)) - p0;
+        let dist = length(to);
+        if dist < 0.012 { continue; }
+        let cosine = max(dot(n0, to / dist) - 0.06, 0.0);
+        if near {
+            tight = tight + cosine * (1.0 - smoothstep(0.10, 0.55, dist));
+        } else {
+            wide = wide + cosine * (1.0 - smoothstep(0.35, 2.4, dist));
+            spill = spill + min(c.rgb, vec3<f32>(1.6)) * cosine * (1.0 - smoothstep(0.4, 2.6, dist));
+        }
+    }
+    let open = (1.0 - clamp(tight / 16.0 * 1.9, 0.0, 0.62)) * (1.0 - clamp(wide / 16.0 * 1.35, 0.0, 0.42));
+    return vec4<f32>(finite_rgb(spill / 16.0 * 0.55 * cam.v38_flags.x), clamp(open, 0.30, 1.0));
+}
+
 @fragment
 fn fs_ssgi_contact(in: FullscreenOut) -> @location(0) vec4<f32> {
     let inv_res = post_u.dir_and_thresh.xy;
@@ -1715,6 +1889,10 @@ fn fs_ssgi_contact(in: FullscreenOut) -> @location(0) vec4<f32> {
     let phi = ign(in.pos.xy) * 6.2831853;
 
     // 1) 12-Tap Normal-Aligned Horizon SSAO (HBAO) + Real SSGI Color Bounce!
+    let soft = cam.bank.w;
+    if soft > 0.0 {
+        return soft_shade(in.uv, in.pos.xy, p0, n0, d0, phi);
+    }
     let rad_px = clamp(4.8 / max(d0, 1.1), 0.35, 1.35) * 28.0;
     var occ = 0.0;
     var gi_acc = vec3<f32>(0.0);
@@ -1930,8 +2108,16 @@ fn fs_lighting_composite(in: FullscreenOut) -> @location(0) vec4<f32> {
         let shadow_tint = mix(vec3<f32>(0.54, 0.48, 0.76), vec3<f32>(0.76, 0.78, 0.86), daylight);
         // Sets marked `day` keep neutral shadows whatever the colour of their sky.
         let day_tint = mix(shadow_tint, vec3<f32>(0.74, 0.74, 0.77), step(0.5, cam.style.x));
-        let ao_tint = mix(day_tint, vec3<f32>(1.0), gi.a);
-        col = col * ao_tint + gi.rgb;
+        var ao_tint = mix(day_tint, vec3<f32>(1.0), gi.a);
+        if cam.bank.w > 0.0 {
+            // What light gets into a corner has bounced on its own walls: it comes out warmer, not grey.
+            let own = col / max(max(col.r, max(col.g, col.b)), 0.05);
+            let warm = pow(vec3<f32>(gi.a), mix(vec3<f32>(1.0), vec3<f32>(1.25) - own * 0.55, 0.8));
+            ao_tint = mix(ao_tint, warm, cam.bank.w);
+        }
+        // The spill lights the surface, it is not paint: on black cloth it hardly shows.
+        let takes = mix(vec3<f32>(1.0), clamp(col * 1.5, vec3<f32>(0.0), vec3<f32>(1.0)), cam.bank.w);
+        col = col * ao_tint + gi.rgb * takes;
     }
 
     // 2) Real GPU 20-Step Hierarchical Screen-Space Reflections (Wet Cobbles, Water, Glass, Brass!)
@@ -2201,6 +2387,22 @@ fn studio_grade(c: vec3<f32>) -> vec3<f32> {
     return clamp(mix(vec3<f32>(lum2), mapped, 1.12), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Picture of the soft light: colours stay as they were chosen and only the brightest ones roll off.
+fn soft_grade(c_in: vec3<f32>) -> vec3<f32> {
+    let start = 0.70;
+    var c = max(c_in, vec3<f32>(0.0)) * 1.22;
+    let peak = max(c.r, max(c.g, c.b));
+    if peak > start {
+        let room = 1.0 - start;
+        let top = 1.0 - room * room / (peak + room - start);
+        let pale = 1.0 - 1.0 / (0.16 * (peak - top) + 1.0);
+        c = mix(c * top / peak, vec3<f32>(top), pale);
+    }
+    let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    c = mix(vec3<f32>(luma), c, 1.14) + vec3<f32>(0.0045, 0.004, 0.0055) * (1.0 - luma);
+    return clamp(c * vec3<f32>(1.012, 1.0, 0.982), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 // Subtle cinema night split-grade: cool obsidian shadows, clean silver highlights and film grain.
 fn cinema_grade(c: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
     let sh_mask = safe_pow(clamp(1.0 - dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0), 2.2);
@@ -2208,17 +2410,252 @@ fn cinema_grade(c: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
     return clamp(c + vec3<f32>(0.001, 0.003, 0.009) * sh_mask + vec3<f32>(grain), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-@fragment
-fn fs_tonemap(in: FullscreenOut) -> @location(0) vec4<f32> {
-    let hdr = finite_rgb(textureSample(post_tex0, post_sampler, in.uv).rgb) * post_u.tone.x;
-    let bloom = finite_rgb(textureSample(post_tex1, post_sampler, in.uv).rgb) * post_u.dir_and_thresh.w;
+// Picture as it always was, at any point of it.
+fn photo(uv: vec2<f32>, px: vec2<f32>) -> vec3<f32> {
+    let hdr = finite_rgb(textureSampleLevel(post_tex0, post_sampler, uv, 0.0).rgb) * post_u.tone.x;
+    let bloom = finite_rgb(textureSampleLevel(post_tex1, post_sampler, uv, 0.0).rgb) * post_u.dir_and_thresh.w;
     let cinema = cam.style.w;
     var mapped = studio_grade(aces_filmic(hdr + bloom));
     if cinema > 0.0 {
-        mapped = mix(mapped, cinema_grade(agx_filmic(hdr + bloom), in.pos.xy), cinema);
+        mapped = mix(mapped, cinema_grade(agx_filmic(hdr + bloom), px), cinema);
+    }
+    if cam.bank.w > 0.0 {
+        mapped = mix(mapped, soft_grade(hdr + bloom * 0.45), cam.bank.w);
+    }
+    // Crayon reaches the screen in its own colour.
+    let painted = clamp(-kind_at(uv) * 2.0, 0.0, 1.0);
+    if painted > 0.0 {
+        mapped = mix(mapped, clamp(hdr, vec3<f32>(0.0), vec3<f32>(1.0)), painted);
+    }
+    return mapped;
+}
+
+fn kind_at(uv: vec2<f32>) -> f32 {
+    return textureSampleLevel(post_tex2, post_sampler, uv, 0.0).a;
+}
+
+fn far_at(uv: vec2<f32>) -> f32 {
+    return clamp(textureSampleLevel(post_tex3, post_sampler, uv, 0.0).a, 0.15, 80.0);
+}
+
+fn grey_of(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// Hand-drawn outlines. x = around whatever is crayon, y = around everything.
+fn outlines(uv0: vec2<f32>, width: f32) -> vec2<f32> {
+    let size = post_u.dir_and_thresh.xy;
+    let t = floor(cam.eye_pos.w * 8.0);
+    let q = uv0 * vec2<f32>(size.x / size.y, 1.0);
+    // The hand trembles, and presses more in some places.
+    let wander = vec2<f32>(vnoise2(q * 17.0 + vec2<f32>(t * 3.1, 0.0)), vnoise2(q * 17.0 + vec2<f32>(9.0, t * 2.3))) - 0.5;
+    let uv = uv0 + wander * 0.0042 * vec2<f32>(size.y / size.x, 1.0);
+    let r = width * (0.75 + 0.6 * vnoise2(q * 9.0 + vec2<f32>(t, 4.0))) * size.y / 1080.0 / size;
+    let c = textureSampleLevel(post_tex2, post_sampler, uv, 0.0);
+    let d = far_at(uv);
+    let n = oct_decode(c.rg);
+    let mine = clamp(-c.a * 4.0 - 3.0, 0.0, 1.0);
+    var rim = 0.0;
+    var crease = 0.0;
+    var step_away = 0.0;
+    var dirs = array<vec2<f32>, 4>(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.71, 0.71), vec2<f32>(0.71, -0.71));
+    for (var i = 0; i < 4; i = i + 1) {
+        let a = uv + dirs[i] * r;
+        let b = uv - dirs[i] * r;
+        let ga = textureSampleLevel(post_tex2, post_sampler, a, 0.0);
+        let gb = textureSampleLevel(post_tex2, post_sampler, b, 0.0);
+        rim = max(rim, max(abs(clamp(-ga.a * 4.0 - 3.0, 0.0, 1.0) - mine), abs(clamp(-gb.a * 4.0 - 3.0, 0.0, 1.0) - mine)));
+        crease = max(crease, 1.0 - dot(oct_decode(ga.rg), oct_decode(gb.rg)));
+        crease = max(crease, 1.0 - dot(n, oct_decode(gb.rg)));
+        step_away = max(step_away, abs(far_at(a) + far_at(b) - 2.0 * d));
+    }
+    let solid = max(smoothstep(0.035, 0.09, step_away / d), smoothstep(0.38, 0.75, crease)) * step(c.a, 40.0);
+    // Flat crayon drawings already have their lines.
+    let own = step(-0.8, c.a) * step(c.a, -0.2);
+    return vec2<f32>(max(rim, solid * mine), solid * (1.0 - own));
+}
+
+// Thin dark details, such as the eyes and mouth of a face, that shapes alone do not tell.
+fn details(uv: vec2<f32>, px: vec2<f32>, c: vec3<f32>) -> f32 {
+    let r = 5.0 / 1080.0 * vec2<f32>(post_u.dir_and_thresh.y / post_u.dir_and_thresh.x, 1.0);
+    let around = grey_of(photo(uv + vec2<f32>(r.x, 0.0), px)) + grey_of(photo(uv - vec2<f32>(r.x, 0.0), px)) + grey_of(photo(uv + vec2<f32>(0.0, r.y), px)) + grey_of(photo(uv - vec2<f32>(0.0, r.y), px));
+    let near = smoothstep(26.0, 14.0, far_at(uv));
+    return smoothstep(0.10, 0.24, safe_pow(around * 0.25, 0.4545) - safe_pow(grey_of(c), 0.4545)) * near;
+}
+
+// Colour as a child sees it: hue without its light.
+fn pure(c: vec3<f32>) -> vec3<f32> {
+    let top = max(max(c.r, c.g), max(c.b, 0.02));
+    let hue = c / top;
+    return clamp(mix(vec3<f32>(grey_of(hue)), hue, 1.45), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn on_paper(uv: vec2<f32>, px: vec2<f32>, c: vec3<f32>) -> vec3<f32> {
+    let k = 1080.0 / post_u.dir_and_thresh.y;
+    let p = px * k;
+    let far = far_at(uv) > 60.0;
+    let tone = safe_pow(grey_of(c), 0.4545);
+    let fibre = vnoise2(p * 0.9) * 0.05 + vnoise2(p * 0.07) * 0.04;
+    var sheet = PAPER - vec3<f32>(fibre);
+    let rule = smoothstep(1.6, 0.6, abs(fract(p.y / 44.0) - 0.5) * 44.0);
+    sheet = mix(sheet, vec3<f32>(0.42, 0.62, 0.83), rule * 0.55);
+    let dark = clamp(1.0 - tone * 1.25, 0.0, 1.0);
+    var cover = max(hatch(px, dark), smoothstep(0.32, 0.16, tone));
+    // Skies and bright walls are left almost blank.
+    cover = cover * select(smoothstep(1.02, 0.70, tone), 0.28, far);
+    // What is black in the picture is pressed hard with the black crayon.
+    let ink_col = mix(pure(c) * mix(0.92, 0.42, dark), vec3<f32>(0.02, 0.02, 0.03), smoothstep(0.30, 0.16, tone));
+    let line = max(outlines(uv, 2.0).y, details(uv, px, c));
+    return mix(mix(sheet, ink_col, cover), vec3<f32>(0.012, 0.012, 0.02), line * 0.94);
+}
+
+fn as_comic(uv: vec2<f32>, px: vec2<f32>, c: vec3<f32>) -> vec3<f32> {
+    let tone = safe_pow(grey_of(c), 0.4545);
+    let steps = floor(tone * 4.0 + 0.5) / 4.0;
+    let flat_c = pure(c) * safe_pow(clamp(steps * 1.12 + 0.05, 0.0, 1.0), 2.2);
+    var col = clamp(mix(flat_c, c * 1.15, 0.22), vec3<f32>(0.0), vec3<f32>(1.0));
+    let k = 1080.0 / post_u.dir_and_thresh.y;
+    let q = mat2x2<f32>(0.7071, 0.7071, -0.7071, 0.7071) * (px * k) / 9.0;
+    let dot_r = length(fract(q) - 0.5);
+    let shade = clamp((0.62 - tone) * 1.5, 0.0, 0.62);
+    col = col * mix(1.0, 0.42, smoothstep(shade + 0.06, shade - 0.06, dot_r));
+    let line = max(outlines(uv, 2.6).y, details(uv, px, c) * 0.9);
+    return mix(col, vec3<f32>(0.006, 0.005, 0.012), line);
+}
+
+fn as_pixels(uv: vec2<f32>) -> vec3<f32> {
+    let size = post_u.dir_and_thresh.xy;
+    let cell = max(floor(min(size.x, size.y) / 150.0 + 0.5), 2.0);
+    let at = floor(uv * size / cell);
+    let c = photo((at + 0.5) * cell / size, at);
+    let bayer = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+    var table = bayer;
+    let i = u32(at.x) % 4u + (u32(at.y) % 4u) * 4u;
+    let shown = vec3<f32>(safe_pow(c.r, 0.4545), safe_pow(c.g, 0.4545), safe_pow(c.b, 0.4545));
+    let bright = mix(vec3<f32>(grey_of(shown)), shown, 1.35);
+    let q = clamp(floor(bright * 6.0 + table[i] / 16.0) / 6.0, vec3<f32>(0.0), vec3<f32>(1.0));
+    let inside = fract(uv * size / cell);
+    let gap = 1.0 - 0.10 * step(0.82, max(inside.x, inside.y));
+    return vec3<f32>(safe_pow(q.r, 2.2), safe_pow(q.g, 2.2), safe_pow(q.b, 2.2)) * gap;
+}
+
+fn on_screen(uv0: vec2<f32>, px: vec2<f32>) -> vec3<f32> {
+    let t = cam.eye_pos.w;
+    let size = post_u.dir_and_thresh.xy;
+    let m = uv0 - 0.5;
+    var uv = 0.5 + m * (1.0 + 0.10 * dot(m, m));
+    // A band of bad signal runs down the picture.
+    let band = smoothstep(0.05, 0.0, abs(uv.y - fract(t * 0.23)));
+    let tear = (hash21(vec2<f32>(floor(uv.y * 130.0), floor(t * 15.0))) - 0.5) * band * 0.035;
+    uv.x = uv.x + tear;
+    let split = 0.0022 + band * 0.004;
+    var c = vec3<f32>(photo(uv + vec2<f32>(split, 0.0), px).r, photo(uv, px).g, photo(uv - vec2<f32>(split, 0.0), px).b);
+    let g = grey_of(c);
+    c = mix(vec3<f32>(g), c, 0.45) * vec3<f32>(0.78, 1.10, 1.02) * 1.15;
+    let line = 0.80 + 0.20 * sin(uv.y * 1080.0 * 0.95);
+    let noise = (ign(px + vec2<f32>(t * 61.0, t * 97.0)) - 0.5) * 0.05;
+    let border = smoothstep(0.52, 0.40, max(abs(uv.x - 0.5), abs(uv.y - 0.5)));
+    return clamp((c * line + vec3<f32>(noise + band * 0.05)) * mix(0.15, 1.0, border), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn as_blueprint(uv: vec2<f32>, px: vec2<f32>, c: vec3<f32>) -> vec3<f32> {
+    let p = px * 1080.0 / post_u.dir_and_thresh.y;
+    let thin = max(smoothstep(1.3, 0.4, abs(fract(p.x / 27.0) - 0.5) * 27.0), smoothstep(1.3, 0.4, abs(fract(p.y / 27.0) - 0.5) * 27.0));
+    let thick = max(smoothstep(2.0, 0.8, abs(fract(p.x / 135.0) - 0.5) * 135.0), smoothstep(2.0, 0.8, abs(fract(p.y / 135.0) - 0.5) * 135.0));
+    let tone = safe_pow(grey_of(c), 0.4545);
+    var col = vec3<f32>(0.010, 0.060, 0.215) + vec3<f32>(0.03, 0.075, 0.13) * tone + vec3<f32>(0.018, 0.034, 0.055) * thin + vec3<f32>(0.03, 0.055, 0.085) * thick;
+    col = col + vec3<f32>(0.05, 0.10, 0.15) * hatch(px, 0.0) * smoothstep(0.55, 0.85, tone);
+    return mix(col, vec3<f32>(0.86, 0.94, 1.0), max(outlines(uv, 1.7).y, details(uv, px, c)) * 0.95);
+}
+
+fn as_ink(uv: vec2<f32>, px: vec2<f32>, c: vec3<f32>) -> vec3<f32> {
+    let tone = safe_pow(grey_of(c), 0.4545);
+    let p = px * 1080.0 / post_u.dir_and_thresh.y;
+    let sheet = PAPER - vec3<f32>(vnoise2(p * 0.8) * 0.045);
+    let lines = smoothstep(0.10, -0.10, abs(fract((p.x + p.y) / 10.0) - 0.5) - (0.50 - tone) * 1.15);
+    var col = mix(sheet, vec3<f32>(0.008), max(lines * step(tone, 0.50), smoothstep(0.26, 0.20, tone)));
+    let hue = pure(c);
+    // Skin and wood are reddish too: only a pure red counts.
+    let red = smoothstep(0.72, 0.84, hue.r - max(hue.g, hue.b)) * smoothstep(0.10, 0.22, tone);
+    col = mix(col, vec3<f32>(0.78, 0.018, 0.022) * mix(0.55, 1.0, smoothstep(0.25, 0.6, tone)), red);
+    return mix(col, vec3<f32>(0.006), max(outlines(uv, 2.4).y, details(uv, px, c)));
+}
+
+fn as_neon(uv: vec2<f32>, px: vec2<f32>, c: vec3<f32>) -> vec3<f32> {
+    let line = outlines(uv, 1.6).y;
+    let halo = outlines(uv, 6.5).y * 0.5 + outlines(uv, 13.0).y * 0.25;
+    let along = 0.5 + 0.5 * sin(uv.y * 5.0 + uv.x * 3.0 + cam.eye_pos.w * 1.6);
+    let glow = mix(mix(vec3<f32>(0.02, 0.85, 1.0), vec3<f32>(1.0, 0.05, 0.62), along), pure(c), 0.35);
+    // Lit signs and numbers stay readable.
+    let top = max(c.r, max(c.g, c.b));
+    let signs = c * smoothstep(0.55, 0.85, top) * smoothstep(0.55, 0.85, top - min(c.r, min(c.g, c.b))) * 0.85;
+    return clamp(c * vec3<f32>(0.10, 0.09, 0.20) + vec3<f32>(0.004, 0.003, 0.014) + signs + glow * halo * 0.55 + mix(glow, vec3<f32>(1.0), 0.45) * line, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Part of the picture the style already covers.
+fn covered(uv: vec2<f32>, px: vec2<f32>) -> f32 {
+    let a = post_u.look.y;
+    if a >= 0.999 { return 1.0; }
+    let size = post_u.dir_and_thresh.xy;
+    let q = uv * vec2<f32>(size.x / size.y, 1.0);
+    let how = i32(post_u.look.z + 0.5);
+    if how == 0 {
+        // Broad strokes that go and come back from the top to the bottom.
+        let bend = (vnoise2(q * 3.0) - 0.5) * 0.09;
+        let row = (uv.y * 0.93 + uv.x * 0.16 + bend) * 9.0;
+        let id = floor(row);
+        let along = select(uv.x, 1.0 - uv.x, i32(id) % 2 != 0);
+        let mine = a * 11.6 - id - 0.4;
+        let ragged = (vnoise2(vec2<f32>(q.x * 14.0, q.y * 90.0)) - 0.5) * 0.24;
+        return smoothstep(-0.03, 0.03, mine - along - ragged);
+    }
+    if how == 1 {
+        let edge = uv.x * 0.8 + uv.y * 0.2 + (fbm2(q * vec2<f32>(5.0, 11.0)) - 0.5) * 0.22;
+        return smoothstep(-0.006, 0.006, a * 1.34 - 0.17 - edge);
+    }
+    if how == 2 {
+        let d = length((uv - 0.5) * vec2<f32>(size.x / size.y, 1.0)) + (vnoise2(q * 9.0) - 0.5) * 0.05;
+        return smoothstep(-0.008, 0.008, a * (0.5 * length(vec2<f32>(size.x / size.y, 1.0)) + 0.06) - d);
+    }
+    return a;
+}
+
+fn stylized(uv: vec2<f32>, px: vec2<f32>, plain: vec3<f32>) -> vec3<f32> {
+    var m = covered(uv, px);
+    let who = i32(post_u.look.w + 0.5);
+    if who != 0 {
+        let person = smoothstep(2.9, 3.9, kind_at(uv));
+        m = m * select(person, 1.0 - person, who == 1);
+    }
+    // A drawing already is crayon: on paper it stays as it was drawn.
+    let kind = kind_at(uv);
+    if m <= 0.0 || (i32(post_u.look.x + 0.5) == 1 && kind < -0.02 && kind > -0.75) { return plain; }
+    var c = plain;
+    switch i32(post_u.look.x + 0.5) {
+        case 1: { c = on_paper(uv, px, plain); }
+        case 2: { c = as_comic(uv, px, plain); }
+        case 3: { c = as_pixels(uv); }
+        case 4: { c = on_screen(uv, px); }
+        case 5: { c = as_blueprint(uv, px, plain); }
+        case 6: { c = as_ink(uv, px, plain); }
+        case 7: { c = as_neon(uv, px, plain); }
+        default: {}
+    }
+    return mix(plain, c, m);
+}
+
+@fragment
+fn fs_tonemap(in: FullscreenOut) -> @location(0) vec4<f32> {
+    let cinema = cam.style.w;
+    var mapped = photo(in.uv, in.pos.xy);
+    if kind_at(in.uv) < -0.02 || kind_at(in.uv + vec2<f32>(0.0, 4.0) / post_u.dir_and_thresh.xy) < -0.02 || kind_at(in.uv - vec2<f32>(0.0, 4.0) / post_u.dir_and_thresh.xy) < -0.02 || kind_at(in.uv + vec2<f32>(4.0, 0.0) / post_u.dir_and_thresh.xy) < -0.02 || kind_at(in.uv - vec2<f32>(4.0, 0.0) / post_u.dir_and_thresh.xy) < -0.02 {
+        mapped = mix(mapped, vec3<f32>(0.012, 0.012, 0.02), outlines(in.uv, 2.3).x * 0.95);
+    }
+    if post_u.look.x > 0.5 && post_u.look.y > 0.0 {
+        return vec4<f32>(stylized(in.uv, in.pos.xy, mapped), 1.0);
     }
 
-    let vig_str = post_u.tone.z;
+    let vig_str = post_u.tone.z * (1.0 - cam.bank.w);
     if vig_str > 0.001 {
         let d = (in.uv - vec2<f32>(0.5, 0.5)) * vec2<f32>(1.32, 1.12);
         let vig = 1.0 - clamp(dot(d, d) * vig_str, 0.0, mix(0.17, 0.28, cinema));

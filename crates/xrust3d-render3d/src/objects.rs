@@ -6,6 +6,8 @@
 
 use crate::anim::{eval_actor_pose_ik, eval_stage_prop_pose, smootherstep};
 use crate::cast::{compute_bones, BoneId, MeshPiece};
+use crate::critter::{critter_meshes, Pet};
+use crate::drawing::{drawing_meshes, facing};
 use crate::label::{letter_meshes, placed, Letters};
 use crate::mesh::euler_xyz_deg;
 use crate::models::{bounds, fracture, hash01};
@@ -23,15 +25,36 @@ use xrust3d_core::motion::{Body, Facing, Grow, GrowMode, Pattern, Physics, Shape
 use xrust3d_core::plan::{ResolvedStageProp, SceneIr};
 
 const GRAVITY: f32 = 9.81;
-/// Physics samples stored per authoring frame, and solver steps inside each.
-const SAMPLES: f32 = 2.0;
-const SUBSTEPS: usize = 4;
+/// Keep authoring keys on exact solver ticks. Target 240 Hz and record at
+/// least 60 Hz. At 24/30/60 fps we take exactly 10/8/4 ticks per frame.
+#[derive(Clone, Copy)]
+struct PhysicsClock {
+    samples: f32,
+    substeps: usize,
+    dt: f32,
+}
+
+impl PhysicsClock {
+    fn new(fps: u32) -> Self {
+        let steps = (240.0 / fps as f32).round().max(1.0) as u32;
+        let samples = (1..=steps).find(|s| steps % s == 0 && s * fps >= 60).unwrap_or(steps);
+        Self { samples: samples as f32, substeps: (steps / samples) as usize, dt: 1.0 / (steps * fps) as f32 }
+    }
+}
 
 /// One visible object this frame.
 pub struct Placed {
     pub mat: Mat4,
     /// Draw this fracture chunk instead of the whole object.
     pub chunk: Option<usize>,
+    /// How its sheets give way: curvature across and along (1/m), ripple (m) and its phase, waves per metre.
+    pub bend: Option<[f32; 5]>,
+}
+
+impl Placed {
+    fn new(mat: Mat4, chunk: Option<usize>) -> Self {
+        Self { mat, chunk, bend: None }
+    }
 }
 
 struct Slot {
@@ -41,7 +64,7 @@ struct Slot {
     delay: f32,
 }
 
-/// Recorded rigid motion. Sample `i` belongs to frame `start + i / SAMPLES`.
+/// Recorded rigid motion. Sample `i` belongs to frame `start + i / clock.samples`.
 struct Track {
     start: f32,
     scale: f32,
@@ -49,8 +72,8 @@ struct Track {
 }
 
 impl Track {
-    fn at(&self, frame: f32) -> Mat4 {
-        let x = ((frame - self.start) * SAMPLES).clamp(0.0, (self.samples.len() - 1) as f32);
+    fn at(&self, frame: f32, clock: PhysicsClock) -> Mat4 {
+        let x = ((frame - self.start) * clock.samples).clamp(0.0, (self.samples.len() - 1) as f32);
         let i = x as usize;
         let (p0, q0) = self.samples[i];
         let (p1, q1) = self.samples[(i + 1).min(self.samples.len() - 1)];
@@ -68,9 +91,12 @@ pub struct PropMotion {
     follow: Vec<Vec3>,
     rain: Option<RainClock>,
     letters: Option<Letters>,
+    pet: Option<Pet>,
 }
 
 pub struct SceneMotion {
+    fps: f32,
+    clock: PhysicsClock,
     /// `None` for props that only use keyframes.
     pub props: Vec<Option<PropMotion>>,
     /// `"Actor.bone"` -> position on every frame, in stage space.
@@ -196,11 +222,13 @@ struct Fly {
     pos: Vec3,
     spin: f32,
     scale: f32,
+    /// Attitude of a sheet that sways down.
+    turn: Quat,
 }
 
 impl SceneMotion {
     pub fn new(ir: &SceneIr, meshes: &[Vec<MeshPiece>]) -> Result<Self> {
-        let mut m = Self { props: Vec::new(), targets: HashMap::new(), cuts: ir.shots.iter().map(|s| s.start).collect() };
+        let mut m = Self { fps: ir.fps as f32, clock: PhysicsClock::new(ir.fps), props: Vec::new(), targets: HashMap::new(), cuts: ir.shots.iter().map(|s| s.start).collect() };
         for (spec, pieces) in ir.stage_props.iter().zip(meshes) {
             for ph in &spec.swarm {
                 if let Target::Bone(name) = &ph.to {
@@ -220,7 +248,7 @@ impl SceneMotion {
             };
             let mut motion = None;
             if spec.is_procedural() {
-                let (lo, hi) = if spec.rain.is_some() || spec.label.is_some() { (Vec3::ZERO, Vec3::ZERO) } else { bounds(pieces) };
+                let (lo, hi) = if spec.rain.is_some() || spec.label.is_some() || spec.drawing.is_some() { (Vec3::ZERO, Vec3::ZERO) } else if spec.critter.is_some() { (Vec3::ZERO, Vec3::new(0.2, 0.3, 0.9)) } else { bounds(pieces) };
                 let mut chunks = spec.shatter.as_ref().map_or(Vec::new(), |s| fracture(pieces, s.pieces, s.seed));
                 if let Some(r) = &spec.rain {
                     chunks = rain_meshes(r);
@@ -230,10 +258,36 @@ impl SceneMotion {
                     let (known, meshes) = letter_meshes(l)?;
                     (letters, chunks) = (Some(known), meshes);
                 }
-                let rain = spec.rain.as_ref().map(|r| RainClock::new(r, ir.end));
-                motion = Some(PropMotion { slots: layout(spec), lo, hi, tracks: Vec::new(), chunks, follow, rain, letters });
+                if let Some(d) = &spec.drawing {
+                    chunks = drawing_meshes(d, &spec.name)?;
+                }
+                if let Some(c) = &spec.critter {
+                    chunks = critter_meshes(c);
+                }
+                let rain = spec.rain.as_ref().map(|r| RainClock::new(r, ir.end, ir.fps));
+                motion = Some(PropMotion { slots: layout(spec), lo, hi, tracks: Vec::new(), chunks, follow, rain, letters, pet: None });
             }
             m.props.push(motion);
+        }
+        for (i, spec) in ir.stage_props.iter().enumerate() {
+            let Some(c) = &spec.critter else { continue };
+            for (_, t) in &c.look {
+                if let Target::Bone(name) = t {
+                    if name != "ahead" && !m.targets.contains_key(name) {
+                        m.targets.insert(name.clone(), bake_target(ir, name)?);
+                    }
+                }
+            }
+            let [a, b] = spec.window.unwrap_or([0, ir.end]);
+            let Some(p) = &m.props[i] else { continue };
+            let path: Vec<Option<Mat4>> = (a..b.max(a + 1)).map(|f| m.place(spec, p, 0, f as f32)).collect();
+            let pet = Pet::new(c, spec, a, ir.fps, path, |t, f| match t {
+                Target::Bone(n) if n == "ahead" => None,
+                t => Some(m.target(t, f)),
+            });
+            if let Some(p) = &mut m.props[i] {
+                p.pet = Some(pet);
+            }
         }
         for set in &ir.stages {
             let live: Vec<usize> = (0..ir.stage_props.len())
@@ -264,7 +318,9 @@ impl SceneMotion {
 
     /// Fly through every swarm phase up to `frame`.
     fn fly(&self, spec: &ResolvedStageProp, i: usize, home: Vec3, delay: f32, frame: f32) -> Fly {
-        let rest = Fly { pos: home, spin: 0.0, scale: 1.0 };
+        // What rains down does not exist before its turn.
+        let hidden = spec.swarm.first().is_some_and(|p| p.mode == SwarmMode::Flutter);
+        let rest = Fly { pos: home, spin: 0.0, scale: if hidden { 0.0 } else { 1.0 }, turn: Quat::IDENTITY };
         let current = spec.swarm.iter().rposition(|p| p.at as f32 + delay <= frame);
         current.map_or(rest, |k| self.phase(spec, k, i, home, delay, frame))
     }
@@ -273,16 +329,16 @@ impl SceneMotion {
         let ph: &SwarmPhase<u32> = &spec.swarm[k];
         let t0 = ph.at as f32 + delay;
         let from = match k {
-            0 => Fly { pos: home, spin: 0.0, scale: 1.0 },
+            0 => Fly { pos: home, spin: 0.0, scale: 1.0, turn: Quat::IDENTITY },
             _ => self.phase(spec, k - 1, i, home, delay, t0),
         };
         let rnd = |c: u32| hash01(k as u32 + 11, i as u32, c);
         let u = ((frame - t0) / ph.frames as f32).clamp(0.0, 1.0);
-        let secs = (frame - t0) / 30.0;
+        let secs = (frame - t0) / self.fps;
         let to = self.target(&ph.to, frame);
         let radius = ph.radius as f32;
         let last = k + 1 == spec.swarm.len();
-        let absorb = ph.absorb.unwrap_or(last && ph.mode != SwarmMode::Orbit);
+        let absorb = ph.absorb.unwrap_or(last && !matches!(ph.mode, SwarmMode::Orbit | SwarmMode::Flutter));
         // Land on a whole turn so the object rests the way it was modelled.
         let whole_turns = |n: f32, e: f32| from.spin + (((from.spin / TAU).round() + n) * TAU - from.spin) * e;
         let shrink = |v: f32| if absorb { from.scale * (1.0 - smootherstep((u - v) / (1.0 - v))) } else { from.scale };
@@ -293,18 +349,18 @@ impl SceneMotion {
                 let wide = (PI * u).sin();
                 let side = Vec3::new(rnd(0) - 0.5, rnd(1) - 0.5, rnd(2) - 0.35) * from.pos.distance(to) * 0.28;
                 let pos = from.pos.lerp(to, e) + (side + Vec3::Z * ph.arc as f32) * wide;
-                Fly { pos, spin: whole_turns(1.0 + (rnd(3) * 2.0).floor(), e), scale: shrink(0.78) }
+                Fly { pos, spin: whole_turns(1.0 + (rnd(3) * 2.0).floor(), e), scale: shrink(0.78), turn: from.turn }
             }
             SwarmMode::Orbit => {
                 let golden = i as f32 * 2.399_963;
                 let r = radius * (0.72 + 0.5 * rnd(0));
-                let rate = ph.turns as f32 / (ph.frames as f32 / 30.0);
+                let rate = ph.turns as f32 / (ph.frames as f32 / self.fps);
                 // Inner copies circle faster, like water around a drain.
                 let a = golden + secs * rate * TAU * (radius / r).sqrt();
                 let bob = (secs * 2.1 + rnd(4) * TAU).sin() * 0.06 * radius;
                 let ring = to + Vec3::new(a.cos() * r, a.sin() * r, (rnd(1) - 0.5) * radius * 0.9 + bob);
-                let join = smootherstep(secs * 30.0 / (ph.frames as f32 * 0.35).min(22.0));
-                let mut f = Fly { pos: from.pos.lerp(ring, join), spin: from.spin, scale: from.scale };
+                let join = smootherstep(secs / (ph.frames as f32 / self.fps * 0.35).min(22.0 / 30.0));
+                let mut f = Fly { pos: from.pos.lerp(ring, join), spin: from.spin, scale: from.scale, turn: from.turn };
                 f.spin += (secs - (1.0 - (-secs * 2.0).exp()) * 0.5) * (2.0 + 3.0 * rnd(2));
                 if absorb {
                     f.scale = shrink(0.85);
@@ -317,12 +373,12 @@ impl SceneMotion {
                 let r = r0 + (radius * 0.12 - r0) * smootherstep(u.powf(0.85));
                 let a = a0 + ph.turns as f32 * TAU * u.powf(1.7);
                 let z = d.z * (1.0 - smootherstep(u * 1.5)) - radius * 0.55 * ((u - 0.55) / 0.45).max(0.0).powi(2);
-                Fly { pos: to + Vec3::new(a.cos() * r, a.sin() * r, z), spin: whole_turns(2.0, u * u), scale: shrink(0.8) }
+                Fly { pos: to + Vec3::new(a.cos() * r, a.sin() * r, z), spin: whole_turns(2.0, u * u), scale: shrink(0.8), turn: from.turn }
             }
             SwarmMode::Burst => {
                 let mut dir = Vec3::new(rnd(0) - 0.5, rnd(1) - 0.5, rnd(2) * 0.8) * 2.0;
                 dir = (dir.normalize_or_zero() + (from.pos - to).normalize_or_zero() * 0.8).normalize_or(Vec3::Z);
-                let life = ph.frames as f32 / 30.0;
+                let life = ph.frames as f32 / self.fps;
                 let speed = radius / life.min(0.7) * (0.55 + 0.75 * rnd(3));
                 let (mut p, mut v) = (from.pos, dir * speed);
                 let floor = from.pos.z.min(0.0) + 0.02;
@@ -338,7 +394,32 @@ impl SceneMotion {
                     }
                     left -= h;
                 }
-                Fly { pos: p, spin: from.spin + (1.0 - (-secs * 1.4).exp()) * (4.0 + 9.0 * rnd(4)), scale: shrink(0.72) }
+                Fly { pos: p, spin: from.spin + (1.0 - (-secs * 1.4).exp()) * (4.0 + 9.0 * rnd(4)), scale: shrink(0.72), turn: from.turn }
+            }
+            SwarmMode::Flutter => {
+                let count = spec.copies.as_ref().map_or(1, |c| c.count).max(2);
+                let (r, a) = (radius * rnd(0).powf(0.62), rnd(1) * TAU);
+                let slope = 1.0 - (r / radius.max(0.01)).powi(2);
+                let rise = ph.arc as f32 * slope * i as f32 / (count - 1) as f32;
+                let end = to + Vec3::new(a.cos() * r, a.sin() * r, rise + 0.012 + 0.02 * rnd(2));
+                // Lets go gently and soon falls as fast as the air allows.
+                let gentle = |x: f32| x - (1.0 - (-6.0 * x).exp()) / 6.0;
+                let e = gentle(u) / gentle(1.0);
+                let free = (1.0 - e).max(0.0).powf(0.35) * (u * 7.0).min(1.0);
+                let (heading, beat) = (rnd(3) * TAU, TAU * (0.55 + 0.45 * rnd(4)));
+                let swing = secs.min(ph.frames as f32 / self.fps) * beat + rnd(5) * TAU;
+                let side = Vec3::new(heading.cos(), heading.sin(), 0.0);
+                let reach = (0.16 + 0.3 * rnd(6)) * free;
+                let pos = from.pos.lerp(end, e) + side * swing.sin() * reach - Vec3::Z * (2.0 * swing).cos() * reach * 0.22;
+                // Leans into each swing; one in three also rolls over and over.
+                let lean = Quat::from_axis_angle(Vec3::new(-side.y, side.x, 0.0), swing.cos() * 0.95 * free);
+                let halves = if rnd(7) < 0.36 { (ph.frames as f32 / self.fps * (2.0 + 2.5 * rnd(8))).round() } else { 0.0 };
+                let roll = Quat::from_rotation_x(halves * PI * e);
+                let bed = Quat::from_rotation_x((rnd(9) - 0.5) * 0.5 * (rise * 6.0).min(1.0)) * Quat::from_rotation_y((rnd(10) - 0.5) * 0.5 * (rise * 6.0).min(1.0));
+                let yaw = Quat::from_rotation_z(rnd(11) * TAU + (rnd(12) - 0.5) * 5.0 * e);
+                let turn = lean * Quat::IDENTITY.slerp(bed, e) * yaw * roll;
+                let settle = smootherstep(u * 5.0);
+                Fly { pos, spin: from.spin * (1.0 - settle), scale: shrink(0.8), turn: from.turn.slerp(turn, if k == 0 { 1.0 } else { settle }) }
             }
         }
     }
@@ -355,7 +436,7 @@ impl SceneMotion {
         if let Some(b) = &spec.bob {
             // Neighbours ride the same swell slightly out of step.
             let here = loc + slot.offset;
-            let phase = frame / 30.0 / b.period.max(0.1) as f32 * TAU - here.x * 0.55 - here.y * 0.8 + hash01(5, i as u32, 0) * 0.9;
+            let phase = frame / self.fps / b.period.max(0.1) as f32 * TAU - here.x * 0.55 - here.y * 0.8 + hash01(5, i as u32, 0) * 0.9;
             loc.z += phase.sin() * b.height as f32;
             tilt = [(phase + 0.7).cos() * b.tilt as f32, (phase * 0.73 + 1.9).sin() * b.tilt as f32 * 0.8];
         }
@@ -395,7 +476,7 @@ impl SceneMotion {
             pos = f.pos;
             size *= f.scale;
             let axis = Vec3::new(hash01(3, i as u32, 0) - 0.5, hash01(3, i as u32, 1) - 0.5, hash01(3, i as u32, 2) - 0.2);
-            spin = Mat4::from_axis_angle(axis.normalize_or(Vec3::Z), f.spin);
+            spin = Mat4::from_quat(f.turn) * Mat4::from_axis_angle(axis.normalize_or(Vec3::Z), f.spin);
         }
         let base = if stretch_from_base { m.lo.z } else { 0.0 };
         Some(
@@ -419,7 +500,7 @@ impl SceneMotion {
         if let Some(sh) = &spec.shatter {
             let (t0, t1) = (sh.at as f32, (sh.at + sh.frames) as f32);
             let chunks = |f: f32| {
-                m.tracks.iter().enumerate().map(|(k, t)| Placed { mat: t.at(f), chunk: Some(k) }).collect::<Vec<_>>()
+                m.tracks.iter().enumerate().map(|(k, t)| Placed::new(t.at(f, self.clock), Some(k))).collect::<Vec<_>>()
             };
             if !sh.reverse && frame >= t0 {
                 return chunks(frame);
@@ -432,23 +513,53 @@ impl SceneMotion {
         }
         if let (Some(r), Some(clock)) = (&spec.rain, &m.rain) {
             let Some(top) = self.place(spec, m, 0, frame) else { return Vec::new() };
-            return rain_at(r, clock, spec.window, frame).into_iter().map(|(k, at)| Placed { mat: top * at, chunk: Some(k) }).collect();
+            return rain_at(r, clock, spec.window, frame).into_iter().map(|(k, at)| Placed::new(top * at, Some(k))).collect();
         }
         if let (Some(l), Some(known)) = (&spec.label, &m.letters) {
             let Some(top) = self.place(spec, m, 0, frame) else { return Vec::new() };
-            return placed(ir, spec, l, known, top, frame).into_iter().map(|(k, mat)| Placed { mat, chunk: Some(k) }).collect();
+            return placed(ir, spec, l, known, top, frame).into_iter().map(|(k, mat)| Placed::new(mat, Some(k))).collect();
+        }
+        if let Some(pet) = &m.pet {
+            return pet.at(frame).into_iter().map(|(k, mat)| Placed::new(mat, Some(k))).collect();
+        }
+        if let Some(d) = &spec.drawing {
+            let Some(top) = self.place(spec, m, 0, frame) else { return Vec::new() };
+            return vec![Placed::new(facing(ir, d, top, frame), Some(if d.text.is_some() { 0 } else { d.card(frame) }))];
         }
         let one = |i: usize| {
             let simulated = spec.physics.is_some().then(|| m.tracks.get(i)).flatten().filter(|t| frame >= t.start);
-            let mat = simulated.map(|t| t.at(frame)).or_else(|| self.place(spec, m, i, frame))?;
+            let mat = simulated.map(|t| t.at(frame, self.clock)).or_else(|| self.place(spec, m, i, frame))?;
             // Growth keeps playing if the object is let go halfway.
-            Some(Placed { mat, chunk: None })
+            let bend = if spec.flex > 0.0 { self.bend(spec, m, i, frame, mat) } else { None };
+            Some(Placed { mat, chunk: None, bend })
         };
         if m.slots.len() > 512 {
             (0..m.slots.len()).into_par_iter().filter_map(one).collect()
         } else {
             (0..m.slots.len()).filter_map(one).collect()
         }
+    }
+
+    /// Paper gives way to the air it crosses, trembles with speed and keeps a crease when it lies still.
+    fn bend(&self, spec: &ResolvedStageProp, m: &PropMotion, i: usize, frame: f32, now: Mat4) -> Option<[f32; 5]> {
+        let track = spec.physics.is_some().then(|| m.tracks.get(i)).flatten().filter(|t| frame > t.start);
+        let back = |lag: f32| match track {
+            Some(t) => Some(t.at(frame - lag, self.clock)),
+            None => self.place(spec, m, i, frame - lag),
+        };
+        let cut = self.cuts.iter().any(|c| frame - 1.5 < *c as f32 && frame >= *c as f32);
+        let before = back(1.5).filter(|_| !cut).unwrap_or(now);
+        let (_, turn, at) = now.to_scale_rotation_translation();
+        let wind = turn.inverse() * (at - before.w_axis.truncate()) * (self.fps / 1.5);
+        let long = (m.hi - m.lo).max_element().max(1e-3);
+        let (speed, flex) = (wind.length(), spec.flex as f32);
+        let r = |k: u32| hash01(29, i as u32, k);
+        let lies = track.is_some() || !spec.swarm.is_empty();
+        let across = -(wind.z * 0.42).clamp(-1.1, 1.1) * (0.6 + 0.8 * r(0)) + (r(1) - 0.5) * 0.7;
+        let along = -(wind.z * 0.2).clamp(-0.5, 0.5) * (r(2) * 2.0 - 0.6) + (r(3) - 0.5) * 0.3;
+        let ripple = 0.055 * (speed / 1.6).min(1.0) + if lies { 0.0 } else { 0.018 };
+        let phase = frame / self.fps * (7.0 + 4.0 * r(4)) + r(5) * TAU;
+        Some([flex * across / long, flex * along / long, flex * ripple * long, phase, 5.2 / long])
     }
 
     /// A crowd placed once and for all, without colour changes either: it can be prepared beforehand.
@@ -460,7 +571,8 @@ impl SceneMotion {
             && spec.vanish.is_none()
             && spec.tint.is_empty()
             && spec.glow.is_empty()
-            && crate::models::animated_glb_parts(spec.kind.strip_prefix("model:").and_then(|n| ir.models.get(n)).map_or(&[][..], |p| p)).is_empty()
+            && !spec.kind.strip_prefix("model:").and_then(|n| ir.models.get(n))
+                .is_some_and(|parts| parts.iter().any(|p| p.file.as_deref().and_then(crate::glb::animated).is_some()))
             && self.still(spec, m, 0.0, 0.0)
     }
 
@@ -475,6 +587,11 @@ impl SceneMotion {
             && spec.bob.is_none()
             && spec.follow.is_none()
             && spec.label.is_none()
+            && spec.critter.is_none()
+            && spec.flex == 0.0
+            && spec.drawing.is_none()
+            && spec.sketch.is_empty()
+            && spec.erase.is_empty()
             && spec.rain.is_none()
             && rests(&spec.grow)
             && rests(&spec.vanish)
@@ -601,10 +718,11 @@ fn drive(w: &mut PhysicsWorld, h: RigidBodyHandle, p: Vec3, q: Quat) {
 }
 
 fn simulate(m: &mut SceneMotion, ir: &SceneIr, meshes: &[Vec<MeshPiece>], set: &str, live: &[usize]) -> Result<()> {
+    let clock = m.clock;
     let new_world = || {
         let mut w = PhysicsWorld::new();
         w.gravity = Vector::new(0.0, 0.0, -GRAVITY);
-        w.integration_parameters.dt = 1.0 / (30.0 * SAMPLES * SUBSTEPS as f32);
+        w.integration_parameters.dt = clock.dt;
         let floor = ColliderBuilder::cuboid(200.0, 200.0, 5.0).translation(Vector::new(0.0, 0.0, -5.0));
         w.insert_collider(floor.friction(0.7).restitution(0.2), None);
         w
@@ -684,13 +802,13 @@ fn simulate(m: &mut SceneMotion, ir: &SceneIr, meshes: &[Vec<MeshPiece>], set: &
             let mut own = new_world();
             add_scenery(&mut own);
             let bodies = break_apart(&mut own, m, ir, idx, (sh.at + sh.frames) as f32);
-            let n = (sh.frames as f32 * SAMPLES) as usize;
+            let n = (sh.frames as f32 * clock.samples) as usize;
             let mut rec: Vec<Vec<(Vec3, Quat)>> = bodies.iter().map(|_| Vec::with_capacity(n + 1)).collect();
             for _ in 0..=n {
                 for (r, (h, _)) in rec.iter_mut().zip(&bodies) {
                     r.push(gpose(own.bodies[*h].position()));
                 }
-                (0..SUBSTEPS).for_each(|_| own.step());
+                (0..clock.substeps).for_each(|_| own.step());
             }
             store(m, idx, sh.at as f32, bodies, rec);
         }
@@ -705,13 +823,13 @@ fn simulate(m: &mut SceneMotion, ir: &SceneIr, meshes: &[Vec<MeshPiece>], set: &
         return Ok(());
     }
     // A little run-up lets kinematic bodies pick up speed before the first contact.
-    let begin = (first - 6.0).max(0.0).floor();
-    let total = ((ir.end as f32 - begin) * SAMPLES) as usize;
+    let begin = (first - 0.2 * m.fps).max(0.0).floor();
+    let total = ((ir.end as f32 - begin) * clock.samples) as usize;
     let mut fall_rec: Vec<Vec<(Vec3, Quat)>> = vec![Vec::new(); falling.len()];
     let mut broken: Vec<(usize, f32, Vec<(RigidBodyHandle, f32)>, Vec<Vec<(Vec3, Quat)>>)> = Vec::new();
 
     for n in 0..=total {
-        let f = begin + n as f32 / SAMPLES;
+        let f = begin + n as f32 / clock.samples;
         for (k, x) in falling.iter_mut().enumerate() {
             let spec = &ir.stage_props[x.prop];
             if x.body.is_none() && f >= x.release {
@@ -720,7 +838,7 @@ fn simulate(m: &mut SceneMotion, ir: &SceneIr, meshes: &[Vec<MeshPiece>], set: &
                 let Some(now) = m.place(spec, motion, x.copy, f) else { continue };
                 let (s, q, p) = now.to_scale_rotation_translation();
                 // Keep the momentum of the keyframes: a thrown object leaves the hand moving.
-                let before = m.place(spec, motion, x.copy, f - 0.5).map_or(p, |b| b.w_axis.truncate());
+                let before = m.place(spec, motion, x.copy, f - m.fps / 60.0).map_or(p, |b| b.w_axis.truncate());
                 let carried = (p - before) * 60.0;
                 let v = Vec3::from(phy.velocity.map(|v| v as f32)) + if carried.length() < 25.0 { carried } else { Vec3::ZERO };
                 let spin = Vec3::from(phy.spin.map(|v| (v as f32).to_radians()));
@@ -753,8 +871,8 @@ fn simulate(m: &mut SceneMotion, ir: &SceneIr, meshes: &[Vec<MeshPiece>], set: &
                 r.push(gpose(w.bodies[*h].position()));
             }
         }
-        for step in 1..=SUBSTEPS {
-            let g = f + step as f32 / (SAMPLES * SUBSTEPS as f32);
+        for step in 1..=clock.substeps {
+            let g = f + step as f32 / (clock.samples * clock.substeps as f32);
             for (idx, copy, h) in &solids {
                 let spec = &ir.stage_props[*idx];
                 if spec.poses.is_empty() && spec.grow.is_none() && spec.vanish.is_none() && spec.bob.is_none() {
@@ -889,6 +1007,20 @@ mod tests {
     }
 
     #[test]
+    fn falling_at_half_a_second_is_independent_of_authoring_fps() {
+        let mut heights = Vec::new();
+        for fps in [24, 30, 60, 120] {
+            let mut p = prop("caja", json!({"loc":[0,0,6],"physics":{"at": fps / 2}}));
+            p["fps"] = json!(fps);
+            let (ir, m) = scene(p);
+            let z = pos(&m.instances(&ir, 0, fps as f32)[0]).z;
+            assert!((z - (6.0 - 0.5 * GRAVITY * 0.25)).abs() < 0.03, "{fps}: {z}");
+            heights.push(z);
+        }
+        assert!(heights.windows(2).all(|pair| (pair[0]-pair[1]).abs() < 0.0001), "{heights:?}");
+    }
+
+    #[test]
     fn dropped_boxes_rest_on_the_floor_and_on_scenery() {
         let (ir, m) = scene(prop("caja", json!({"loc":[0,0,3],"physics":{"at":10}})));
         assert!((pos(&m.instances(&ir, 0, 5.0)[0]).z - 3.0).abs() < 1e-4, "waits until released");
@@ -960,6 +1092,27 @@ mod tests {
             prev = Some(now);
         }
         assert!(m.instances(&ir, 0, 175.0).is_empty(), "the last phase swallows everything");
+    }
+
+    #[test]
+    fn a_rain_of_paper_appears_in_turn_bends_in_the_air_and_rests_in_a_pile() {
+        let mut plan = prop("hoja", json!({
+            "loc":[0,0,6],"flex":1,"copies":{"pattern":"scatter","count":200,"size":[4,4,1],"stagger":0.3},
+            "swarm":[{"mode":"flutter","at":10,"frames":60,"to":[0,0,0.02],"radius":2.0,"arc":0.5}]
+        }));
+        plan["models"] = json!({"hoja":[{"shape":"sheet","size":[0.3,0.13,0.004],"color":"66cc88"}],"mesa":[{"shape":"box","size":[2,2,0.1],"loc":[9,0,1.0],"color":"885533"}]});
+        let (ir, m) = scene(plan);
+        assert!(m.instances(&ir, 0, 5.0).is_empty(), "no paper waits in the sky before its turn");
+        let falling = m.instances(&ir, 0, 45.0);
+        assert!(falling.len() > 50 && falling.len() < 200);
+        assert!(falling.iter().filter(|p| p.bend.is_some_and(|b| b[0].abs() > 0.02)).count() > falling.len() / 4, "it bends as it falls");
+        let (a, b) = (m.instances(&ir, 0, 140.0), m.instances(&ir, 0, 170.0));
+        assert_eq!(b.len(), 200);
+        for (p, q) in a.iter().zip(&b) {
+            assert!(pos(p).distance(pos(q)) < 1e-3, "once down it stays down");
+            assert!((0.0..=0.75).contains(&pos(q).z) && pos(q).truncate().length() < 2.4, "{}", pos(q));
+        }
+        assert!(b.iter().any(|p| pos(p).z > 0.25), "it piles up in the middle");
     }
 
     #[test]

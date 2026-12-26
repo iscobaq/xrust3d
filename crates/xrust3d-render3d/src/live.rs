@@ -46,7 +46,7 @@ impl Render3dEngine {
         ir.motion_blur = false;
         let scene = self.build_gpu_scene(&ir)?;
         std::fs::create_dir_all(work_dir)?;
-        let anchors: AnchorTrackFile = self.project_anchors(&ir, &scene);
+        let anchors: AnchorTrackFile = crate::project_anchors(&ir, &scene.motion);
         std::fs::write(work_dir.join("anclas.json"), serde_json::to_string(&anchors)?)?;
         let cuts: Vec<ShotCut> = ir.shots.iter().map(|s| ShotCut { name: s.name.clone(), start: s.start, end: s.end }).collect();
         std::fs::write(work_dir.join("cuts.json"), serde_json::to_string(&cuts)?)?;

@@ -301,6 +301,8 @@ fn mix<const N: usize>(a: [f32; N], b: [f32; N], w: f32) -> [f32; N] {
 }
 
 pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
+    // The smoothing filters were authored at 30 Hz. Space the taps in seconds.
+    let tick = a.fps as f32 / 30.0;
     let base = a.loc.map(|v| v as f32);
     let loc_keys = keys(a, |p| p.loc);
     let span = span(a, &loc_keys, frame);
@@ -337,7 +339,7 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
             }
         }
         if let Some(was) = was {
-            let w = smootherstep((f - since) / 9.0);
+            let w = smootherstep((f - since) / (9.0 * tick));
             p.torso = mix(was.torso, p.torso, w);
             p.head = mix(was.head, p.head, w);
             p.arms = [mix(was.arms[0], p.arms[0], w), mix(was.arms[1], p.arms[1], w)];
@@ -356,15 +358,15 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
     };
 
     // Nothing to filter when every key and gesture near this instant is the same.
-    let (lo, hi) = (frame - PAST as f32, frame + AHEAD as f32);
+    let (lo, hi) = (frame - PAST as f32 * tick, frame + AHEAD as f32 * tick);
     let still = |ks: &[f32]| !ks.iter().any(|k| *k > lo && *k < hi) && !(ks.iter().any(|k| *k <= lo) && ks.iter().any(|k| *k >= hi));
     let times: Vec<f32> = a.poses.iter().filter(|(_, p)| p.torso.or(p.head).or(p.arm_l).or(p.arm_r).is_some() || p.elbows.is_some()).map(|(k, _)| *k as f32).collect();
-    let calm = still(&times) && !gestures.iter().any(|x| (x.at as f32) < hi && (x.at + x.frames) as f32 > lo) && !(carried && frame - since < 24.0);
+    let calm = still(&times) && !gestures.iter().any(|x| (x.at as f32) < hi && (x.at + x.frames) as f32 > lo) && !(carried && frame - since < 24.0 * tick);
 
     let w = weights();
     let mut p = ask(frame);
     if !calm {
-        let samples: [Upper; TAPS] = std::array::from_fn(|i| ask(frame + (i as i32 - PAST) as f32));
+        let samples: [Upper; TAPS] = std::array::from_fn(|i| ask(frame + (i as i32 - PAST) as f32 * tick));
         let sum = |k: &Kernel, get: &dyn Fn(&Upper) -> f32| samples.iter().zip(k).map(|(s, w)| get(s) * w).sum::<f32>();
         for i in 0..3 {
             p.torso[i] = sum(&w.torso, &|s| s.torso[i]);
@@ -380,7 +382,7 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
     let Upper { mut torso, mut head, arms: [mut arm_l, mut arm_r], mut elbows } = p;
 
     let yaw_at = |f: f32| curve(&yaws, f.clamp(since, edge.max(since)), [a.yaw as f32], span)[0];
-    let yaw = if yaws.len() < 2 { yaw_at(frame) } else { w.yaw.iter().enumerate().map(|(i, k)| yaw_at(frame + (i as i32 - PAST) as f32) * k).sum() };
+    let yaw = if yaws.len() < 2 { yaw_at(frame) } else { w.yaw.iter().enumerate().map(|(i, k)| yaw_at(frame + (i as i32 - PAST) as f32 * tick) * k).sum() };
     let root_rot = curve(&keys(a, |p| p.root_rot), frame, [0.0; 2], span);
     let mut legs = curve(&keys(a, |p| p.legs), frame, [0.0; 2], span);
     let mut knees = curve(&keys(a, |p| p.knees), frame, [0.0; 2], span);
@@ -391,22 +393,22 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
     let up = 1.0 - lying;
 
     // Turning starts in the eyes; the chest comes next and the feet step round.
-    let ahead = yaw_at(frame + 6.0) - yaw_at(frame + 1.0);
+    let ahead = yaw_at(frame + 6.0 * tick) - yaw_at(frame + tick);
     head[2] += (ahead * 0.75).clamp(-34.0, 34.0) * up;
-    torso[2] += ((yaw_at(frame + 3.0) - yaw_at(frame)) * 0.5).clamp(-14.0, 14.0) * up;
+    torso[2] += ((yaw_at(frame + 3.0 * tick) - yaw_at(frame)) * 0.5).clamp(-14.0, 14.0) * up;
 
     // Weight: lean into every start and turn, and back when braking.
-    let vel = |f: f32| (place(f + 1.5) - place(f - 1.5)) * 10.0;
+    let vel = |f: f32| (place(f + 1.5 * tick) - place(f - 1.5 * tick)) * 10.0;
     let moving = loc_keys.len() > 1;
     let v = if moving { vel(frame) } else { Vec3::ZERO };
     if moving && v.length() < 14.0 {
-        let acc = ((vel(frame + 3.0) - vel(frame - 3.0)) * 5.0).truncate();
+        let acc = ((vel(frame + 3.0 * tick) - vel(frame - 3.0 * tick)) * 5.0).truncate();
         let (s, c) = yaw.to_radians().sin_cos();
         let k = (1.0 - Vec2::new(v.x, v.y).length() / 14.0).max(0.0) * up;
         torso[0] += (acc.dot(Vec2::new(s, -c)) * 0.85).clamp(-10.0, 10.0) * k;
         torso[1] += (acc.dot(Vec2::new(c, s)) * 0.6).clamp(-7.0, 7.0) * k;
     }
-    let spin = (yaw_at(frame + 1.0) - yaw_at(frame - 1.0)).abs() * 15.0;
+    let spin = (yaw_at(frame + tick) - yaw_at(frame - tick)).abs() * 15.0;
     let pivot = smootherstep((spin - 40.0) / 120.0) * (1.0 - smootherstep(v.length() / 0.5)) * up;
     if pivot > 0.0 {
         let step = (yaw / 34.0 * PI).sin();
@@ -424,13 +426,13 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
         }
     }
     let height = |f: f32| place(f).z + hop(a, f).0;
-    let climb = |f: f32| (height(f + 0.5) - height(f - 0.5)) * 30.0;
+    let climb = |f: f32| (height(f + 0.5 * tick) - height(f - 0.5 * tick)) * 30.0;
     let mut squash = 0.0;
     if moving || !gestures.is_empty() {
         let now = climb(frame);
         squash = (now.abs() * 0.013).min(0.07);
         if now > -0.4 {
-            let hit = (1..8).map(|t| (-climb(frame - t as f32) - 1.2).max(0.0) * (1.0 - t as f32 / 8.0)).fold(0.0, f32::max);
+            let hit = (1..8).map(|t| (-climb(frame - t as f32 * tick) - 1.2).max(0.0) * (1.0 - t as f32 / 8.0)).fold(0.0, f32::max);
             squash -= (hit * 0.035).min(0.12);
         }
         squash *= up;
@@ -438,7 +440,7 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
 
     // Nobody is ever a statue: weight from one foot to the other, breath, glances and restless hands.
     let phi = name_phase(&a.name) + if a.who == a.name { 0.0 } else { name_phase(&a.who) - name_phase(&a.name) };
-    let (t, alive) = (frame / 30.0, a.flow as f32 * up * (1.0 - smootherstep(v.length() / 1.2) * 0.8));
+    let (t, alive) = (frame / a.fps as f32, a.flow as f32 * up * (1.0 - smootherstep(v.length() / 1.2) * 0.8));
     let wave = |hz: f32, k: f32| (TAU * hz * t + phi * k).sin();
     let sway = wave(0.31, 1.0) * 0.7 + wave(0.53, 1.9) * 0.3;
     let breath = wave(0.42, 1.3);

@@ -1,0 +1,58 @@
+{
+  "about": "Luz grande y cálida: sombras visibles de borde blando, colores limpios y nada quemado.",
+  "params": {
+    "set": {
+      "about": "Escenario donde pasa"
+    },
+    "cielo": {
+      "about": "Color del cielo",
+      "default": "a4d8f5"
+    },
+    "suelo": {
+      "about": "Color que rebota del suelo",
+      "default": "dccdb0"
+    },
+    "sol": {
+      "about": "Color del sol",
+      "default": "fff0d6"
+    },
+    "fuerza": {
+      "about": "Fuerza del sol",
+      "default": 2.8
+    },
+    "suave": {
+      "about": "0 = la luz de siempre, 1 = completa",
+      "default": 1
+    }
+  },
+  "example": {
+    "use": "luz_suave",
+    "set": "Escena"
+  },
+  "adds": {
+    "lights": {
+      "{set}": [
+        [
+          0,
+          {
+            "sky": "{cielo}",
+            "sky_strength": 0.85,
+            "ground": "{suelo}",
+            "sun": "{sol}",
+            "sun_energy": "{fuerza}",
+            "sun_dir": [
+              -0.5,
+              -0.62,
+              1.0
+            ],
+            "haze": 0,
+            "exposure": -0.05,
+            "clouds": 0.25,
+            "shadow_reach": 60,
+            "soft": "{suave}"
+          }
+        ]
+      ]
+    }
+  }
+}

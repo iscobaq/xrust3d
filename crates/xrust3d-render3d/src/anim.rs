@@ -427,7 +427,7 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
 
     // 1) Grounded Living Presence (subtle breathing + natural micro-awareness, ZERO pogo/floating)
     let phi = name_phase(&spec.name);
-    let t = frame_f / 30.0;
+    let t = frame_f / spec.fps as f32;
     let breath = (t * 2.35 + phi).sin();
     let shift = (t * 1.18 + phi * 1.73).sin();
     let look_micro = (t * 1.55 + phi * 2.11).sin();
@@ -451,7 +451,7 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
         let dtf = (fb - fa).max(0.25);
         let pa = Vec3::from(eval_spline_vec3(&loc_pts, fa, base_loc));
         let pb = Vec3::from(eval_spline_vec3(&loc_pts, fb, base_loc));
-        let horiz_speed = ((pb.x - pa.x).powi(2) + (pb.y - pa.y).powi(2)).sqrt() * (30.0 / dtf);
+        let horiz_speed = ((pb.x - pa.x).powi(2) + (pb.y - pa.y).powi(2)).sqrt() * (spec.fps as f32 / dtf);
 
         if horiz_speed > 0.38 && horiz_speed < 14.0 {
             // Distance-locked stride phase so feet NEVER ice-skate or vibrate
@@ -673,7 +673,7 @@ pub fn eval_camera(
     // Subtle organic cinema handheld breath (damped on tight macro close-ups!)
     let dist = (tgt_l - eye_l).length();
     let drift_amp = 0.0085 * ((dist - 1.4) / 3.0).clamp(0.15, 1.0);
-    let t = frame_f / 30.0;
+    let t = frame_f / shot.fps as f32;
     let drift = Vec3::new(
         (t * 1.12 + 0.4).sin() * drift_amp,
         0.0,
@@ -815,6 +815,7 @@ pub fn project_world_to_canvas(
 #[cfg(test)]
 pub(crate) fn test_actor() -> ResolvedActor {
     ResolvedActor {
+        fps: 30,
         name: "Isco".into(),
         kind: "isco_2d".into(),
         set: "Arena".into(),
@@ -834,6 +835,10 @@ pub(crate) fn test_actor() -> ResolvedActor {
         flow: 0.0,
         who: String::new(),
         carry: None,
+        sketch: Vec::new(),
+        flat: Vec::new(),
+        hat: Vec::new(),
+        erase: Vec::new(),
     }
 }
 
@@ -865,6 +870,8 @@ mod tests {
             (30, ActorPose { loc: Some([4.5, 0.0, 0.0]), ..Default::default() }),
         ];
         let shot = ResolvedShot {
+            fps: 30,
+            style: None,
             name: "Run".into(),
             set: "Arena".into(),
             start: 0,

@@ -305,10 +305,10 @@ pub fn try_build(
             v.normal = v.normal.map(|n| -n);
         });
         under.indices.chunks_mut(3).for_each(|t| t.swap(1, 2));
-        on_head.extend([(dome, cloth(&hex)), (brim, cloth(&hex)), (under, cloth(&hex))]);
+        on_head.extend([dome, brim, under].map(|m| (m, cloth(&hex).worn_as_hat())));
     }
     if let Some(hex) = maybe("beanie") {
-        on_head.push((beanie(1.0), cloth(&hex)));
+        on_head.push((beanie(1.0), cloth(&hex).worn_as_hat()));
     }
     if let Some(hex) = maybe("beard") {
         let mut m = CpuMesh::new();

@@ -150,14 +150,15 @@ impl Flames {
                 continue;
             }
             for (n, aura) in a.auras.iter().enumerate() {
-                out.extend(one(body, aura, n as u32, origin, shot, frame, cam));
+                out.extend(one(body, aura, n as u32, origin, shot, frame, ir.fps as f32, cam));
             }
         }
         out
     }
 }
 
-fn one(body: &Body, aura: &Aura<u32>, n: u32, origin: Vec3, shot: [f32; 2], frame: f32, cam: &EvalCamera) -> Option<FlameDraw> {
+fn one(body: &Body, aura: &Aura<u32>, n: u32, origin: Vec3, shot: [f32; 2], frame: f32, fps: f32, cam: &EvalCamera) -> Option<FlameDraw> {
+    let tick = fps / 30.0;
     let power = |f: f32| number(&aura.amount, f, 1.0).max(0.0);
     let now = power(frame);
     let recent = power((frame - 12.0).max(shot[0]));
@@ -197,10 +198,10 @@ fn one(body: &Body, aura: &Aura<u32>, n: u32, origin: Vec3, shot: [f32; 2], fram
     for i in 0..count {
         let r0 = |c: u32| hash01(seed, i, c);
         let life = (if energy { 11.0 } else { 15.0 }) * (0.75 + 0.6 * r0(0));
-        let x = frame / life + r0(1) * 7.0;
+        let x = frame / (life * tick) + r0(1) * 7.0;
         let (cycle, u) = (x.floor(), x.fract());
         let r = |c: u32| hash01(seed ^ 0x9e37, i.wrapping_mul(613).wrapping_add(cycle as u32), c);
-        let born = frame - u * life;
+        let born = frame - u * life * tick;
         let p = power(born.max(shot[0]));
         if r(0) >= p {
             continue;
@@ -239,10 +240,10 @@ fn one(body: &Body, aura: &Aura<u32>, n: u32, origin: Vec3, shot: [f32; 2], fram
         let sparks = (total * 2.6) as u32;
         for i in 0..sparks {
             let life = 26.0 * (0.7 + 0.7 * hash01(seed, i, 21));
-            let x = frame / life + hash01(seed, i, 22) * 5.0;
+            let x = frame / (life * tick) + hash01(seed, i, 22) * 5.0;
             let (cycle, u) = (x.floor(), x.fract());
             let r = |c: u32| hash01(seed ^ 0x77, i.wrapping_mul(311).wrapping_add(cycle as u32), c);
-            let born = frame - u * life;
+            let born = frame - u * life * tick;
             let p = power(born.max(shot[0]));
             if r(0) >= p {
                 continue;
@@ -264,9 +265,9 @@ fn one(body: &Body, aura: &Aura<u32>, n: u32, origin: Vec3, shot: [f32; 2], fram
         // Electric arcs: a jagged path beside the body, redrawn every couple of frames.
         for i in 0..(total * 0.7) as u32 {
             let life = 5.0 + 4.0 * hash01(seed, i, 41);
-            let x = frame / life + hash01(seed, i, 42) * 9.0;
+            let x = frame / (life * tick) + hash01(seed, i, 42) * 9.0;
             let (cycle, u) = (x.floor(), x.fract());
-            let shape = (frame / 2.0).floor() as u32;
+            let shape = (frame / (2.0 * tick)).floor() as u32;
             let r = |c: u32| hash01(seed ^ 0x1f3, i.wrapping_mul(739).wrapping_add(cycle as u32), c);
             if r(0) >= 0.55 * now.min(1.6) {
                 continue;
@@ -291,6 +292,7 @@ fn one(body: &Body, aura: &Aura<u32>, n: u32, origin: Vec3, shot: [f32; 2], fram
     }
 
     let colors = palette(aura);
+    let frame = frame / tick;
     let flicker = 0.88 + 0.12 * ((frame * 0.9).sin() * (frame * 0.37 + 1.3).sin());
     let light = (aura.light > 0.0).then(|| (origin + middle - forward * 0.75 * scale + Vec3::Z * 0.2, 1.5 * now.min(3.0).sqrt() * flicker * aura.light as f32 * if whole { 1.0 } else { 0.6 }, colors[1].map(|c| c * 0.68 + 0.32)));
     Some(FlameDraw {

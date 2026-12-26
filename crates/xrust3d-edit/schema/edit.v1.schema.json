@@ -1,0 +1,1142 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "title": "xrust3d · edit v1",
+ "description": "Montaje de video. Rutas relativas a este archivo o al estudio; tiempos en segundos. Compruébalo con xrust3d edit validate.",
+ "type": "object",
+ "properties": {
+  "version": {
+   "const": 1,
+   "default": 1
+  },
+  "name": {
+   "type": "string"
+  },
+  "width": {
+   "type": [
+    "integer",
+    "null"
+   ],
+   "description": "Par, 160 o más. Por defecto 1920, o 1080 en vertical.",
+   "minimum": 160
+  },
+  "height": {
+   "type": [
+    "integer",
+    "null"
+   ],
+   "minimum": 160
+  },
+  "portrait": {
+   "type": "boolean",
+   "description": "Vertical 1080x1920.",
+   "default": false
+  },
+  "fps": {
+   "type": "integer",
+   "default": 30,
+   "minimum": 1,
+   "maximum": 120
+  },
+  "background": {
+   "type": "string",
+   "description": "Fondo del lienzo.",
+   "pattern": "^#[0-9A-Fa-f]{6}$"
+  },
+  "sources": {
+   "type": "object",
+   "additionalProperties": {
+    "$ref": "#/definitions/source"
+   }
+  },
+  "clips": {
+   "type": "array",
+   "items": {
+    "$ref": "#/definitions/clip"
+   },
+   "description": "Al menos uno.",
+   "minItems": 1
+  },
+  "color": {
+   "$ref": "#/definitions/color",
+   "description": "Color de todo el video."
+  },
+  "graphics": {
+   "type": "array",
+   "items": {
+    "$ref": "#/definitions/graphic"
+   }
+  },
+  "ayudas": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "ayudas.json del estudio."
+  },
+  "subtitles": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/subtitles"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "audio": {
+   "$ref": "#/definitions/audio"
+  }
+ },
+ "required": [
+  "clips"
+ ],
+ "patternProperties": {
+  "^[$_]": {}
+ },
+ "additionalProperties": false,
+ "definitions": {
+  "source": {
+   "description": "Un archivo o fondo con nombre, para usarlo en los clips.",
+   "oneOf": [
+    {
+     "type": "object",
+     "properties": {
+      "kind": {
+       "const": "video"
+      },
+      "path": {
+       "type": "string",
+       "description": "Video, o un audio solo: entonces se oye y no se ve (voz en off)."
+      },
+      "words": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "description": "words.json, Whisper JSON, .srt o .vtt de ESE video sin cortar."
+      }
+     },
+     "required": [
+      "kind",
+      "path"
+     ],
+     "patternProperties": {
+      "^[$_]": {}
+     },
+     "additionalProperties": false
+    },
+    {
+     "type": "object",
+     "properties": {
+      "kind": {
+       "const": "image"
+      },
+      "path": {
+       "type": "string",
+       "description": "png o jpg."
+      }
+     },
+     "required": [
+      "kind",
+      "path"
+     ],
+     "patternProperties": {
+      "^[$_]": {}
+     },
+     "additionalProperties": false
+    },
+    {
+     "type": "object",
+     "properties": {
+      "kind": {
+       "const": "color"
+      },
+      "color": {
+       "type": "string",
+       "description": "Color, o el de arriba si hay degradado.",
+       "pattern": "^#[0-9A-Fa-f]{6}$"
+      },
+      "color_bottom": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "description": "Color de abajo del degradado.",
+       "pattern": "^#[0-9A-Fa-f]{6}$"
+      }
+     },
+     "required": [
+      "kind",
+      "color"
+     ],
+     "patternProperties": {
+      "^[$_]": {}
+     },
+     "additionalProperties": false
+    },
+    {
+     "type": "object",
+     "properties": {
+      "kind": {
+       "const": "scene3d"
+      },
+      "plan": {
+       "type": "string",
+       "description": "plan.json de xrust3d."
+      },
+      "cached_mp4": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "description": "Video ya renderizado de la escena."
+      },
+      "episode": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "description": "Episodio del estudio."
+      }
+     },
+     "required": [
+      "kind",
+      "plan"
+     ],
+     "patternProperties": {
+      "^[$_]": {}
+     },
+     "additionalProperties": false
+    }
+   ]
+  },
+  "anim": {
+   "description": "Un número fijo o claves en segundos desde el inicio del clip.",
+   "oneOf": [
+    {
+     "type": "number"
+    },
+    {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "t": {
+        "type": "number",
+        "description": "Segundos desde el inicio del clip."
+       },
+       "v": {
+        "type": "number"
+       },
+       "ease": {
+        "enum": [
+         "linear",
+         "ease_in",
+         "ease_out",
+         "ease_in_out",
+         "cubic_out",
+         "expo_out",
+         "smoothstep",
+         "spring"
+        ],
+        "description": "Curva para llegar a esta clave.",
+        "default": "ease_in_out"
+       }
+      },
+      "required": [
+       "t",
+       "v"
+      ],
+      "patternProperties": {
+       "^[$_]": {}
+      },
+      "additionalProperties": false
+     }
+    }
+   ]
+  },
+  "transform": {
+   "type": "object",
+   "properties": {
+    "scale": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/anim"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "1 = normal; 1.08 = acercamiento suave."
+    },
+    "x": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/anim"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "Desplazamiento, en parte del ancho."
+    },
+    "y": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/anim"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "Desplazamiento, en parte del alto."
+    },
+    "rotation": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/anim"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "Grados."
+    },
+    "opacity": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/anim"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "0 a 1."
+    },
+    "shake": {
+     "type": "number",
+     "description": "Cámara en mano: 0 nada, 1 natural.",
+     "default": 0
+    },
+    "enter": {
+     "enum": [
+      "pop",
+      "slide_up",
+      "slide_down",
+      "slide_left",
+      "slide_right",
+      "fade",
+      null
+     ],
+     "description": "Entrada."
+    },
+    "enter_dur": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "description": "Segundos.",
+     "default": 0.28
+    },
+    "exit": {
+     "enum": [
+      "pop",
+      "slide_down",
+      "slide_up",
+      "fade",
+      null
+     ],
+     "description": "Salida."
+    },
+    "exit_dur": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "description": "Segundos.",
+     "default": 0.22
+    }
+   },
+   "patternProperties": {
+    "^[$_]": {}
+   },
+   "additionalProperties": false
+  },
+  "frame": {
+   "type": "object",
+   "properties": {
+    "radius": {
+     "type": "number",
+     "description": "Esquinas redondas, en píxeles.",
+     "default": 0
+    },
+    "border_width": {
+     "type": "number",
+     "default": 0
+    },
+    "border_color": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Por defecto blanco.",
+     "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "shadow_blur": {
+     "type": "number",
+     "description": "0 = sin sombra.",
+     "default": 0
+    },
+    "shadow_opacity": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "default": 0.55
+    },
+    "shadow_offset": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": "number"
+     },
+     "description": "[x, y] en píxeles.",
+     "minItems": 2,
+     "maxItems": 2
+    },
+    "feather": {
+     "type": "number",
+     "description": "Borde difuminado, en píxeles.",
+     "default": 0
+    }
+   },
+   "patternProperties": {
+    "^[$_]": {}
+   },
+   "additionalProperties": false
+  },
+  "transition": {
+   "type": "object",
+   "description": "Sale del clip que acaba donde empieza este, en su misma pista. Si no hay ninguno, entra sobre lo que haya debajo.",
+   "properties": {
+    "kind": {
+     "enum": [
+      "crossfade",
+      "dip_black",
+      "dip_white",
+      "whip_left",
+      "whip_right",
+      "whip_up",
+      "whip_down",
+      "zoom_push",
+      "zoom_pull",
+      "slide_left",
+      "slide_right",
+      "slide_up",
+      "slide_down",
+      "wipe_left",
+      "wipe_right",
+      "circle_open",
+      "flash"
+     ],
+     "description": "Tipo."
+    },
+    "duration": {
+     "type": "number",
+     "description": "Segundos.",
+     "default": 0.3,
+     "exclusiveMinimum": 0,
+     "maximum": 3
+    },
+    "ease": {
+     "enum": [
+      "linear",
+      "ease_in",
+      "ease_out",
+      "ease_in_out",
+      "cubic_out",
+      "expo_out",
+      "smoothstep",
+      "spring"
+     ],
+     "description": "Curva.",
+     "default": "ease_in_out"
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "patternProperties": {
+    "^[$_]": {}
+   },
+   "additionalProperties": false
+  },
+  "color": {
+   "type": "object",
+   "properties": {
+    "exposure": {
+     "type": "number",
+     "description": "Pasos de luz, -2 a 2.",
+     "default": 0
+    },
+    "contrast": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "default": 1
+    },
+    "saturation": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "default": 1
+    },
+    "vibrance": {
+     "type": "number",
+     "description": "-1 a 1; respeta la piel.",
+     "default": 0
+    },
+    "temperature": {
+     "type": "number",
+     "description": "-1 frío a 1 cálido.",
+     "default": 0
+    },
+    "tint": {
+     "type": "number",
+     "description": "-1 verde a 1 magenta.",
+     "default": 0
+    },
+    "lift": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": "number"
+     },
+     "description": "Sombras.",
+     "minItems": 3,
+     "maxItems": 3
+    },
+    "gamma": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": "number"
+     },
+     "description": "Medios.",
+     "minItems": 3,
+     "maxItems": 3
+    },
+    "gain": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": "number"
+     },
+     "description": "Luces.",
+     "minItems": 3,
+     "maxItems": 3
+    },
+    "lut": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "clean_pro, teal_orange, film_warm, moody_cinema, vivid_pop, bw_high_contrast o un archivo .cube."
+    },
+    "lut_intensity": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "default": 1,
+     "minimum": 0,
+     "maximum": 1
+    },
+    "vignette": {
+     "type": "number",
+     "default": 0
+    },
+    "grain": {
+     "type": "number",
+     "default": 0
+    }
+   },
+   "patternProperties": {
+    "^[$_]": {}
+   },
+   "additionalProperties": false
+  },
+  "clip": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Nombre para reconocerlo y cambiarlo."
+    },
+    "source": {
+     "type": "string",
+     "description": "Nombre en sources, o la ruta de un archivo."
+    },
+    "track": {
+     "type": "integer",
+     "description": "0 = principal; 1 o más = encima.",
+     "default": 0
+    },
+    "at": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "description": "Segundo en que empieza. Sin él, va detrás del anterior de su pista.",
+     "minimum": 0
+    },
+    "trim_start": {
+     "type": "number",
+     "description": "Segundo del original donde empieza.",
+     "default": 0,
+     "minimum": 0
+    },
+    "trim_end": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "description": "Segundo del original donde acaba."
+    },
+    "duration": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "description": "Segundos que ocupa en el montaje."
+    },
+    "speed": {
+     "type": "number",
+     "description": "2 = el doble de rápido.",
+     "default": 1,
+     "exclusiveMinimum": 0.05,
+     "maximum": 16
+    },
+    "layout": {
+     "description": "Lugar en la pantalla.",
+     "oneOf": [
+      {
+       "enum": [
+        "full",
+        "pip_top_right",
+        "pip_top_left",
+        "pip_bottom_right",
+        "pip_bottom_left",
+        "split_left",
+        "split_right",
+        "split_top",
+        "split_bottom",
+        "center_card"
+       ]
+      },
+      {
+       "type": "object",
+       "description": "Caja en partes de 0 a 1.",
+       "properties": {
+        "x": {
+         "type": "number"
+        },
+        "y": {
+         "type": "number"
+        },
+        "w": {
+         "type": "number"
+        },
+        "h": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "x",
+        "y",
+        "w",
+        "h"
+       ],
+       "patternProperties": {
+        "^[$_]": {}
+       },
+       "additionalProperties": false
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "fit": {
+     "enum": [
+      "cover",
+      "contain",
+      "stretch",
+      "blur_fill"
+     ],
+     "description": "Cómo llena su lugar. blur_fill pone detrás el mismo video desenfocado.",
+     "default": "cover"
+    },
+    "crop": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": "number"
+     },
+     "description": "[izquierda, arriba, derecha, abajo], 0 a 1.",
+     "minItems": 4,
+     "maxItems": 4
+    },
+    "blend": {
+     "enum": [
+      "normal",
+      "add",
+      "multiply",
+      "screen",
+      "overlay"
+     ],
+     "description": "Mezcla con lo de abajo.",
+     "default": "normal"
+    },
+    "transform": {
+     "$ref": "#/definitions/transform"
+    },
+    "frame": {
+     "$ref": "#/definitions/frame"
+    },
+    "color": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/color"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "transition_in": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/transition"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "audio_volume": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "description": "0 = mudo. Por defecto 1 en la pista 0 y 0 en las demás."
+    },
+    "audio_bus": {
+     "enum": [
+      "voice",
+      "sfx",
+      "music",
+      null
+     ],
+     "description": "Por defecto voice en la pista 0 y sfx en las demás."
+    },
+    "j_cut": {
+     "type": "number",
+     "description": "Segundos que el sonido se adelanta a la imagen.",
+     "default": 0
+    },
+    "l_cut": {
+     "type": "number",
+     "description": "Segundos que el sonido sigue tras el corte.",
+     "default": 0
+    },
+    "audio_fade": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "default": 0.02
+    },
+    "carry_subtitles": {
+     "type": "boolean",
+     "description": "Sus palabras salen en los subtítulos.",
+     "default": true
+    }
+   },
+   "required": [
+    "source"
+   ],
+   "patternProperties": {
+    "^[$_]": {}
+   },
+   "additionalProperties": false
+  },
+  "graphic": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "kind": {
+     "enum": [
+      "title",
+      "lower_third",
+      "callout",
+      "chapter",
+      "badge",
+      "progress_bar",
+      "svg"
+     ],
+     "description": "Tipo."
+    },
+    "start": {
+     "type": "number",
+     "description": "Segundo.",
+     "default": 0
+    },
+    "end": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "description": "Segundo. Por defecto, 3 s después; progress_bar llega al final."
+    },
+    "text": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "subtitle": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Segunda línea."
+    },
+    "position": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": "number"
+     },
+     "description": "[x, y], 0 a 1.",
+     "minItems": 2,
+     "maxItems": 2
+    },
+    "scale": {
+     "type": "number",
+     "default": 1
+    },
+    "accent": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Color del detalle."
+    },
+    "color": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Color del texto."
+    },
+    "bg_color": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Color del fondo."
+    },
+    "svg": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "SVG escrito o ruta a un .svg."
+    },
+    "align": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Reservado: hoy no cambia nada."
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "patternProperties": {
+    "^[$_]": {}
+   },
+   "additionalProperties": false
+  },
+  "subtitles": {
+   "type": "object",
+   "properties": {
+    "enabled": {
+     "type": "boolean",
+     "default": true
+    },
+    "style": {
+     "enum": [
+      "karaoke",
+      "pop",
+      "cinema",
+      "box"
+     ],
+     "description": "Aspecto.",
+     "default": "karaoke"
+    },
+    "file": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Palabras ya colocadas en el montaje. Sin él se usan las 'words' de cada fuente, ajustadas a los cortes."
+    },
+    "y": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "description": "Altura, 0 arriba a 1 abajo. Por defecto 0.875, o 0.77 en vertical."
+    },
+    "scale": {
+     "type": "number",
+     "default": 1
+    },
+    "highlight_color": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Palabra que suena.",
+     "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "text_color": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Las demás.",
+     "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "max_words": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "description": "Palabras a la vez: 5, 3 en vertical, 1 en pop.",
+     "minimum": 1
+    },
+    "uppercase": {
+     "type": "boolean",
+     "default": false
+    },
+    "colors": {
+     "type": "object",
+     "description": "Color por palabra, en minúsculas.",
+     "additionalProperties": {
+      "type": "string"
+     }
+    }
+   },
+   "patternProperties": {
+    "^[$_]": {}
+   },
+   "additionalProperties": false
+  },
+  "voice_chain": {
+   "type": "object",
+   "description": "Limpieza de la voz.",
+   "properties": {
+    "enabled": {
+     "type": "boolean",
+     "default": true
+    },
+    "highpass_hz": {
+     "type": "number",
+     "default": 80
+    },
+    "presence_db": {
+     "type": "number",
+     "default": 2
+    },
+    "warmth_db": {
+     "type": "number",
+     "default": 1
+    },
+    "comp_ratio": {
+     "type": "number",
+     "default": 2.6
+    }
+   },
+   "patternProperties": {
+    "^[$_]": {}
+   },
+   "additionalProperties": false
+  },
+  "music": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string"
+    },
+    "at": {
+     "type": "number",
+     "description": "Segundo en que entra.",
+     "default": 0
+    },
+    "trim_start": {
+     "type": "number",
+     "description": "Segundo de la canción donde empieza.",
+     "default": 0
+    },
+    "duration": {
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "volume": {
+     "type": "number",
+     "default": 0.35
+    },
+    "loop_to_end": {
+     "type": "boolean",
+     "default": true
+    },
+    "fade_in": {
+     "type": "number",
+     "default": 0.8
+    },
+    "fade_out": {
+     "type": "number",
+     "default": 1.4
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "patternProperties": {
+    "^[$_]": {}
+   },
+   "additionalProperties": false
+  },
+  "sfx": {
+   "type": "object",
+   "properties": {
+    "at": {
+     "type": "number",
+     "description": "Segundo."
+    },
+    "sound": {
+     "type": "string",
+     "description": "Uno integrado (whoosh, whoosh_fast, swoosh, pop, riser, boom, chime, tick, shutter) o un archivo."
+    },
+    "volume": {
+     "type": "number",
+     "default": 0.45
+    },
+    "pan": {
+     "type": "number",
+     "description": "-1 izquierda a 1 derecha.",
+     "default": 0
+    },
+    "duration": {
+     "type": [
+      "number",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "at",
+    "sound"
+   ],
+   "patternProperties": {
+    "^[$_]": {}
+   },
+   "additionalProperties": false
+  },
+  "audio": {
+   "type": "object",
+   "properties": {
+    "voice_chain": {
+     "$ref": "#/definitions/voice_chain"
+    },
+    "sidechain_ducking": {
+     "type": "boolean",
+     "description": "La música baja cuando hay voz.",
+     "default": true
+    },
+    "auto_transition_sfx": {
+     "type": "boolean",
+     "description": "Sonidos suaves en transiciones y rótulos.",
+     "default": false
+    },
+    "music": {
+     "type": "array",
+     "items": {
+      "$ref": "#/definitions/music"
+     }
+    },
+    "sfx": {
+     "type": "array",
+     "items": {
+      "$ref": "#/definitions/sfx"
+     }
+    },
+    "master_lufs": {
+     "type": "number",
+     "default": -14.5
+    },
+    "music_lufs": {
+     "type": "number",
+     "default": -24.5
+    },
+    "sfx_lufs": {
+     "type": "number",
+     "default": -24
+    },
+    "ceiling_dbtp": {
+     "type": "number",
+     "default": -1
+    },
+    "master_override": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Audio final ya mezclado: sustituye toda la mezcla."
+    }
+   },
+   "patternProperties": {
+    "^[$_]": {}
+   },
+   "additionalProperties": false
+  }
+ }
+}

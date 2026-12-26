@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, RwLock};
 use gltf::animation::Interpolation;
-use xrust3d_core::motion::{Models, PartShape};
+use xrust3d_core::motion::{ClipId, ClipCue, Models, PartShape};
 
 /// A texture stored inside a GLB, ready to upload (sRGB for color/emissive, linear for normal/ORM).
 pub struct Image {
@@ -72,19 +72,95 @@ pub struct AnimatedGlb {
     nodes: Vec<AnimNode>,
     skins: Vec<SkinData>,
     prims: Vec<SkinnedPrim>,
+    clips: Vec<Clip>,
+}
+
+struct Clip {
+    name: Option<String>,
     channels: Vec<AnimChannel>,
     duration: f32,
 }
 
+type LocalPose = (Vec<Vec3>, Vec<Quat>, Vec<Vec3>);
+
+/// A model part shares geometry and clips with other users of the same file.
+pub struct Playback {
+    asset: Arc<AnimatedGlb>,
+    schedule: Vec<(ClipCue, usize)>,
+}
+
+impl Playback {
+    pub fn new(asset: Arc<AnimatedGlb>, cues: &[ClipCue]) -> Result<Self> {
+        let schedule = cues.iter().map(|cue| Ok((cue.clone(), asset.clip_index(&cue.clip)?)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self { asset, schedule })
+    }
+
+    pub fn eval(&self, frame: f32, fps: u32, extra_mat: Mat4) -> Vec<MeshPiece> {
+        if self.schedule.is_empty() {
+            return self.asset.eval(frame / fps as f32, extra_mat);
+        }
+        let current = self.schedule.partition_point(|(c, _)| c.at as f32 <= frame).saturating_sub(1);
+        let sample = |i: usize| {
+            let (cue, idx) = &self.schedule[i];
+            let clip = &self.asset.clips[*idx];
+            let t = (frame - cue.at as f32).max(0.0) / fps as f32 * cue.speed as f32 + cue.offset_secs as f32;
+            let t = if cue.repeat && clip.duration > 0.0 { t.rem_euclid(clip.duration) } else { t };
+            self.asset.sample(clip, t)
+        };
+        let mut pose = sample(current);
+        let cue = &self.schedule[current].0;
+        let elapsed = frame - cue.at as f32;
+        if current > 0 && elapsed < cue.fade as f32 && cue.fade > 0 {
+            let prev = sample(current - 1);
+            let u = (elapsed / cue.fade as f32).clamp(0.0, 1.0);
+            let u = u * u * (3.0 - 2.0 * u);
+            for j in 0..pose.0.len() {
+                pose.0[j] = prev.0[j].lerp(pose.0[j], u);
+                pose.1[j] = prev.1[j].slerp(pose.1[j], u).normalize();
+                pose.2[j] = prev.2[j].lerp(pose.2[j], u);
+            }
+        }
+        self.asset.deform(pose, extra_mat)
+    }
+}
+
 impl AnimatedGlb {
+    fn clip_index(&self, id: &ClipId) -> Result<usize> {
+        let idx = match id {
+            ClipId::Index(i) => Some(*i),
+            ClipId::Name(name) => {
+                let mut hits = self.clips.iter().enumerate()
+                    .filter(|(_, c)| c.name.as_deref() == Some(name.as_str())).map(|(i, _)| i);
+                let first = hits.next();
+                if hits.next().is_some() { bail!("Clip '{name}' ambiguo, usa su índice"); }
+                first
+            }
+        };
+        if let Some(i) = idx.filter(|&i| i < self.clips.len()) {
+            if self.clips[i].channels.is_empty() {
+                bail!("El clip {id:?} no tiene canales de transformación compatibles");
+            }
+            return Ok(i);
+        }
+        let names = self.clips.iter().enumerate().map(|(i, c)| {
+            format!("{i} ({})", c.name.as_deref().unwrap_or("sin nombre"))
+        }).collect::<Vec<_>>().join(", ");
+        bail!("No existe el clip {id:?}. Disponibles: {names}")
+    }
+
     pub fn eval(&self, time_sec: f32, extra_mat: Mat4) -> Vec<MeshPiece> {
-        let t = time_sec.clamp(0.0, self.duration.max(0.0));
+        self.deform(self.sample(&self.clips[0], time_sec), extra_mat)
+    }
+
+    fn sample(&self, clip: &Clip, time_sec: f32) -> LocalPose {
+        let t = time_sec.clamp(0.0, clip.duration.max(0.0));
         let n = self.nodes.len();
         let mut loc_t: Vec<Vec3> = self.nodes.iter().map(|nd| nd.base_t).collect();
         let mut loc_r: Vec<Quat> = self.nodes.iter().map(|nd| nd.base_r).collect();
         let mut loc_s: Vec<Vec3> = self.nodes.iter().map(|nd| nd.base_s).collect();
 
-        for ch in &self.channels {
+        for ch in &clip.channels {
             if ch.node >= n || ch.times.is_empty() {
                 continue;
             }
@@ -109,6 +185,11 @@ impl AnimatedGlb {
             }
         }
 
+        (loc_t, loc_r, loc_s)
+    }
+
+    fn deform(&self, (loc_t, loc_r, loc_s): LocalPose, extra_mat: Mat4) -> Vec<MeshPiece> {
+        let n = self.nodes.len();
         // Compute world matrices in glTF Y-up space (resolve parents iteratively/memoized).
         let mut world: Vec<Option<Mat4>> = vec![None; n];
         fn resolve(i: usize, nodes: &[AnimNode], lt: &[Vec3], lr: &[Quat], ls: &[Vec3], world: &mut [Option<Mat4>]) -> Mat4 {
@@ -241,6 +322,12 @@ pub fn load(models: &Models, root: &Path) -> Result<Vec<Image>> {
     let mut images = Vec::new();
     for file in files {
         let (pieces, anim, mut imgs) = read(&root.join(file), file)?;
+        for part in models.values().flatten().filter(|p| p.file.as_deref() == Some(file)) {
+            for cue in &part.playback {
+                let clip = anim.as_ref().with_context(|| format!("El modelo '{file}' no tiene animaciones compatibles"))?;
+                clip.clip_index(&cue.clip).with_context(|| format!("En '{file}'"))?;
+            }
+        }
         images.append(&mut imgs);
         LOADED.write().unwrap().insert(file.to_string(), Arc::new(pieces));
         if let Some(clip) = anim {
@@ -294,8 +381,7 @@ fn read(path: &PathBuf, file: &str) -> Result<(Vec<MeshPiece>, Option<AnimatedGl
     let mut anim_nodes: Vec<AnimNode> = Vec::new();
     let mut anim_skins: Vec<SkinData> = Vec::new();
     let mut anim_prims: Vec<SkinnedPrim> = Vec::new();
-    let mut anim_channels: Vec<AnimChannel> = Vec::new();
-    let mut anim_duration = 0.0_f32;
+    let mut clips = Vec::new();
 
     if has_anim {
         let node_count = doc.nodes().len();
@@ -322,7 +408,9 @@ fn read(path: &PathBuf, file: &str) -> Result<(Vec<MeshPiece>, Option<AnimatedGl
             };
             anim_skins.push(SkinData { joints, inv_bind });
         }
-        if let Some(anim) = doc.animations().next() {
+        for anim in doc.animations() {
+            let mut anim_channels = Vec::new();
+            let mut anim_duration = 0.0_f32;
             for ch in anim.channels() {
                 let node = ch.target().node().index();
                 let reader = ch.reader(|b| buffers.get(b.index()).map(|d| &d[..]));
@@ -355,6 +443,9 @@ fn read(path: &PathBuf, file: &str) -> Result<(Vec<MeshPiece>, Option<AnimatedGl
                 }
                 anim_channels.push(AnimChannel { node, times, values, curve });
             }
+            clips.push(Clip {
+                name: anim.name().map(str::to_owned), channels: anim_channels, duration: anim_duration,
+            });
         }
     }
 
@@ -463,13 +554,12 @@ fn read(path: &PathBuf, file: &str) -> Result<(Vec<MeshPiece>, Option<AnimatedGl
         images.push(Image { key: k, size: [img.width, img.height], rgba: pixels, srgb: uimg.srgb });
     }
 
-    let anim_clip = if has_anim && !anim_prims.is_empty() && !anim_channels.is_empty() {
+    let anim_clip = if has_anim && !anim_prims.is_empty() && clips.iter().any(|clip| !clip.channels.is_empty()) {
         Some(AnimatedGlb {
             nodes: anim_nodes,
             skins: anim_skins,
             prims: anim_prims,
-            channels: anim_channels,
-            duration: anim_duration,
+            clips,
         })
     } else {
         None
@@ -640,7 +730,7 @@ mod tests {
     use crate::models::{bounds, build_model};
 
     /// One red triangle, 2 m tall in glTF's Y-up space, without normals.
-    fn triangle() -> Vec<u8> {
+    fn triangle(animated: bool) -> Vec<u8> {
         let mut bin: Vec<u8> = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
         let mut json = serde_json::json!({
             "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"translation":[0.0,1.0,0.0]}],
@@ -648,16 +738,31 @@ mod tests {
             "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
             "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0.0,0.0,0.0],"max":[1.0,2.0,0.0]}],
             "bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36}]
-        })
-        .to_string()
-        .into_bytes();
+        });
+        if animated {
+            use serde_json::json;
+            // Same mesh, first clip moves up one metre, second starts at 3 m.
+            let keys = [0.0_f32, 1.0, 0.0,0.0,0.0, 0.0,1.0,0.0, 0.0,3.0,0.0, 0.0,4.0,0.0];
+            bin.extend(keys.iter().flat_map(|v| v.to_le_bytes()));
+            json["buffers"][0]["byteLength"] = json!(bin.len());
+            for (index, offset, bytes, ty) in [(1,36,8,"SCALAR"), (2,44,24,"VEC3"), (3,68,24,"VEC3")] {
+                json["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0, "byteOffset":offset,"byteLength":bytes}));
+                json["accessors"].as_array_mut().unwrap().push(json!({"bufferView":index,"componentType":5126,"count":2,"type":ty}));
+            }
+            let animation = |name: &str, output: usize| json!({
+                "name":name, "samplers":[{"input":1,"output":output}],
+                "channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]
+            });
+            json["animations"] = json!([animation("Up",2), animation("High",3)]);
+        }
+        let mut json = json.to_string().into_bytes();
         json.resize(json.len().next_multiple_of(4), b' ');
         let mut out = b"glTF".to_vec();
         for v in [2, (28 + json.len() + bin.len()) as u32, json.len() as u32, 0x4E4F_534A] {
             out.extend(v.to_le_bytes());
         }
         out.append(&mut json);
-        out.extend((36_u32).to_le_bytes());
+        out.extend((bin.len() as u32).to_le_bytes());
         out.extend(0x004E_4942_u32.to_le_bytes());
         out.append(&mut bin);
         out
@@ -667,7 +772,7 @@ mod tests {
     fn a_glb_stands_up_keeps_its_colour_and_fits_the_requested_size() {
         let dir = std::env::temp_dir().join(format!("xrust3d_glb_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("t.glb"), triangle()).unwrap();
+        std::fs::write(dir.join("t.glb"), triangle(false)).unwrap();
         let models: Models = serde_json::from_value(serde_json::json!({
             "propio":[{"shape":"glb","file":"t.glb"}], "alto":[{"shape":"glb","file":"t.glb","size":[0,0,1]}]
         }))
@@ -681,6 +786,30 @@ mod tests {
         let (lo, hi) = bounds(&build_model(&models["alto"]));
         assert!((hi - lo - Vec3::new(0.5, 0.0, 1.0)).length() < 1e-5, "{lo} {hi}");
         assert!(load(&models, Path::new("no_existe")).is_err());
+    }
+
+    #[test]
+    fn multiple_glb_clips_loop_seek_and_blend_on_the_story_clock() {
+        let path = std::env::temp_dir().join(format!("xr-clips-{}.glb", std::process::id()));
+        std::fs::write(&path, triangle(true)).unwrap();
+        let (_, asset, _) = read(&path, "two-clips").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let asset = Arc::new(asset.unwrap());
+        assert!(asset.clip_index(&ClipId::Name("Missing".into())).is_err());
+        assert!(asset.clip_index(&ClipId::Index(2)).is_err());
+        let cues: Vec<ClipCue> = serde_json::from_value(serde_json::json!([
+            {"clip":"Up","loop":true,"speed":2.0},
+            {"clip":1,"at":30,"fade":12,"offset_secs":0.1}
+        ])).unwrap();
+        let play = Playback::new(asset.clone(), &cues).unwrap();
+        let height = |f| play.eval(f, 30, Mat4::IDENTITY)[0].mesh.vertices[0].pos[2];
+        assert!((height(18.0) - 0.2).abs() < 1e-5);
+        assert!(height(30.0).abs() < 1e-5);
+        assert!((height(36.0) - (0.4 + 3.3) * 0.5).abs() < 1e-5);
+        assert!((height(42.0) - 3.5).abs() < 1e-5);
+        assert!((height(18.0) - 0.2).abs() < 1e-5);
+        let default = Playback::new(asset, &[]).unwrap();
+        assert!((default.eval(30.0, 60, Mat4::IDENTITY)[0].mesh.vertices[0].pos[2] - 0.5).abs() < 1e-5);
     }
 
     #[test]
@@ -726,8 +855,11 @@ mod tests {
                 weights: vec![],
                 indices: vec![0, 1, 2],
             }],
-            channels: vec![AnimChannel { node: 0, times: vec![0.0, 1.0, 2.0], values: ChannelValues::Translation(values), curve }],
-            duration: 2.0,
+            clips: vec![Clip {
+                name: None,
+                channels: vec![AnimChannel { node: 0, times: vec![0.0, 1.0, 2.0], values: ChannelValues::Translation(values), curve }],
+                duration: 2.0,
+            }],
         };
         let up = Vec3::Y * 1.5;
         let height = |c: &AnimatedGlb, t| c.eval(t, Mat4::IDENTITY)[0].mesh.vertices[0].pos[2];

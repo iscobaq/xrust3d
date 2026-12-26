@@ -2,17 +2,60 @@
 
 ## Unreleased
 
+### Rendering and direction
+
+- Check GPU formats, FFmpeg, FFprobe, NVENC and x264 with `doctor` in the CLI and MCP. Automatic encoder selection tests the target output size.
+- Include a local v1 JSON schema with new plans. Jump from a coherence or continuity warning to its frame in `vivo`.
+- Save camera keys, adjust focal length and undo or redo edits from `vivo`. Changes preserve the surrounding plan text and reject stale edits.
+- Play GLB clips by name or index with looping, playback rate, offsets and local pose crossfades. Animated copies share deformation work.
+- Preview a named shot with `produce --plano` and use `--rapido` for fast shader startup. MCP also accepts an explicit plan and a shot or frame range.
+- Queue up to three GPU readbacks during video production. Use `XRUST3D_READBACKS=1` for serial comparison.
+- Isolate partial render metadata, clip and rebase output cuts, and render sparse PNG selections from one loaded scene.
+- Schedule rigid body physics from authored fps, adjust weather, camera and secondary motion timing, and reserve enough stack for the Windows CLI.
+- Validate the same models, words, overlays and projected anchors in the CLI and MCP. Generated editor scene caches track compiled plans, model files, sidecars and output geometry.
+
+
 ### Added
 
+- **Soft light.** `soft` in `lights`: warm light with visible shadows whose edges widen away from the object, and clean colours that do not burn out.
+- **Sheets that bend.** Model shape `sheet` prints an SVG or PNG on both sides; `flex` on a prop makes it bend and ripple as it moves. Swarm mode `flutter` drops them one by one into a pile.
+- **Animals.** Props of kind `critter`: a dog or a cat that walks, gallops, looks at people and plays twelve moods, with ears, tail and tongue that follow by inertia.
+- **Split-flap boards.** `"style": "flap"` on a label turns each letter card by card.
+- **Phrase captions.** `"caption": {"style": "frase"}` shows two to four words at once, each in its own colour, on one line or two.
+- **`hat`** on an actor lifts the hat off the head.
+- **`xrust3d fluidez`** counts the kinds of framing and points at four shots in a row framed the same way.
+- Presets `billetes`, `mascota`, `tablero` and `luz_suave`.
 - **Fluid motion.** `"flow": 1` in a plan: bodies pass through their poses instead of stopping at each one, the head leads and the arms trail, nobody stands frozen, and jumps squash and stretch. Without it, plans look exactly as before.
 - **Eleven gestures**: talk, point, startle, laugh, nod, deny, shrug, wave, jump, look_around and sigh.
 - **Continuity across cuts.** The entries of one person share a `who`, and the gesture goes on after the cut.
 - **`track`** on a shot: the camera goes along with an actor.
-- **`xrust3d fluidez <episode>`** and `check_flow` in the MCP review rhythm and continuity before rendering.
+- **`xrust3d fluidez <episode>`** and `check_flow` in the MCP review rhythm and continuity before rendering. They also count new things per second and point at shots where nothing new happens.
+- **Drawings inside the 3D world.** Props of kind `drawing`: crayon drawings and handwriting that draw themselves stroke by stroke, tremble like a flip book and can be rubbed out. 22 come with the engine; any SVG works.
+- **`sketch`** on an actor or a prop turns it into a crayon drawing that keeps acting, and back into 3D.
+- **`erase` and `flat`.** Rub a person or an object out from the feet up, or press a person into a sticker on the wall, and back.
+- **Badges and game cards.** `marcador`, a clock or a count that stays on screen across cuts, and `mision`, the card that opens a chapter.
+- **`sharp`** in a plan: a crisp picture, with short motion trails, hardly any lens blur and nothing left over from earlier frames.
+- **`produce --tramo 300 450`** renders only those frames, to try a shot without making the whole video.
+- **Seven looks for a shot** with `"style"`: notebook paper, comic, pixels, security screen, blueprint, ink and neon. They can come in halfway through the shot and leave the characters, or the world, in 3D.
+
+- **Video editor in the MCP.** `read_edit` and `save_edit` create a project or change one clip, checking it before writing and keeping the previous version. `render_edit_board`, `render_edit_preview` and `inspect_media` return the pictures. `auto_edit` accepts `silence_db` and `min_silence`, and the previews `no_subs` and `no_graficos`. Relative paths are also looked for in the studio.
+- **`edit.json` has a JSON schema** with every field, its default and its purpose: `xrust3d edit schema`, `edit_catalog` with `schema: true`, or `xrust3d://docs/edit-schema`.
+- `edit validate` reports misspelled fields and unknown names, with the closest valid one, and accepts projects whose 3D scenes are not rendered yet.
+- A sound file can be a clip: a voice-over that is heard and not seen.
 
 ### Changed
 
 - `init` creates plans with `flow` on.
+- `edit auto` keeps a copy of the project it is about to replace.
+
+### Fixed (video editor)
+
+- A clip with `speed` and `trim_start` showed the wrong moment of the video: at double speed it began up to 2 s late, out of step with its sound and captions.
+- Looped music with `trim_start` fell silent that many seconds before the end.
+- A transition after a gap brought back a clip that had already finished. The first clip of a track now really fades in.
+- With `trim_end` and a shorter `duration`, the sound went on under the next clip.
+- The storyboard, the preview and `vivo` rejected projects with 3D scenes even after rendering them.
+- `pan` had no effect on sound files, and below a quarter speed the sound ran ahead of the picture.
 
 ## 0.41.0 (2026-12-26)
 

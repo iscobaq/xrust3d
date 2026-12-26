@@ -1,0 +1,117 @@
+{
+  "about": "Un perro que camina hasta un sitio, se sienta contento y mira a alguien.",
+  "params": {
+    "set": {
+      "about": "Escenario donde pasa"
+    },
+    "at": {
+      "about": "Cuadro en que empieza (30 por segundo), o una palabra: \"@luz\""
+    },
+    "actor": {
+      "about": "A quién mira"
+    },
+    "x0": {
+      "about": "De dónde sale, izquierda-derecha",
+      "default": -4
+    },
+    "y0": {
+      "about": "De dónde sale, cerca-lejos",
+      "default": 1.2
+    },
+    "x": {
+      "about": "A dónde llega, izquierda-derecha",
+      "default": 1
+    },
+    "y": {
+      "about": "A dónde llega, cerca-lejos (algo más atrás que la persona, para que se le vea la cara)",
+      "default": 0.4
+    },
+    "dura": {
+      "about": "Cuadros que tarda en llegar",
+      "default": 60
+    },
+    "pelo": {
+      "about": "Color del pelo",
+      "default": "e39a4b"
+    },
+    "collar": {
+      "about": "Color del collar",
+      "default": "3f7fe0"
+    },
+    "talla": {
+      "about": "Tamaño",
+      "default": 1
+    }
+  },
+  "example": {
+    "use": "mascota",
+    "set": "Escena",
+    "at": 0,
+    "actor": "Isco"
+  },
+  "adds": {
+    "stage_props": [
+      {
+        "name": "mascota",
+        "kind": "critter",
+        "set": "{set}",
+        "loc": [
+          "{x0}",
+          "{y0}",
+          0
+        ],
+        "scale": "{talla}",
+        "poses": [
+          [
+            "{at}",
+            {
+              "loc": [
+                "{x0}",
+                "{y0}",
+                0
+              ]
+            }
+          ],
+          [
+            "{at+dura}",
+            {
+              "loc": [
+                "{x}",
+                "{y}",
+                0
+              ]
+            }
+          ]
+        ],
+        "critter": {
+          "coat": "{pelo}",
+          "collar": "{collar}",
+          "acts": [
+            [
+              "{at}",
+              "stand"
+            ],
+            [
+              "{at+dura+6}",
+              "sit"
+            ],
+            [
+              "{at+dura+16}",
+              "happy"
+            ]
+          ],
+          "look": [
+            [
+              "{at}",
+              "ahead"
+            ],
+            [
+              "{at+dura}",
+              "{actor}.head"
+            ]
+          ]
+        }
+      }
+    ]
+  }
+}

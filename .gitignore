@@ -8,6 +8,7 @@
 
 # Local renders, scratch previews & media binaries
 *.mp4
+*.mp4.xr-cache
 *.mov
 *.mkv
 *.wav

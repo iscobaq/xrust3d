@@ -1,0 +1,26 @@
+[package]
+name = "xrust3d-edit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "GPU-accelerated programmable NLE video editor for xrust3d (timeline, LUTs, transitions, motion graphics, broadcast audio)"
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+hound.workspace = true
+image.workspace = true
+png.workspace = true
+pollster.workspace = true
+rayon.workspace = true
+regex.workspace = true
+resvg.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wgpu.workspace = true
+xrust3d-audio.workspace = true
+xrust3d-core.workspace = true
+xrust3d-qa.workspace = true
+xrust3d-render2d.workspace = true

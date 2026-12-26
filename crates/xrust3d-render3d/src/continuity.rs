@@ -29,6 +29,12 @@ pub struct Report {
     pub open_moving: f32,
     /// Median movement of the liveliest body, in thousandths of the frame height per frame.
     pub energy: f32,
+    /// New things per second: a cut, a face, a gesture, an object, a word, a change of light or of style.
+    pub news: f32,
+    /// Styles used by the shots, plain 3D included.
+    pub styles: usize,
+    /// Kinds of framing used: how much fits in the picture, from which height.
+    pub framings: usize,
     pub notes: Vec<Note>,
 }
 
@@ -56,6 +62,57 @@ fn median(mut v: Vec<f32>) -> f32 {
     v.get(v.len() / 2).copied().unwrap_or(0.0)
 }
 
+/// Frames of a shot in which the viewer gets something new, the cut itself included.
+fn news(ir: &SceneIr, s: &ResolvedShot) -> Vec<u32> {
+    let mut out = vec![s.start];
+    for a in ir.actors.iter().filter(|a| a.set == s.set) {
+        let here = |f: &u32| a.window.is_none_or(|w| *f >= w[0] && *f < w[1]);
+        out.extend(a.window.iter().map(|w| w[0]));
+        out.extend(a.faces.iter().map(|x| x.0).chain(a.actions.iter().map(|x| x.at)).filter(here));
+        out.extend(a.props.iter().filter_map(|p| p.window).map(|w| w[0]).filter(here));
+        out.extend(a.auras.iter().filter_map(|x| x.amount.iter().find(|k| k.1 > 0.0)).map(|k| k.0));
+        out.extend(a.sketch.iter().chain(&a.erase).map(|k| k.0));
+    }
+    for p in ir.stage_props.iter().filter(|p| p.set == s.set) {
+        let here = |f: &u32| p.window.is_none_or(|w| *f >= w[0] && *f < w[1]);
+        out.extend(p.window.iter().map(|w| w[0]));
+        out.extend([p.grow.as_ref().map(|g| g.at), p.vanish.as_ref().map(|g| g.at), p.shatter.as_ref().map(|x| x.at), p.physics.as_ref().and_then(|x| x.at)].into_iter().flatten());
+        out.extend(p.swarm.iter().map(|x| x.at).chain(p.tint.iter().map(|x| x.0)).chain(p.sketch.iter().map(|x| x.0)).filter(here));
+        out.extend(p.label.iter().flat_map(|l| l.says.iter().map(|x| x.0).chain(l.count.iter().map(|x| x.0))).filter(here));
+        out.extend(p.critter.iter().flat_map(|c| c.acts.iter().map(|x| x.0)).filter(here));
+        out.extend(p.drawing.iter().flat_map(|d| d.shows.iter().map(|x| x.0).chain(d.reveal.iter().map(|x| x.0))).filter(here));
+    }
+    out.extend(ir.lights.get(&s.set).iter().flat_map(|l| l.iter().map(|x| x.0)));
+    out.extend(s.style.iter().flat_map(|x| x.amount.iter().map(|k| k.0)));
+    out.retain(|f| *f >= s.start && *f < s.end);
+    out.sort_unstable();
+    // Two things in the same instant are read as one.
+    out.dedup_by(|b, a| *b - *a < 4);
+    out
+}
+
+/// How a shot is framed: metres of world that fit from top to bottom, and where it looks from.
+fn framing(cam: &EvalCamera, size: (u32, u32)) -> (&'static str, &'static str) {
+    let look = (cam.target - cam.eye).normalize_or(Vec3::Y);
+    let up = look.cross(Vec3::Z).normalize_or(Vec3::X).cross(look) * 0.05;
+    let share = on_screen(cam, size, cam.target - up).zip(on_screen(cam, size, cam.target + up)).map_or(1.0, |(a, b)| a.distance(b));
+    let fits = 0.1 / share.max(1e-5);
+    let much = match fits {
+        f if f < 1.0 => "detalle",
+        f if f < 2.0 => "primer plano",
+        f if f < 3.8 => "plano medio",
+        f if f < 8.0 => "plano entero",
+        _ => "plano general",
+    };
+    let from = match look.z.asin().to_degrees() {
+        a if a < -55.0 => "cenital",
+        a if a < -20.0 => "desde arriba",
+        a if a > 9.0 => "desde abajo",
+        _ => "a la altura de los ojos",
+    };
+    (much, from)
+}
+
 pub fn review(ir: &SceneIr) -> Report {
     let size = if ir.portrait { SCREEN } else { (SCREEN.1, SCREEN.0) };
     let wide = size.0 as f32 / size.1 as f32;
@@ -63,6 +120,7 @@ pub fn review(ir: &SceneIr) -> Report {
     let secs = |f: u32| f as f32 / ir.fps.max(1) as f32;
     let mut r = Report { shots: ir.shots.len(), shot_secs: median(ir.shots.iter().map(|s| secs(s.end - s.start)).collect()), ..Default::default() };
     let (mut energy, mut opened) = (Vec::new(), 0);
+    let mut fresh = 0;
 
     for s in &ir.shots {
         let mut note = |frame: u32, kind: &'static str, text: String| r.notes.push(Note { frame, shot: s.name.clone(), kind, text });
@@ -70,7 +128,7 @@ pub fn review(ir: &SceneIr) -> Report {
         let thing = |f: u32| {
             ir.stage_props.iter().filter(|p| p.set == s.set && p.window.is_none_or(|w| f >= w[0] && f < w[1])).any(|p| {
                 let keyed = p.poses.windows(2).any(|w| f >= w[0].0 && f <= w[1].0);
-                keyed || p.bob.is_some() || p.rain.is_some() || p.swarm.iter().any(|x| f >= x.at) || p.physics.as_ref().is_some_and(|x| { let at = x.at.or(p.window.map(|w| w[0])).unwrap_or(0); f >= at && f < at + 45 })
+                keyed || p.critter.is_some() || p.bob.is_some() || p.rain.is_some() || p.swarm.iter().any(|x| f >= x.at) || p.physics.as_ref().is_some_and(|x| { let at = x.at.or(p.window.map(|w| w[0])).unwrap_or(0); f >= at && f < at + 45 })
             }) || ir.actors.iter().any(|a| seen(a, s, f) && !a.auras.is_empty())
         };
         // Movement of the liveliest body, leaving the camera out: the same camera sees both instants.
@@ -101,12 +159,33 @@ pub fn review(ir: &SceneIr) -> Report {
                 worst = (run, l.0);
             }
         }
-        if worst.0 >= 14 {
-            note(worst.1 - worst.0 as u32 + step as u32, "tramo muerto", format!("{:.1} s sin que nadie se mueva: añade un gesto o corta antes", worst.0 as f32 / ir.fps.max(1) as f32));
+        if secs(worst.0 as u32) >= 14.0 / 30.0 {
+            let first = worst.1 - (worst.0 - step) as u32;
+            note(first, "tramo muerto", format!("{:.1} s sin que nadie se mueva. Añade un gesto o corta antes", secs(worst.0 as u32)));
+        }
+        let told = news(ir, s);
+        fresh += told.len();
+        let (gap, from) = told.iter().zip(told.iter().skip(1).chain([&s.end])).map(|(a, b)| (b - a, *a)).max().unwrap_or((0, s.start));
+        if secs(gap) > 1.5 {
+            note(from, "plano pobre", format!("{:.1} s sin nada nuevo: una reacción, un objeto que entra, un dibujo, un número que cambia o un corte", secs(gap)));
         }
         let long = secs(s.end - s.start);
         if long > 4.0 {
             note(s.start, "plano largo", format!("dura {long:.1} s; los Shorts de referencia cambian cada 1-1.5 s"));
+        }
+    }
+
+    let framed: Vec<_> = ir.shots.iter().map(|s| framing(&camera(s, s.start as f32), size)).collect();
+    let mut kinds = framed.clone();
+    kinds.sort_unstable();
+    kinds.dedup();
+    r.framings = kinds.len();
+    let mut run = 1;
+    for (i, w) in framed.windows(2).enumerate() {
+        run = if w[0] == w[1] { run + 1 } else { 1 };
+        if run % 4 == 0 {
+            let s = &ir.shots[i + 1];
+            r.notes.push(Note { frame: s.start, shot: s.name.clone(), kind: "cámara repetida", text: format!("{run} planos seguidos en {} {}: prueba un detalle, uno desde arriba, desde abajo o con los ojos de alguien", w[1].0, w[1].1) });
         }
     }
 
@@ -161,5 +240,23 @@ pub fn review(ir: &SceneIr) -> Report {
     r.notes.sort_by_key(|n| n.frame);
     r.open_moving = opened as f32 / ir.shots.len().max(1) as f32;
     r.energy = median(energy);
+    r.news = fresh as f32 / secs(ir.end).max(0.1);
+    let mut looks: Vec<_> = ir.shots.iter().map(|s| s.style.as_ref().map(|x| x.kind as u32)).collect();
+    looks.sort_unstable();
+    looks.dedup();
+    r.styles = looks.len();
     r
+}
+
+#[test]
+fn still_first_shot_has_a_note_at_zero_at_any_framerate() {
+    for fps in [24, 30, 60] {
+        let spec = serde_json::from_value(serde_json::json!({
+            "source":"check","fps":fps,"end":fps,"sets":{"s":["day"]},
+            "shots":[{"name":"a","set":"s","camera":[
+                [0,[0,-6,2],[0,0,1],35,0],[fps-1,[0,-6,2],[0,0,1],35,0]]}]
+        })).unwrap();
+        let scene = xrust3d_core::plan::compile_plan_spec(&spec, "check", &[]).unwrap();
+        assert!(review(&scene).notes.iter().any(|n| n.kind == "tramo muerto" && n.frame == 0));
+    }
 }

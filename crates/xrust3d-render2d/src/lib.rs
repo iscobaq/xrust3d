@@ -1,3 +1,5 @@
+mod encoder;
+pub use encoder::VideoEncoder;
 pub mod grade;
 pub mod svg_scene;
 
@@ -14,14 +16,6 @@ use std::time::Instant;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VideoEncoder {
-    /// NVIDIA NVENC hardware encoder (fastest on RTX 4060)
-    Nvenc,
-    /// Software x264 (archival reference quality, CRF 14)
-    X264,
-}
 
 #[derive(Debug, Clone)]
 pub struct ComposeConfig {
@@ -81,9 +75,22 @@ pub struct Compositor {
     font_resolver: StudioFontResolver,
 }
 
+/// Handwriting for the drawings, wherever the system keeps it.
+const HAND_FONTS: &[&str] = &[
+    r"C:\Windows\Fonts\segoeprb.ttf",
+    r"C:\Windows\Fonts\Inkfree.ttf",
+    r"C:\Windows\Fonts\comicbd.ttf",
+    "/System/Library/Fonts/Supplemental/Bradley Hand Bold.ttf",
+    "/System/Library/Fonts/Supplemental/Comic Sans MS Bold.ttf",
+];
+
 impl Compositor {
     pub fn new() -> Self {
-        let inner = usvg::FontdbResolver::new(|| {
+        Self::with_fonts(&[])
+    }
+
+    fn with_fonts(extra: &'static [&'static str]) -> Self {
+        let inner = usvg::FontdbResolver::new(move || {
             let mut db = usvg::fontdb::Database::new();
             // Load studio fonts directly for instant startup (~4ms vs scanning all OS fonts)
             let candidates = [
@@ -111,6 +118,9 @@ impl Compositor {
                 .map(|(name, _)| name.clone())
                 .unwrap_or_else(|| "Segoe UI".to_string());
             db.set_sans_serif_family(first_family);
+            for path in extra {
+                let _ = db.load_font_file(path);
+            }
             db
         });
         Self {
@@ -129,7 +139,7 @@ impl Compositor {
         canvas: [u32; 2],
         grade: &ColorGrade,
         track: Option<&CompiledTrack>,
-        word: Option<&WordTiming>,
+        said: &[WordTiming],
         show_subs: bool,
     ) -> Result<(Vec<u8>, bool)> {
         let bytes = std::fs::read(frame_path)
@@ -158,7 +168,7 @@ impl Compositor {
 
         grade.apply_rgb24(&mut rgb);
 
-        let svg_opt = svg_scene::build_frame_svg(frame_idx, canvas, track, word, show_subs);
+        let svg_opt = svg_scene::build_frame_svg(frame_idx, canvas, track, said, show_subs);
         let had_overlay = svg_opt.is_some();
         if let Some(svg_str) = svg_opt {
             let usvg_opts = usvg::Options {
@@ -201,7 +211,7 @@ impl Compositor {
             .map(|t| t.canvas)
             .unwrap_or_else(|| if height > width { [1080, 1920] } else { [1920, 1080] });
         let grade = ColorGrade::from_spec(track.map(|t| &t.grade));
-        let word = find_word(words, frame_idx);
+        let said = on_screen(words, frame_idx, track);
         let frame_path = frames_dir.join(format!("f{frame_idx:04}.jpg"));
         let (rgb, _) = self.render_frame_rgb24(
             frame_idx,
@@ -211,7 +221,7 @@ impl Compositor {
             canvas,
             &grade,
             track,
-            word,
+            said,
             show_subs,
         )?;
         if let Some(parent) = out_png.parent() {
@@ -306,25 +316,7 @@ impl Compositor {
             "bt709",
         ]);
 
-        match cfg.encoder {
-            VideoEncoder::Nvenc => {
-                cmd.args([
-                    "-c:v",
-                    "h264_nvenc",
-                    "-preset",
-                    "p4",
-                    "-cq",
-                    "16",
-                    "-b:v",
-                    "0",
-                    "-profile:v",
-                    "high",
-                ]);
-            }
-            VideoEncoder::X264 => {
-                cmd.args(["-c:v", "libx264", "-preset", "fast", "-crf", "14"]);
-            }
-        }
+        cfg.encoder.configure(&mut cmd, cfg.width, cfg.height, cfg.fps)?;
 
         cmd.args([
             "-c:a",
@@ -357,7 +349,7 @@ impl Compositor {
                 .into_par_iter()
                 .map(|f| {
                     let path = cfg.frames_dir.join(format!("f{f:04}.jpg"));
-                    let word = find_word(words, f);
+                    let said = on_screen(words, f, track);
                     self.render_frame_rgb24(
                         f,
                         &path,
@@ -366,7 +358,7 @@ impl Compositor {
                         canvas,
                         &grade,
                         track,
-                        word,
+                        said,
                         cfg.show_subs,
                     )
                 })
@@ -543,6 +535,39 @@ impl Default for GradeParams {
     }
 }
 
+/// Words of a phrase caption: short enough to be read at a glance.
+const PHRASE: (usize, usize) = (4, 20);
+
+/// The words shown at frame `f`: the one being said or, with `caption.style: "frase"`, the two to four around it.
+fn on_screen<'a>(words: &'a [WordTiming], f: u32, track: Option<&CompiledTrack>) -> &'a [WordTiming] {
+    if track.and_then(|t| t.caption.style.as_deref()) != Some("frase") {
+        return find_word(words, f).map(std::slice::from_ref).unwrap_or_default();
+    }
+    let ends = |w: &WordTiming| w.word.ends_with(['.', ',', '?', '!', ':', ';', '…']);
+    let long = |w: &WordTiming| w.word.chars().count() + 1;
+    // A phrase never crosses a stop or a silence; inside, the words are shared out evenly.
+    let mut from = 0;
+    while from < words.len() && words[from].start_frame <= f {
+        let to = (from + 1..words.len()).find(|&i| ends(&words[i - 1]) || words[i].start_frame > words[i - 1].end_frame + 6).unwrap_or(words.len());
+        let run = &words[from..to];
+        let chars: usize = run.iter().map(long).sum();
+        let parts = run.len().div_ceil(PHRASE.0).max(chars.div_ceil(PHRASE.1)).min(run.len());
+        let mut a = 0;
+        for k in 1..=parts {
+            let b = if k == parts { run.len() } else { ((run.len() * k + parts / 2) / parts).clamp(a + 1, run.len() - (parts - k)) };
+            let next = words.get(from + b).map_or(u32::MAX, |w| w.start_frame);
+            // It stays a moment after the last word, never over the next one.
+            let end = (run[b - 1].end_frame + 5).min(next);
+            if run[a].start_frame <= f && f < end {
+                return &run[a..b];
+            }
+            a = b;
+        }
+        from = to;
+    }
+    &[]
+}
+
 impl GradeParams {
     pub fn from_spec(spec: &xrust3d_core::GradeSpec) -> Self {
         Self {
@@ -569,8 +594,8 @@ pub fn overlay_rgb_frame_in_place(
         .unwrap_or_else(|| if height > width { [1080, 1920] } else { [1920, 1080] });
     grade.grade.apply_rgb24(rgb);
 
-    let word = find_word(words, frame_idx);
-    let svg_opt = svg_scene::build_frame_svg(frame_idx, canvas, track, word, show_subs);
+    let said = on_screen(words, frame_idx, track);
+    let svg_opt = svg_scene::build_frame_svg(frame_idx, canvas, track, said, show_subs);
     let had_overlay = svg_opt.is_some();
     if let Some(svg_str) = svg_opt {
         let usvg_opts = usvg::Options {
@@ -759,16 +784,7 @@ where
         "bt709",
     ]);
 
-    match encoder {
-        VideoEncoder::Nvenc => {
-            cmd.args([
-                "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "16", "-b:v", "0", "-profile:v", "high",
-            ]);
-        }
-        VideoEncoder::X264 => {
-            cmd.args(["-c:v", "libx264", "-preset", "fast", "-crf", "14"]);
-        }
-    }
+    encoder.configure(&mut cmd, width, height, fps)?;
 
     if audio_wav.is_some() {
         cmd.args([
@@ -869,7 +885,7 @@ mod tests {
             caption: CaptionStyleSpec::default(),
             canvas: [1080, 1920],
         };
-        let svg = svg_scene::build_frame_svg(5, [1080, 1920], Some(&track), None, false)
+        let svg = svg_scene::build_frame_svg(5, [1080, 1920], Some(&track), &[], false)
             .expect("svg must be emitted");
         let opts = usvg::Options {
             font_family: "Segoe UI Black".to_string(),
@@ -939,13 +955,26 @@ mod tests {
             caption: CaptionStyleSpec::default(),
             canvas: [1920, 1080],
         };
-        let svg = svg_scene::build_frame_svg(5, [1920, 1080], Some(&track), None, false).unwrap();
+        let svg = svg_scene::build_frame_svg(5, [1920, 1080], Some(&track), &[], false).unwrap();
         let rgba = ov.render_svg_to_rgba(&svg, 480, 270).unwrap();
         // Verify non-modal: center-right open area pixel (x=380, y=200) must stay 100% transparent!
         let center_open_alpha = rgba[((200 * 480 + 380) * 4) + 3];
         assert_eq!(center_open_alpha, 0, "Non-modal 2D overlay must NEVER dim or block open 3D space!");
         // Verify corner badge & stars actually rendered opaque pixels!
         assert!(rgba.iter().skip(3).step_by(4).filter(|&&a| a > 200).count() > 800);
+
+        // The badge counts evenly between steps, and the card shows both of its texts.
+        let mut clock = mk_cue("reloj", "marcador", [52.0, 82.0], None, Some("reloj"));
+        clock.steps = Some(vec![(0, 86400), (10, 86390)]);
+        let mut views = mk_cue("ojos", "marcador", [1868.0, 82.0], None, Some("ojos"));
+        (views.steps, views.rank) = (Some(vec![(0, 1_000_000)]), Some("d".into()));
+        let mut card = mk_cue("juego", "mision", [60.0, 262.0], Some("Mil miradas"), None);
+        card.title = Some("JUEGO 1".into());
+        let track = CompiledTrack { events: vec![clock, views, card], ..track };
+        let svg = svg_scene::build_frame_svg(5, [1920, 1080], Some(&track), &[], false).unwrap();
+        for text in ["23:59:55", "1,000,000", "JUEGO 1", "Mil miradas"] {
+            assert!(svg.contains(text), "falta {text}");
+        }
     }
 }
 
@@ -957,7 +986,8 @@ pub struct GlyphShape {
     pub edge: Vec<Vec<[f32; 2]>>,
 }
 
-fn flatten(path: &tiny_skia::Path, unit: impl Fn(tiny_skia::Point) -> [f32; 2]) -> Vec<Vec<[f32; 2]>> {
+/// `closing` ends each closed contour where it began, to follow it with a pen.
+fn polylines(path: &tiny_skia::Path, unit: impl Fn(tiny_skia::Point) -> [f32; 2], closing: bool) -> Vec<Vec<[f32; 2]>> {
     use tiny_skia::{PathSegment, Point};
     let mut out: Vec<Vec<[f32; 2]>> = Vec::new();
     let mut last = Point::from_xy(0.0, 0.0);
@@ -987,11 +1017,68 @@ fn flatten(path: &tiny_skia::Path, unit: impl Fn(tiny_skia::Point) -> [f32; 2]) 
                 }
                 last = p;
             }
+            PathSegment::Close if closing => {
+                let first = out.last().expect("contorno")[0];
+                out.last_mut().expect("contorno").push(first);
+            }
             PathSegment::Close => {}
         }
     }
+    out
+}
+
+fn flatten(path: &tiny_skia::Path, unit: impl Fn(tiny_skia::Point) -> [f32; 2]) -> Vec<Vec<[f32; 2]>> {
+    let mut out = polylines(path, unit, false);
     out.retain(|c| c.len() > 2);
     out
+}
+
+/// One shape of a drawing, in the units of its page. y grows upwards from the bottom edge and x starts at the middle.
+pub struct ArtShape {
+    pub lines: Vec<Vec<[f32; 2]>>,
+    pub fill: Option<[u8; 3]>,
+    pub stroke: Option<([u8; 3], f32)>,
+}
+
+/// Shapes of an SVG in the order they are painted, with the size of its page. Text comes out letter by letter shaped.
+pub fn art_shapes(svg: &str) -> Result<(Vec<ArtShape>, [f32; 2])> {
+    fn walk(g: &usvg::Group, page: [f32; 2], out: &mut Vec<ArtShape>) {
+        let flat = |p: &usvg::Paint| match p {
+            usvg::Paint::Color(c) => [c.red, c.green, c.blue],
+            _ => [128; 3],
+        };
+        for n in g.children() {
+            match n {
+                usvg::Node::Path(p) if p.is_visible() => {
+                    let t = p.abs_transform();
+                    let Some(path) = p.data().clone().transform(t) else { continue };
+                    let unit = |q: tiny_skia::Point| [q.x - page[0] * 0.5, page[1] - q.y];
+                    let mut lines = polylines(&path, unit, true);
+                    lines.retain(|l| l.len() > 1);
+                    let grown = (t.sx * t.sy - t.kx * t.ky).abs().sqrt();
+                    let shape = ArtShape {
+                        lines,
+                        fill: p.fill().map(|f| flat(f.paint())),
+                        stroke: p.stroke().map(|s| (flat(s.paint()), s.width().get() * grown)),
+                    };
+                    if !shape.lines.is_empty() {
+                        out.push(shape);
+                    }
+                }
+                usvg::Node::Group(g) => walk(g, page, out),
+                usvg::Node::Text(t) => walk(t.flattened(), page, out),
+                _ => {}
+            }
+        }
+    }
+    let studio = Compositor::with_fonts(HAND_FONTS);
+    let opts = usvg::Options { font_family: "Segoe UI Black".to_string(), ..usvg::Options::default() };
+    let resolvers = usvg::Resolvers { font: &studio.font_resolver, ..usvg::Resolvers::default() };
+    let tree = usvg::Tree::from_str(svg, &opts, &resolvers).context("El dibujo no es un SVG válido")?;
+    let page = [tree.size().width(), tree.size().height()];
+    let mut out = Vec::new();
+    walk(tree.root(), page, &mut out);
+    Ok((out, page))
 }
 
 /// Shapes of `chars` in the studio's heavy font. A character nobody can draw comes back as `None`.
@@ -1039,5 +1126,25 @@ mod glyph_tests {
         let zero = g[0].as_ref().expect("el 0 tiene trazo");
         assert_eq!(zero.fill.len(), 2, "un 0 tiene borde y hueco");
         assert!(g.iter().all(|s| s.as_ref().is_some_and(|s| s.width > 0.1 && !s.edge.is_empty())));
+    }
+
+    #[test]
+    fn phrases_keep_words_together_and_never_cross_a_stop() {
+        let words: Vec<WordTiming> = "Buscan a un perro. Dan cien mil por él y nadie sabe dónde está"
+            .split(' ')
+            .enumerate()
+            .map(|(i, w)| WordTiming { word: w.into(), start_frame: i as u32 * 8, end_frame: i as u32 * 8 + 8, color: "#fff".into() })
+            .collect();
+        let mut track = CompiledTrack { canvas: [1080, 1920], ..serde_json::from_value(serde_json::json!({"version":1,"canvas":[1080,1920],"grade":{},"caption":{"style":"frase"},"colors":{},"events":[]})).unwrap() };
+        let at = |f: u32, t: &CompiledTrack| on_screen(&words, f, Some(t)).iter().map(|w| w.word.as_str()).collect::<Vec<_>>().join(" ");
+        assert_eq!(at(0, &track), "Buscan a un perro.");
+        assert_eq!(at(31, &track), "Buscan a un perro.");
+        assert!(at(32, &track).starts_with("Dan"));
+        for f in 0..words.len() as u32 * 8 {
+            assert!(on_screen(&words, f, Some(&track)).iter().any(|w| w.start_frame <= f && f < w.end_frame), "f{f}");
+            assert!((1..=4).contains(&at(f, &track).split(' ').count()));
+        }
+        track.caption.style = Some("cinema".into());
+        assert_eq!(at(9, &track), "a");
     }
 }

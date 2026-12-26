@@ -136,7 +136,9 @@ impl<'a> DrawList<'a> {
         let mut out = Vec::new();
         for c in self.cmds.iter().filter(|c| c.still.is_none()) {
             let look = DrawUniform::of(c.mat());
-            if c.mats.len() > 512 {
+            if !c.bends.is_empty() {
+                out.extend(c.mats.iter().zip(&c.bends).map(|(m, b)| look.at(m).bent(b)));
+            } else if c.mats.len() > 512 {
                 out.par_extend(c.mats.par_iter().map(|m| look.at(m)));
             } else {
                 out.extend(c.mats.iter().map(|m| look.at(m)));

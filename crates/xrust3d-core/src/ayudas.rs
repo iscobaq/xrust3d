@@ -33,6 +33,8 @@ pub const VALID_CUE_KINDS: &[&str] = &[
     "cinta",
     "estrellas_mareo",
     "reaccion_manga",
+    "marcador",
+    "mision",
 ];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -51,7 +53,7 @@ pub struct CaptionStyleSpec {
     pub style: Option<String>,
     #[serde(default)]
     pub y: Option<f64>,
-    /// Tamaño del texto (`1` normal). Solo con `style: "cinema"`.
+    /// Tamaño del texto (`1` normal). Solo con `style: "cinema"` o `"frase"`.
     #[serde(default)]
     pub scale: Option<f64>,
 }
@@ -495,6 +497,11 @@ pub fn compile_track_from_data(
                     bail!("Revisar texto y rango de '{}'", e.id);
                 }
             }
+            "mision" => {
+                if !short_text(e.title.as_deref(), 24) || !short_text(e.text.as_deref(), 44) {
+                    bail!("La misión '{}' lleva title (1..24) y text (1..44)", e.id);
+                }
+            }
             "sello" | "cinta" => {
                 let txt = e.text.as_deref().or(e.label.as_deref());
                 if !short_text(txt, 28) {
@@ -504,7 +511,7 @@ pub fn compile_track_from_data(
             _ => {}
         }
 
-        let compiled_steps = if e.kind == "contador" {
+        let compiled_steps = if matches!(e.kind.as_str(), "contador" | "marcador") {
             let raw_steps = e
                 .steps
                 .as_ref()
@@ -771,6 +778,35 @@ mod tests {
         };
         let ok = compile_track_from_data(&good, &cuts, &anchors, 40, &words, None).unwrap();
         assert_eq!(ok.events[0].xy.len(), 21);
+    }
+
+    #[test]
+    fn badges_need_steps_and_missions_need_words() {
+        let (cuts, anchors, words) = sample_base();
+        let run = |cue: serde_json::Value| {
+            let spec: AyudasSpec = AyudasSpec {
+                version: 1,
+                canvas: None,
+                grade: GradeSpec::default(),
+                caption: CaptionStyleSpec::default(),
+                colors: HashMap::new(),
+                events: vec![raw_cue(cue)],
+            };
+            compile_track_from_data(&spec, &cuts, &anchors, 40, &words, None)
+        };
+        let badge = |steps: serde_json::Value| serde_json::json!({
+            "id": "r", "kind": "marcador", "mode": "reloj", "start": 0, "end": 30, "at": [60, 300], "acrossCuts": true, "steps": steps
+        });
+        let ok = run(badge(serde_json::json!([[0, 86400], [29, 0]]))).unwrap();
+        assert_eq!(ok.events[0].steps.as_deref(), Some(&[(0, 86400), (29, 0)][..]));
+        assert!(run(badge(serde_json::json!([]))).is_err());
+        assert!(run(badge(serde_json::json!([[5, 10]]))).is_err());
+        let card = |text: &str| serde_json::json!({
+            "id": "m", "kind": "mision", "start": 0, "end": 30, "at": [60, 300], "acrossCuts": true, "title": "JUEGO 1", "text": text
+        });
+        assert!(run(card("Que mil te miren")).is_ok());
+        assert!(run(card("")).is_err());
+        assert!(run(card(&"largo ".repeat(12))).is_err());
     }
 
     #[test]

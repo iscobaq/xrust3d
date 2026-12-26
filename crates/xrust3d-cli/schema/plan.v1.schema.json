@@ -1,0 +1,390 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "xrust3d · plan v1",
+  "description": "Plan de rodaje. Usa xrust3d validate para comprobar referencias, recursos y tiempos.",
+  "type": "object",
+  "properties": {
+    "$schema": {"type":"string"},
+    "schema_version": {"type":"integer","const":1,"default":1},
+    "source": {"$ref":"#/definitions/slug"},
+    "output": {"$ref":"#/definitions/slug"},
+    "portrait": {"type":"boolean"},
+    "fps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 240,
+      "default": 30,
+      "description": "Reloj de las claves y de las palabras."
+    },
+    "output_fps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 240,
+      "description": "Cadencia de exportación. Debe ser múltiplo de fps."
+    },
+    "end": {
+      "description": "Fin exclusivo de la escena.",
+      "oneOf": [{"type":"integer","minimum":1},{"type":"string"}]
+    },
+    "exposure": {"type":"number"},
+    "sky_color": {"type":"string"},
+    "sky_strength": {"type":"number"},
+    "sharp": {"type":"number","minimum":0,"maximum":1},
+    "motion_blur": {"type":"boolean"},
+    "flow": {"type":"number","minimum":0,"maximum":1},
+    "gi": {"type":"boolean"},
+    "volumetrics": {"type":"boolean"},
+    "taa": {"type":"boolean"},
+    "ssr": {"type":"boolean"},
+    "secondary_physics": {"type":"boolean"},
+    "ik": {"type":"boolean"},
+    "sets": {"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}}},
+    "models": {
+      "type": "object",
+      "additionalProperties": {"type":"array","items":{"$ref":"#/definitions/part"},"minItems":1}
+    },
+    "actors": {"type":"array","items":{"$ref":"#/definitions/actor"}},
+    "stage_props": {"type":"array","items":{"$ref":"#/definitions/prop"}},
+    "bursts": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": [{"type":"string"},{"$ref":"#/definitions/vec3"},{"$ref":"#/definitions/frame"}],
+        "minItems": 3,
+        "maxItems": 3
+      }
+    },
+    "lights": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "array",
+          "items": [{"$ref":"#/definitions/frame"},{"type":"object"}],
+          "minItems": 2,
+          "maxItems": 2
+        }
+      }
+    },
+    "presets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "use": {"type":"string"},
+          "at": {"$ref":"#/definitions/frame"},
+          "set": {"type":"string"},
+          "actor": {"type":"string"},
+          "plano": {"type":"string"}
+        },
+        "required": ["use"]
+      }
+    },
+    "shots": {"type":"array","items":{"$ref":"#/definitions/shot"},"minItems":1}
+  },
+  "required": ["source","end","sets","shots"],
+  "additionalProperties": false,
+  "definitions": {
+    "slug": {"type":"string","pattern":"^[A-Za-z0-9_-]+$"},
+    "frame": {
+      "description": "Fotograma o referencia de tiempo, por ejemplo @luz#2+3.",
+      "oneOf": [{"type":"integer"},{"type":"string","minLength":1}]
+    },
+    "vec3": {"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+    "vec2": {"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},
+    "track": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": [{"$ref":"#/definitions/frame"},{"type":"number"}],
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "cameraKey": {
+      "description": "[fotograma, posición, objetivo, focal en mm, giro en grados]",
+      "type": "array",
+      "items": [
+        {"$ref":"#/definitions/frame"},
+        {"$ref":"#/definitions/vec3"},
+        {"$ref":"#/definitions/vec3"},
+        {"type":"number","exclusiveMinimum":0},
+        {"type":"number"}
+      ],
+      "minItems": 5,
+      "maxItems": 5
+    },
+    "shot": {
+      "type": "object",
+      "properties": {
+        "name": {"type":"string"},
+        "set": {"type":"string"},
+        "transition": {"type":"string"},
+        "camera": {"type":"array","items":{"$ref":"#/definitions/cameraKey"},"minItems":2},
+        "shake": {"$ref":"#/definitions/track"},
+        "track": {
+          "type": "object",
+          "properties": {"actor":{"type":"string"},"amount":{"type":"number"},"lag":{"type":"number"}},
+          "required": ["actor"],
+          "additionalProperties": false
+        },
+        "style": {}
+      },
+      "required": ["name","set","camera"]
+    },
+    "actor": {
+      "type": "object",
+      "properties": {
+        "name": {"type":"string"},
+        "kind": {"type":"string"},
+        "set": {"type":"string"},
+        "loc": {"$ref":"#/definitions/vec3"},
+        "window": {
+          "type": "array",
+          "items": [{"$ref":"#/definitions/frame"},{"$ref":"#/definitions/frame"}],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "opts": {"type":"object"},
+        "anchors": {"type":"object"},
+        "sketch": {"$ref":"#/definitions/track"},
+        "erase": {"$ref":"#/definitions/track"},
+        "hat": {"$ref":"#/definitions/track"},
+        "yaw": {"type":"number"},
+        "size": {"type":"number"},
+        "faces": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": [{"$ref":"#/definitions/frame"},{"type":"string"}],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "poses": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": [{"$ref":"#/definitions/frame"},{"$ref":"#/definitions/pose"}],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "props": {"type":"array","items":{"type":"object"}},
+        "rig": {"enum":["r6","articulated"]},
+        "actions": {"type":"array","items":{"$ref":"#/definitions/action"}},
+        "solid": {"type":"boolean"},
+        "auras": {"type":"array","items":{"type":"object"}},
+        "flow": {"type":"number","minimum":0,"maximum":1},
+        "who": {"type":"string","description":"Identidad para continuar un gesto entre planos."},
+        "flat": {"$ref":"#/definitions/track"}
+      },
+      "required": ["name","kind","set"]
+    },
+    "pose": {
+      "type": "object",
+      "properties": {
+        "loc": {"$ref":"#/definitions/vec3"},
+        "yaw": {"type":"number"},
+        "torso": {"$ref":"#/definitions/vec3"},
+        "head": {"$ref":"#/definitions/vec3"},
+        "L": {"$ref":"#/definitions/vec3"},
+        "R": {"$ref":"#/definitions/vec3"},
+        "legs": {"$ref":"#/definitions/vec2"},
+        "root_rot": {"$ref":"#/definitions/vec2"},
+        "look_at": {"$ref":"#/definitions/vec3"},
+        "hand_l_target": {"$ref":"#/definitions/vec3"},
+        "hand_r_target": {"$ref":"#/definitions/vec3"},
+        "elbows": {"$ref":"#/definitions/vec2"},
+        "knees": {"$ref":"#/definitions/vec2"},
+        "scale": {"type":"number"}
+      }
+    },
+    "action": {
+      "type": "object",
+      "properties": {
+        "do": {
+          "enum": [
+            "knock",
+            "kneel",
+            "talk",
+            "point",
+            "startle",
+            "laugh",
+            "nod",
+            "deny",
+            "shrug",
+            "wave",
+            "jump",
+            "look_around",
+            "sigh"
+          ]
+        },
+        "at": {"$ref":"#/definitions/frame"},
+        "frames": {"type":"integer","minimum":6},
+        "side": {"enum":["L","R"]},
+        "target": {"$ref":"#/definitions/vec3"},
+        "reps": {"type":"integer","minimum":1}
+      },
+      "required": ["do","at"],
+      "additionalProperties": false
+    },
+    "prop": {
+      "type": "object",
+      "properties": {
+        "name": {"type":"string"},
+        "kind": {"type":"string"},
+        "set": {"type":"string"},
+        "loc": {"$ref":"#/definitions/vec3"},
+        "window": {
+          "type": "array",
+          "items": [{"$ref":"#/definitions/frame"},{"$ref":"#/definitions/frame"}],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "opts": {"type":"object"},
+        "anchors": {"type":"object"},
+        "sketch": {"$ref":"#/definitions/track"},
+        "erase": {"$ref":"#/definitions/track"},
+        "rot": {"$ref":"#/definitions/vec3"},
+        "scale": {"type":"number"},
+        "poses": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": [
+              {"$ref":"#/definitions/frame"},
+              {
+                "type": "object",
+                "properties": {
+                  "loc": {"$ref":"#/definitions/vec3"},
+                  "rot": {"$ref":"#/definitions/vec3"},
+                  "scale": {"type":"number"}
+                }
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "grow": {"type":"object"},
+        "vanish": {"type":"object"},
+        "copies": {"type":"object"},
+        "swarm": {"type":"array","items":{"type":"object"}},
+        "physics": {"type":"object"},
+        "shatter": {"type":"object"},
+        "bob": {"type":"object"},
+        "follow": {"type":"object"},
+        "tint": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": [{"$ref":"#/definitions/frame"},{"type":"string"}],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "glow": {"$ref":"#/definitions/track"},
+        "rain": {"type":"object"},
+        "label": {"type":"object"},
+        "drawing": {"type":"object"},
+        "lamp": {"type":"object"},
+        "flex": {"type":"number","minimum":0,"maximum":3,"description":"Cuánto se dobla al moverse; pensado para hojas (sheet)."},
+        "critter": {
+          "type": "object",
+          "properties": {
+            "species": {"enum":["dog","cat"]},
+            "coat": {"type":"string"},
+            "patch": {"type":"string"},
+            "light": {"type":"string"},
+            "collar": {"type":"string"},
+            "acts": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": [{"$ref":"#/definitions/frame"},{"enum":["stand","sit","lie","sleep","happy","love","sad","alert","sniff","shake","jump","beg"]}],
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "look": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": [{"$ref":"#/definitions/frame"},{"oneOf":[{"type":"string"},{"$ref":"#/definitions/vec3"}]}],
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "seed": {"type":"integer","minimum":0}
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": ["name","kind","set"]
+    },
+    "part": {
+      "type": "object",
+      "properties": {
+        "shape": {"enum":["box","sphere","cylinder","cone","torus","gem","grass","glb","sheet"]},
+        "file": {"type":"string","description":"Ruta relativa al estudio: GLB para glb, SVG o PNG para el dibujo de una hoja (sheet)."},
+        "curl": {"type":"number","description":"Grados que se enrosca una hoja (sheet)."},
+        "playback": {"type":"array","items":{"$ref":"#/definitions/cue"}},
+        "size": {"$ref":"#/definitions/vec3"},
+        "loc": {"$ref":"#/definitions/vec3"},
+        "rot": {"$ref":"#/definitions/vec3"},
+        "color": {"type":"string"},
+        "material": {
+          "enum": [
+            "plain",
+            "metal",
+            "wood",
+            "stone",
+            "cobble",
+            "stucco",
+            "shingles",
+            "cloth",
+            "foliage",
+            "water",
+            "glass",
+            "snow",
+            "tile",
+            "skin",
+            "turf",
+            "dirt",
+            "knit",
+            "leaves",
+            "bark"
+          ]
+        },
+        "bevel": {"type":"number"},
+        "glow": {"type":"number"},
+        "taper": {"type":"number"},
+        "density": {"type":"number"}
+      },
+      "required": ["shape"],
+      "additionalProperties": false
+    },
+    "cue": {
+      "type": "object",
+      "properties": {
+        "clip": {
+          "oneOf": [{"type":"string","minLength":1},{"type":"integer","minimum":0}],
+          "description": "Nombre exacto o índice desde cero."
+        },
+        "at": {"type":"integer","minimum":0,"default":0},
+        "fade": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Duración del fundido en fotogramas del plan."
+        },
+        "speed": {"type":"number","exclusiveMinimum":0,"default":1},
+        "offset_secs": {"type":"number","minimum":0},
+        "loop": {"type":"boolean"}
+      },
+      "required": ["clip"],
+      "additionalProperties": false
+    }
+  }
+}

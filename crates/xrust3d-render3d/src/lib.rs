@@ -16,6 +16,8 @@ mod fabrica;
 pub mod flames;
 pub mod flow;
 mod glb;
+pub mod drawing;
+pub mod critter;
 pub mod label;
 pub mod live;
 pub mod isco;
@@ -44,8 +46,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use wgpu::util::DeviceExt;
 use worlds::{build_stage, build_stage_prop_meshes, BuiltStage, StageLighting};
+use xrust3d_core::drawing::On;
 use xrust3d_core::plan::{ResolvedStageProp, Rig};
-use xrust3d_core::{AnchorTrackFile, CompiledTrack, SceneIr, ShotCut, StudioPaths, WordTiming};
+use xrust3d_core::{AnchorTrackFile, CompiledTrack, SceneIr, StudioPaths, WordTiming};
 use xrust3d_render2d::{
     apply_transition_fx_rgb24, encode_video_frames_from_callback, overlay_rgb_frame_in_place,
     GradeParams, OverlayRenderer, VideoEncoder,
@@ -55,6 +58,12 @@ use mesh::{load_rig_head_from_glb, trs_deg, RigHeadMeshes, Vertex};
 
 const SHADOW_RES: u32 = 4096;
 const MSAA_SAMPLES: u32 = 4;
+
+/// A submitted copy can be mapped while the CPU records the next frame.
+struct PendingFrame {
+    submission: wgpu::SubmissionIndex,
+    mapped: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+}
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
@@ -113,6 +122,8 @@ struct DrawUniform {
 struct PostParams {
     dir_and_thresh: [f32; 4],
     tone: [f32; 4],
+    /// Look of the shot: kind, amount, wipe and who it is for (`fs_tonemap`).
+    look: [f32; 4],
 }
 
 struct GpuMesh {
@@ -198,7 +209,7 @@ struct GpuStageProp {
     stage_idx: usize,
     meshes: Vec<GpuMesh>,
     /// Animated / skinned GLB clips evaluated smoothly per sub-frame.
-    anim_glbs: Vec<(std::sync::Arc<glb::AnimatedGlb>, Mat4)>,
+    anim_glbs: Vec<(glb::Playback, Mat4)>,
     /// Pieces of a `shatter` prop.
     chunks: Vec<Vec<GpuMesh>>,
     /// Colour, energy and centre of the light a glowing model casts.
@@ -291,8 +302,8 @@ impl DrawUniform {
             look: [
                 if mat.realistic { 1.0 } else { 0.0 },
                 if mat.surface == materials::surface::CELESTIAL { 1.0 } else { 0.0 },
-                0.0,
-                0.0,
+                mat.sketch,
+                if matches!(mat.surface, materials::surface::WAX_LINE | materials::surface::WAX_FILL) { mat.reveal } else { f32::from(u8::from(mat.cast)) },
             ],
         }
     }
@@ -300,12 +311,21 @@ impl DrawUniform {
     fn at(self, m: &Mat4) -> Self {
         Self { model: m.to_cols_array_2d(), normal_mat: m.inverse().transpose().to_cols_array_2d(), ..self }
     }
+
+    /// A sheet that gives way: the numbers travel in the corner of the normal matrix nobody reads.
+    fn bent(mut self, [across, along, ripple, phase, waves]: &[f32; 5]) -> Self {
+        self.normal_mat[3] = [*across, *along, *ripple, *phase];
+        self.normal_mat[2][3] = *waves;
+        self
+    }
 }
 
 /// One mesh drawn once per matrix.
 struct DrawCmd<'a> {
     mesh: &'a GpuMesh,
     mats: Vec<Mat4>,
+    /// How each copy bends, if it can.
+    bends: Vec<[f32; 5]>,
     /// Copies that never move, instead of `mats`.
     still: Option<&'a Still>,
     mat_override: Option<MaterialSpec>,
@@ -317,7 +337,7 @@ struct DrawCmd<'a> {
 
 impl<'a> DrawCmd<'a> {
     fn one(mesh: &'a GpuMesh, mat: Mat4, mat_override: Option<MaterialSpec>) -> Self {
-        Self { mesh, mats: vec![mat], still: None, mat_override, owner: None, crowd: false }
+        Self { mesh, mats: vec![mat], bends: Vec::new(), still: None, mat_override, owner: None, crowd: false }
     }
 
     fn mat(&self) -> &MaterialSpec {
@@ -523,6 +543,8 @@ pub struct Render3dEngine {
     post_bg_tone: wgpu::BindGroup,
 
     // TAA Temporal Reprojection State (auto-resets on shot cuts & board jumps!)
+    /// Render only these authored frames (first, one past the last) when making a video.
+    pub only: Option<[u32; 2]>,
     taa_prev_vp: Cell<Mat4>,
     taa_prev_shot: Cell<u32>,
     taa_prev_center: Cell<f32>,
@@ -549,8 +571,11 @@ impl Render3dEngine {
         Self::with_compiler(paths, width, height, true)
     }
 
-    fn with_compiler(paths: &StudioPaths, width: u32, height: u32, quick: bool) -> Result<Self> {
-        let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12);
+    fn select_adapter(quick: bool) -> Result<wgpu::Adapter> {
+        // Avoid loading non-selected driver stacks on Windows. Some configurations
+        // crash while enumerating Vulkan, even when the resulting device is DX12.
+        let native = if cfg!(windows) { wgpu::Backends::DX12 } else { wgpu::Backends::PRIMARY };
+        let backends = wgpu::Backends::from_env().unwrap_or(native);
         let mut backend_options = wgpu::BackendOptions::default();
         backend_options.dx12.shader_compiler = shader_compiler(quick);
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
@@ -565,6 +590,31 @@ impl Render3dEngine {
         }))
         .ok_or_else(|| anyhow::anyhow!("No se encontró GPU compatible con wgpu ({backends:?})"))?;
 
+        Ok(adapter)
+    }
+
+    /// Check format support on the same adapter selected for rendering, without compiling WGSL.
+    pub fn probe_adapter() -> Result<serde_json::Value> {
+        let adapter = Self::select_adapter(true)?;
+        let info = adapter.get_info();
+        let formats = [wgpu::TextureFormat::Rgba16Float, wgpu::TextureFormat::Depth32Float,
+                       wgpu::TextureFormat::Rgba8UnormSrgb];
+        let mut supported = serde_json::Map::new();
+        for format in formats {
+            let features = adapter.get_texture_format_features(format);
+            let required = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+            supported.insert(format!("{format:?}"), features.allowed_usages.contains(required).into());
+        }
+        Ok(serde_json::json!({
+            "name": info.name, "backend": format!("{:?}", info.backend),
+            "type": format!("{:?}", info.device_type),
+            "max_texture_dimension_2d": adapter.limits().max_texture_dimension_2d,
+            "formats": supported,
+        }))
+    }
+
+    fn with_compiler(paths: &StudioPaths, width: u32, height: u32, quick: bool) -> Result<Self> {
+        let adapter = Self::select_adapter(quick)?;
         let info = adapter.get_info();
         let adapter_name = format!("{} ({:?})", info.name, info.backend);
 
@@ -1372,7 +1422,7 @@ impl Render3dEngine {
         let padded_bytes_per_row = unpadded.div_ceil(align) * align;
         let readback_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback_buf"),
-            size: (padded_bytes_per_row * height) as u64,
+            size: u64::from(padded_bytes_per_row) * u64::from(height),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -1443,30 +1493,30 @@ impl Render3dEngine {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             })
         };
-        let post_buf_accum = mk_post_buf(PostParams { dir_and_thresh: [0.0; 4], tone: [1.0, 1.0, 0.0, 0.0] });
+        let post_buf_accum = mk_post_buf(PostParams { dir_and_thresh: [0.0; 4], tone: [1.0, 1.0, 0.0, 0.0], look: [0.0; 4] });
         let post_buf_gi_half = mk_post_buf(PostParams {
             dir_and_thresh: [1.0 / bw as f32, 1.0 / bh as f32, 0.0, 0.0],
-            tone: [1.0, 1.0, 0.0, 0.0],
+            tone: [1.0, 1.0, 0.0, 0.0], look: [0.0; 4]
         });
-        let post_buf_gi_blur_h = mk_post_buf(PostParams { dir_and_thresh: [1.35 / bw as f32, 0.0, 0.0, 0.0], tone: [1.0; 4] });
-        let post_buf_gi_blur_v = mk_post_buf(PostParams { dir_and_thresh: [0.0, 1.35 / bh as f32, 0.0, 0.0], tone: [1.0; 4] });
-        let post_buf_vol_blur_h = mk_post_buf(PostParams { dir_and_thresh: [1.8 / bw as f32, 0.0, 0.0, 0.0], tone: [1.0; 4] });
-        let post_buf_vol_blur_v = mk_post_buf(PostParams { dir_and_thresh: [0.0, 1.8 / bh as f32, 0.0, 0.0], tone: [1.0; 4] });
+        let post_buf_gi_blur_h = mk_post_buf(PostParams { dir_and_thresh: [1.35 / bw as f32, 0.0, 0.0, 0.0], tone: [1.0; 4], look: [0.0; 4] });
+        let post_buf_gi_blur_v = mk_post_buf(PostParams { dir_and_thresh: [0.0, 1.35 / bh as f32, 0.0, 0.0], tone: [1.0; 4], look: [0.0; 4] });
+        let post_buf_vol_blur_h = mk_post_buf(PostParams { dir_and_thresh: [1.8 / bw as f32, 0.0, 0.0, 0.0], tone: [1.0; 4], look: [0.0; 4] });
+        let post_buf_vol_blur_v = mk_post_buf(PostParams { dir_and_thresh: [0.0, 1.8 / bh as f32, 0.0, 0.0], tone: [1.0; 4], look: [0.0; 4] });
         let post_buf_full_inv = mk_post_buf(PostParams {
             dir_and_thresh: [1.0 / width as f32, 1.0 / height as f32, 0.0, 0.0],
-            tone: [1.0; 4],
+            tone: [1.0; 4], look: [0.0; 4]
         });
         let post_buf_dof = mk_post_buf(PostParams {
             dir_and_thresh: [1.0 / width as f32, 1.0 / height as f32, 4.5, 0.55],
-            tone: [1.0, 1.0, 0.0, 0.0],
+            tone: [1.0, 1.0, 0.0, 0.0], look: [0.0; 4]
         });
-        let post_buf_extract = mk_post_buf(PostParams { dir_and_thresh: [0.0, 0.0, 1.08, 0.32], tone: [1.0, 1.0, 0.0, 0.0] });
-        let post_buf_blur_h = mk_post_buf(PostParams { dir_and_thresh: [1.2 / bw as f32, 0.0, 1.0, 0.0], tone: [1.0, 1.0, 0.0, 0.0] });
-        let post_buf_blur_v = mk_post_buf(PostParams { dir_and_thresh: [0.0, 1.2 / bh as f32, 1.0, 0.0], tone: [1.0, 1.0, 0.0, 0.0] });
-        let post_buf_q_blur_h = mk_post_buf(PostParams { dir_and_thresh: [2.1 / qw as f32, 0.0, 1.0, 0.0], tone: [1.0, 1.0, 0.0, 0.0] });
-        let post_buf_q_blur_v = mk_post_buf(PostParams { dir_and_thresh: [0.0, 2.1 / qh as f32, 1.0, 0.0], tone: [1.0, 1.0, 0.0, 0.0] });
-        let post_buf_bloom_add = mk_post_buf(PostParams { dir_and_thresh: [0.0; 4], tone: [0.88, 1.0, 0.0, 0.0] });
-        let post_buf_tone = mk_post_buf(PostParams { dir_and_thresh: [0.0, 0.0, 1.0, 0.24], tone: [1.0, 1.0, 0.14, 0.0] });
+        let post_buf_extract = mk_post_buf(PostParams { dir_and_thresh: [0.0, 0.0, 1.08, 0.32], tone: [1.0, 1.0, 0.0, 0.0], look: [0.0; 4] });
+        let post_buf_blur_h = mk_post_buf(PostParams { dir_and_thresh: [1.2 / bw as f32, 0.0, 1.0, 0.0], tone: [1.0, 1.0, 0.0, 0.0], look: [0.0; 4] });
+        let post_buf_blur_v = mk_post_buf(PostParams { dir_and_thresh: [0.0, 1.2 / bh as f32, 1.0, 0.0], tone: [1.0, 1.0, 0.0, 0.0], look: [0.0; 4] });
+        let post_buf_q_blur_h = mk_post_buf(PostParams { dir_and_thresh: [2.1 / qw as f32, 0.0, 1.0, 0.0], tone: [1.0, 1.0, 0.0, 0.0], look: [0.0; 4] });
+        let post_buf_q_blur_v = mk_post_buf(PostParams { dir_and_thresh: [0.0, 2.1 / qh as f32, 1.0, 0.0], tone: [1.0, 1.0, 0.0, 0.0], look: [0.0; 4] });
+        let post_buf_bloom_add = mk_post_buf(PostParams { dir_and_thresh: [0.0; 4], tone: [0.88, 1.0, 0.0, 0.0], look: [0.0; 4] });
+        let post_buf_tone = mk_post_buf(PostParams { dir_and_thresh: [0.0, 0.0, 1.0, 0.24], tone: [1.0, 1.0, 0.14, 0.0], look: [0.0; 4] });
 
         let mk_post_bg4 = |t0: &wgpu::TextureView, t1: &wgpu::TextureView, t2: &wgpu::TextureView, t3: &wgpu::TextureView, buf: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1501,7 +1551,7 @@ impl Render3dEngine {
         let post_bg_q_blur_h = mk_post_bg4(&bloom_qa_view, &bloom_qa_view, &bloom_qa_view, &bloom_qa_view, &post_buf_q_blur_h);
         let post_bg_q_blur_v = mk_post_bg4(&bloom_qb_view, &bloom_qb_view, &bloom_qb_view, &bloom_qb_view, &post_buf_q_blur_v);
         let post_bg_bloom_add = mk_post_bg4(&bloom_qa_view, &bloom_qa_view, &bloom_qa_view, &bloom_qa_view, &post_buf_bloom_add);
-        let post_bg_tone = mk_post_bg4(&hdr_dof_view, &bloom_a_view, &hdr_dof_view, &hdr_dof_view, &post_buf_tone);
+        let post_bg_tone = mk_post_bg4(&hdr_dof_view, &bloom_a_view, &gbuf_center_view, &hdr_accum_view, &post_buf_tone);
 
         let textures = TextureCache::new(&device, &queue, tex_bgl);
 
@@ -1650,6 +1700,7 @@ impl Render3dEngine {
             post_bg_q_blur_v,
             post_bg_bloom_add,
             post_bg_tone,
+            only: None,
             taa_prev_vp: Cell::new(Mat4::IDENTITY),
             taa_prev_shot: Cell::new(u32::MAX),
             taa_prev_center: Cell::new(-1.0e9),
@@ -1676,6 +1727,20 @@ impl Render3dEngine {
         let mut needed_textures: Vec<(String, PathBuf, bool)> = Vec::new();
         for img in glb::load(&ir.models, &self.paths.root)? {
             self.textures.upload_rgba_typed(&self.device, &self.queue, &img.key, img.size[0], img.size[1], &img.rgba, true, img.srgb);
+        }
+
+        for p in ir.models.values().flatten().filter(|p| p.shape == xrust3d_core::motion::PartShape::Sheet) {
+            let Some(file) = &p.file else { continue };
+            let (key, path) = (models::print_key(p), self.paths.root.join(file));
+            if file.to_lowercase().ends_with(".png") {
+                self.textures.load_if_missing(&self.device, &self.queue, &key, &path, false)?;
+            } else {
+                let svg = std::fs::read_to_string(&path).with_context(|| format!("No se pudo leer el dibujo '{file}' de una hoja"))?;
+                let k = 1024.0 / p.size[0].max(p.size[1]);
+                let [w, h] = [p.size[0], p.size[1]].map(|v| ((v * k).round() as u32).max(16));
+                let rgba = OverlayRenderer::new()?.render_svg_to_rgba(&svg, w, h)?;
+                self.textures.upload_rgba_if_missing(&self.device, &self.queue, &key, w, h, &rgba, false);
+            }
         }
 
         let mut stage_map = HashMap::new();
@@ -1814,7 +1879,7 @@ impl Render3dEngine {
                 .kind
                 .strip_prefix("model:")
                 .and_then(|m| ir.models.get(m))
-                .map(|parts| models::animated_glb_parts(parts))
+                .map(|parts| models::animated_glb_parts(parts)).transpose()?
                 .unwrap_or_default();
             for p in &prop_pieces[spec_idx] {
                 self.textures.ensure_material(&self.device, &p.mat);
@@ -1892,80 +1957,6 @@ impl Render3dEngine {
         Ok(GpuScene { id, still: still_draws, stages, actors, stage_props, stage_map, motion, flames: flames::Flames::new(ir) })
     }
 
-    /// Compute exact 2D anchor projections (`anclas.json`) for every frame 0..ir.end in pure Rust!
-    fn project_anchors(&self, ir: &SceneIr, scene: &GpuScene) -> AnchorTrackFile {
-        let GpuScene { stages, actors, stage_map, motion, .. } = scene;
-        let (cw, ch) = if ir.portrait { (1080u32, 1920u32) } else { (1920u32, 1080u32) };
-        let mut tracks: HashMap<String, Vec<Option<[f64; 2]>>> = HashMap::new();
-        for a in actors {
-            for aname in a.built.anchors.keys() {
-                tracks.entry(aname.clone()).or_insert_with(|| vec![None; ir.end as usize]);
-            }
-        }
-        for sp in &ir.stage_props {
-            for aname in sp.anchors.keys() {
-                tracks.entry(aname.clone()).or_insert_with(|| vec![None; ir.end as usize]);
-            }
-        }
-        if tracks.is_empty() {
-            return AnchorTrackFile { start: 0, end: Some(ir.end), width: Some(cw), height: Some(ch), tracks };
-        }
-
-        for f in 0..ir.end {
-            let shot = ir.shots.iter().find(|s| f >= s.start && f < s.end).unwrap_or(&ir.shots[0]);
-            let st_idx = stage_map[&shot.set];
-            let cam = eval_camera(shot, stages[st_idx].origin, f as f32, cw, ch);
-
-            for (idx, sp) in ir.stage_props.iter().enumerate() {
-                if sp.anchors.is_empty() || stage_map[&sp.set] != st_idx {
-                    continue;
-                }
-                if let Some([ws, we]) = sp.window {
-                    if f < ws || f >= we {
-                        continue;
-                    }
-                }
-                let m = if sp.is_procedural() {
-                    let Some(first) = motion.instances(ir, idx, f as f32).into_iter().next() else { continue };
-                    Mat4::from_translation(stages[st_idx].origin) * first.mat
-                } else {
-                    let (loc, rot, sc) = eval_stage_prop_pose(sp, f as f32);
-                    Mat4::from_translation(stages[st_idx].origin + loc) * trs_deg([0.0; 3], rot, [sc; 3])
-                };
-                for (aname, off) in &sp.anchors {
-                    let wp = m.transform_point3(Vec3::new(off[0] as f32, off[1] as f32, off[2] as f32));
-                    if let Some(vec_t) = tracks.get_mut(aname) {
-                        vec_t[f as usize] = project_world_to_canvas(cam.view_proj, wp, cw as f32, ch as f32);
-                    }
-                }
-            }
-
-            for a in actors {
-                if a.stage_idx != st_idx {
-                    continue;
-                }
-                if let Some([ws, we]) = a.built.window {
-                    if f < ws || f >= we {
-                        continue;
-                    }
-                }
-                if a.built.anchors.is_empty() {
-                    continue;
-                }
-                let pose = eval_actor_pose_ik(&ir.actors[a.spec_idx], &stages[st_idx].components, f as f32, shot.start as f32, ir.ik);
-                let bones = compute_bones(a.built.stage_origin, &pose, SecondaryPose::default());
-                for (aname, (bone, off)) in &a.built.anchors {
-                    let wp = bones.get(*bone).transform_point3(*off);
-                    if let Some(vec_t) = tracks.get_mut(aname) {
-                        vec_t[f as usize] = project_world_to_canvas(cam.view_proj, wp, cw as f32, ch as f32);
-                    }
-                }
-            }
-        }
-
-        AnchorTrackFile { start: 0, end: Some(ir.end), width: Some(cw), height: Some(ch), tracks }
-    }
-
     fn draw_batches<'b>(&self, rp: &mut wgpu::RenderPass, list: &DrawList, batches: impl Iterator<Item = &'b Batch>, textured: bool) {
         for b in batches {
             let c = &list.cmds[b.cmd];
@@ -1988,6 +1979,19 @@ impl Render3dEngine {
         sample_span: f32,
         rgb_out: &mut Vec<u8>,
     ) -> Result<()> {
+        let pending = self.submit_frame(ir, scene, frame, sample_center, sample_span, &self.readback_buf)?;
+        self.read_frame(&self.readback_buf, pending, rgb_out)
+    }
+
+    fn submit_frame(
+        &self,
+        ir: &SceneIr,
+        scene: &GpuScene,
+        frame: u32,
+        sample_center: f32,
+        sample_span: f32,
+        readback: &wgpu::Buffer,
+    ) -> Result<PendingFrame> {
         let GpuScene { stages, actors, stage_props, stage_map, motion, flames, .. } = scene;
         let shot = ir.shots.iter().find(|s| frame >= s.start && frame < s.end).unwrap_or(&ir.shots[0]);
         let st_idx = stage_map[&shot.set];
@@ -2004,7 +2008,7 @@ impl Render3dEngine {
         let light_view = Mat4::look_at_rh(light_eye, shadow_center, Vec3::Z);
         let light_proj = Mat4::orthographic_rh(-sh_half, sh_half, -sh_half, sh_half, 1.0, ease(56.0, 76.0));
         let mut light_view_proj = light_proj * light_view;
-        let (reach, lamp_level) = weather::large_set(light_keys, sample_center); let air = weather::air(light_keys, sample_center); let bank = weather::fog_bank(light_keys, sample_center);
+        let (reach, lamp_level) = weather::large_set(light_keys, sample_center); let mut air = weather::air(light_keys, sample_center); air[3] = self.height as f32; let bank = weather::fog_bank(light_keys, sample_center);
 
         // Exposure multiplier: crisp sunlit anime daylight vs rich dramatic twilight contrast!
         let is_daylight = st.lighting.sky_color[2] > 0.62 && st.lighting.sun_energy >= 1.65;
@@ -2034,6 +2038,7 @@ impl Render3dEngine {
         let dt_center = sample_center - self.taa_prev_center.get();
         let is_continuous = self.taa_initialized.get()
             && ir.taa
+            && ir.sharp < 0.5
             && self.taa_prev_shot.get() == shot.start
             && dt_center > 0.0
             && dt_center <= sample_span * 1.35;
@@ -2081,20 +2086,23 @@ impl Render3dEngine {
             }
         }
 
+        // A crisp picture keeps the shutter open for less time.
+        let shutter_span = sample_span * (1.0 - 0.85 * ir.sharp as f32);
+
         // Adaptive 180°-shutter GPU linear-HDR temporal motion blur (strictly clamped within shot!)
         let mut num_samples = estimate_shutter_samples(
             shot,
             st.origin,
             &ir.actors,
             sample_center,
-            sample_span,
+            shutter_span,
             self.width,
             self.height,
             ir.motion_blur,
         );
         if ir.motion_blur && shot.end > shot.start + 1 {
             let (lo, hi) = (shot.start as f32, (shot.end - 1) as f32);
-            let ends = [-0.24, 0.24].map(|k| (sample_center + k * sample_span).clamp(lo, hi));
+            let ends = [-0.24, 0.24].map(|k| (sample_center + k * shutter_span).clamp(lo, hi));
             let travel = stage_props
                 .iter()
                 .filter(|sp| sp.stage_idx == st_idx && prop_visible(ir, sp, frame))
@@ -2138,12 +2146,12 @@ impl Render3dEngine {
 
         for (sample_idx, &(dt_off, weight)) in shutter.iter().enumerate() {
             let started = Instant::now();
-            let sub_f = (sample_center + dt_off * sample_span).clamp(f_min, f_max);
+            let sub_f = (sample_center + dt_off * shutter_span).clamp(f_min, f_max);
             let cam = eval_camera_jittered(shot, st.origin, sub_f, self.width, self.height, jitter);
 
             // Evaluate animated/skinned GLB stage props at exact sub-frame time before building draw commands.
             let anim_t = sub_f / ir.fps.max(1) as f32;
-            let mut anim_prop_gpu: Vec<(usize, Mat4, Vec<GpuMesh>)> = Vec::new();
+            let mut anim_prop_gpu: Vec<(usize, Vec<Mat4>, Vec<GpuMesh>)> = Vec::new();
             for sp in stage_props {
                 if sp.stage_idx != st_idx || sp.anim_glbs.is_empty() || !prop_visible(ir, sp, frame) {
                     continue;
@@ -2155,17 +2163,17 @@ impl Render3dEngine {
                     let (loc, rot, sc) = eval_stage_prop_pose(spec, sub_f);
                     vec![Mat4::from_translation(st.origin + loc) * trs_deg([0.0; 3], rot, [sc; 3])]
                 };
-                for wm in mats {
-                    let mut gms = Vec::new();
-                    for (clip, local_m) in &sp.anim_glbs {
-                        for p in clip.eval(anim_t, *local_m) {
-                            if let Some(gm) = GpuMesh::from_piece(&self.device, &p) {
-                                gms.push(gm);
-                            }
+                if mats.is_empty() { continue; }
+                // Instances share the local pose. Skin and upload once per prop and sample.
+                let mut gms = Vec::new();
+                for (clip, local_m) in &sp.anim_glbs {
+                    for p in clip.eval(sub_f, ir.fps, *local_m) {
+                        if let Some(gm) = GpuMesh::from_piece(&self.device, &p) {
+                            gms.push(gm);
                         }
                     }
-                    anim_prop_gpu.push((sp.spec_idx, wm, gms));
                 }
+                anim_prop_gpu.push((sp.spec_idx, mats, gms));
             }
 
             let mut opaque_cmds: Vec<DrawCmd> = Vec::with_capacity(128);
@@ -2183,16 +2191,17 @@ impl Render3dEngine {
                 }
             }
 
-            for (spec_idx, wm, gms) in &anim_prop_gpu {
+            for (spec_idx, mats, gms) in &anim_prop_gpu {
                 let spec = &ir.stage_props[*spec_idx];
                 for gm in gms {
                     let mat_ov = weather::paint(spec, sub_f, &gm.mat);
-                    let is_tr = mat_ov.as_ref().unwrap_or(&gm.mat).is_transparent;
-                    let cmd = DrawCmd::one(gm, *wm * gm.local_mat, mat_ov);
-                    if is_tr {
-                        transparent_cmds.push(cmd);
+                    let target = if mat_ov.as_ref().unwrap_or(&gm.mat).is_transparent {
+                        &mut transparent_cmds
                     } else {
-                        opaque_cmds.push(cmd);
+                        &mut opaque_cmds
+                    };
+                    for wm in mats {
+                        target.push(DrawCmd::one(gm, *wm * gm.local_mat, mat_ov.clone()));
                     }
                 }
             }
@@ -2278,7 +2287,7 @@ impl Render3dEngine {
                 }
                 if let Some((_, ready)) = &sp.still {
                     for (gm, s) in sp.meshes.iter().zip(ready) {
-                        let cmd = DrawCmd { mesh: gm, mats: Vec::new(), still: Some(s), mat_override: None, owner: Some(sp.spec_idx), crowd: true };
+                        let cmd = DrawCmd { mesh: gm, mats: Vec::new(), bends: Vec::new(), still: Some(s), mat_override: None, owner: Some(sp.spec_idx), crowd: true };
                         if gm.mat.is_transparent {
                             transparent_cmds.push(cmd);
                         } else {
@@ -2293,7 +2302,8 @@ impl Render3dEngine {
                     for gm in &sp.meshes {
                         let mat_override = weather::paint(spec, sub_f, &gm.mat);
                         let mats = placed.iter().map(|p| at_origin * p.mat * gm.local_mat).collect();
-                        let cmd = DrawCmd { mesh: gm, mats, still: None, mat_override, owner: Some(sp.spec_idx), crowd };
+                        let bends = placed.iter().filter_map(|p| p.bend).collect();
+                        let cmd = DrawCmd { mesh: gm, mats, bends, still: None, mat_override, owner: Some(sp.spec_idx), crowd };
                         if cmd.mat().is_transparent {
                             transparent_cmds.push(cmd);
                         } else {
@@ -2333,7 +2343,7 @@ impl Render3dEngine {
                 }
                 let (loc, mut rot, sc) = eval_stage_prop_pose(spec, sub_f);
                 if ir.secondary_physics && spec.poses.is_empty() && spec.kind == "lantern_bulb" {
-                    let sway = eval_pendulum_sway(sp.spec_idx as f32 * 1.73, sub_f / 30.0, st.wind);
+                    let sway = eval_pendulum_sway(sp.spec_idx as f32 * 1.73, anim_t, st.wind);
                     rot[0] += sway[0];
                     rot[1] += sway[1];
                 }
@@ -2355,7 +2365,18 @@ impl Render3dEngine {
             let mut contacts = ContactsUniform { discs: [[0.0; 4]; 24] };
             let mut contact_count: usize = 0;
 
+            // A character drawn in crayon, or one the look of the shot has to tell apart, needs its own materials.
+            let chosen = shot.style.as_ref().is_some_and(|s| s.on != On::Todo);
+            let restyle = |cmds: &mut [DrawCmd], a: &GpuActor| {
+                let sketch = weather::crayon(&ir.actors[a.spec_idx].sketch, &ir.actors[a.spec_idx].erase, sub_f, st.origin.z);
+                if sketch > 0.0 || chosen {
+                    for c in cmds {
+                        c.mat_override = Some(MaterialSpec { sketch, cast: chosen, ..c.mat().clone() });
+                    }
+                }
+            };
             for a in actors {
+                let before = (opaque_cmds.len(), decal_cmds.len());
                 if a.stage_idx != st_idx {
                     continue;
                 }
@@ -2388,8 +2409,14 @@ impl Render3dEngine {
                     contacts.discs[contact_count] = [wp.x, wp.y, wp.z.max(st.origin.z), radius * size];
                     contact_count += 1;
                 }
+                let off = weather::number(&ir.actors[a.spec_idx].hat, sub_f, 0.0);
                 for (bone, gm) in &a.pieces {
-                    opaque_cmds.push(DrawCmd::one(gm, bones.get(*bone) * gm.local_mat, None));
+                    let mut on = bones.get(*bone);
+                    if gm.mat.hat && off != 0.0 {
+                        // It tips back as it goes up.
+                        on = on * Mat4::from_translation(Vec3::Z * (off + 0.5)) * Mat4::from_rotation_x(-(off * 0.75).clamp(-0.2, 0.6)) * Mat4::from_translation(Vec3::Z * -0.5);
+                    }
+                    opaque_cmds.push(DrawCmd::one(gm, on * gm.local_mat, None));
                 }
                 if let Some((until_f, burn_gm, clean_gm)) = &a.arm_r_burn_swap {
                     let gm = if frame < *until_f { burn_gm } else { clean_gm };
@@ -2405,7 +2432,7 @@ impl Render3dEngine {
                 }
                 // Dynamic 3D Glowing Chest Star attached cleanly to torso front!
                 if let Some(cs) = &a.chest_star {
-                    let t_sec = sub_f / 30.0;
+                    let t_sec = anim_t;
                     let mut sc = cs.base_scale * (1.0 + 0.055 * (t_sec * 3.4).sin());
                     let mut jitter_v = Vec3::ZERO;
                     if let Some([f0, f1]) = cs.fade_window {
@@ -2520,11 +2547,21 @@ impl Render3dEngine {
                         decal_cmds.push(DrawCmd::one(fgm, bones.head * fgm.local_mat, Some(MaterialSpec::face_decal(&tk))));
                     }
                 }
+                restyle(&mut opaque_cmds[before.0..], a);
+                restyle(&mut decal_cmds[before.1..], a);
+                let flat = weather::number(&ir.actors[a.spec_idx].flat, sub_f, 0.0);
+                if flat > 0.0 {
+                    let stand = Mat4::from_translation(root) * Mat4::from_rotation_z(pose.yaw.to_radians());
+                    let press = stand * Mat4::from_scale(Vec3::new(1.0, 1.0 - 0.95 * flat, 1.0)) * stand.inverse();
+                    for c in opaque_cmds[before.0..].iter_mut().chain(&mut decal_cmds[before.1..]) {
+                        c.mats.iter_mut().for_each(|m| *m = press * *m);
+                    }
+                }
             }
 
             // Procedural 3D Weather Particles (Rain Streaks / Snowflakes / Rising Golden Sparks)
             if let Some(wk) = st.weather {
-                let t_sec = sub_f / 30.0;
+                let t_sec = anim_t;
                 // World-locked weather. A tracking camera must move through the rain.
                 let center = st.origin + Vec3::new(0.0, 1.05, 0.0);
                 let pmesh = match wk {
@@ -2573,7 +2610,7 @@ impl Render3dEngine {
                         * pmesh.local_mat;
                     mats.push(wm);
                 }
-                opaque_cmds.push(DrawCmd { mesh: pmesh, mats, still: None, mat_override: None, owner: None, crowd: false });
+                opaque_cmds.push(DrawCmd { mesh: pmesh, mats, bends: Vec::new(), still: None, mat_override: None, owner: None, crowd: false });
             }
 
             let fires = flames.draws(ir, &shot.set, st.origin, [f_min, f_max], sub_f, &cam);
@@ -2623,7 +2660,7 @@ impl Render3dEngine {
                 inv_view_proj: cam.inv_view_proj.to_cols_array_2d(),
                 prev_view_proj: prev_vp.to_cols_array_2d(),
                 light_view_proj: light_view_proj.to_cols_array_2d(),
-                eye_pos: [cam.eye.x, cam.eye.y, cam.eye.z, sub_f / 30.0],
+                eye_pos: [cam.eye.x, cam.eye.y, cam.eye.z, anim_t],
                 sky_color: [lighting.sky_color[0], lighting.sky_color[1], lighting.sky_color[2], lighting.sky_strength],
                 ground_color: [lighting.ground_color[0], lighting.ground_color[1], lighting.ground_color[2], exp_mult],
                 sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, lighting.sun_energy],
@@ -2702,7 +2739,7 @@ impl Render3dEngine {
             }
             self.queue.write_buffer(&self.shadow_view_buf, 0, bytemuck::cast_slice(&view_data));
 
-            let accum_u = PostParams { dir_and_thresh: [0.0; 4], tone: [weight, 1.0, 0.0, 0.0] };
+            let accum_u = PostParams { dir_and_thresh: [0.0; 4], tone: [weight, 1.0, 0.0, 0.0], look: [0.0; 4] };
             self.queue.write_buffer(&self.post_buf_accum, 0, bytemuck::bytes_of(&accum_u));
 
             let mut sub_enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("subframe_enc") });
@@ -2860,7 +2897,7 @@ impl Render3dEngine {
             inv_view_proj: center_cam.inv_view_proj.to_cols_array_2d(),
             prev_view_proj: prev_vp.to_cols_array_2d(),
             light_view_proj: light_view_proj.to_cols_array_2d(),
-            eye_pos: [center_cam.eye.x, center_cam.eye.y, center_cam.eye.z, sample_center / 30.0],
+            eye_pos: [center_cam.eye.x, center_cam.eye.y, center_cam.eye.z, sample_center / ir.fps as f32],
             sky_color: [lighting.sky_color[0], lighting.sky_color[1], lighting.sky_color[2], lighting.sky_strength],
             ground_color: [lighting.ground_color[0], lighting.ground_color[1], lighting.ground_color[2], exp_mult],
             sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, lighting.sun_energy],
@@ -2880,11 +2917,14 @@ impl Render3dEngine {
         // 5) 12-Tap Golden-Angle Bokeh Depth of Field (DoF)
         // 6) 3-Tier Wide Creamy Bloom + ACES Filmic Split-Grade Tonemap -> `out_view`
         let post_dof = PostParams {
-            dir_and_thresh: [1.0 / self.width as f32, 1.0 / self.height as f32, focus_dist, 0.50 * self.width.max(self.height) as f32 / 1920.0],
-            tone: [1.0, 1.0, 0.0, 0.0],
+            dir_and_thresh: [1.0 / self.width as f32, 1.0 / self.height as f32, focus_dist, 0.50 * (1.0 - 0.8 * ir.sharp as f32) * self.width.max(self.height) as f32 / 1920.0],
+            tone: [1.0, 1.0, 0.0, 0.0], look: [0.0; 4]
         };
-        let post_ex = PostParams { dir_and_thresh: [0.0, 0.0, 1.24, 0.28], tone: [exp_mult, 1.0, 0.0, 0.0] };
-        let post_tn = PostParams { dir_and_thresh: [0.0, 0.0, 1.0, 0.16], tone: [exp_mult, 1.0, 0.18, 0.0] };
+        let post_ex = PostParams { dir_and_thresh: [0.0, 0.0, 1.24, 0.28], tone: [exp_mult, 1.0, 0.0, 0.0], look: [0.0; 4] };
+        let look = shot.style.as_ref().map_or([0.0; 4], |s| {
+            [s.kind as u32 as f32 + 1.0, weather::number(&s.amount, sample_center, 1.0), s.wipe as u32 as f32, s.on as u32 as f32]
+        });
+        let post_tn = PostParams { dir_and_thresh: [self.width as f32, self.height as f32, 1.0, 0.16], tone: [exp_mult, 1.0, 0.18, 0.0], look };
         self.queue.write_buffer(&self.post_buf_dof, 0, bytemuck::bytes_of(&post_dof));
         self.queue.write_buffer(&self.post_buf_extract, 0, bytemuck::bytes_of(&post_ex));
         self.queue.write_buffer(&self.post_buf_tone, 0, bytemuck::bytes_of(&post_tn));
@@ -2961,7 +3001,7 @@ impl Render3dEngine {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &self.readback_buf,
+                buffer: readback,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(self.padded_bytes_per_row),
@@ -2971,32 +3011,31 @@ impl Render3dEngine {
             wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
         );
 
-        self.queue.submit(Some(enc.finish()));
-
-        let slice = self.readback_buf.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
+        let submission = self.queue.submit(Some(enc.finish()));
+        let slice = readback.slice(..);
+        let (tx, mapped) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |res| {
             let _ = tx.send(res);
         });
-        self.device.poll(wgpu::Maintain::Wait);
-        rx.recv().context("GPU map_async channel cerrado")??;
+        Ok(PendingFrame { submission, mapped })
+    }
 
-        let mapped = slice.get_mapped_range();
+    fn read_frame(&self, readback: &wgpu::Buffer, pending: PendingFrame, rgb_out: &mut Vec<u8>) -> Result<()> {
+        // Waiting for the whole queue would serialize all in-flight copies.
+        self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(pending.submission));
+        pending.mapped.recv().context("GPU map_async channel cerrado")??;
+        let mapped = readback.slice(..).get_mapped_range();
         let w = self.width as usize;
         let h = self.height as usize;
         let stride = self.padded_bytes_per_row as usize;
         rgb_out.resize(w * h * 3, 0);
-        for y in 0..h {
-            let src_row = &mapped[y * stride..y * stride + w * 4];
-            let dst_row = &mut rgb_out[y * w * 3..(y + 1) * w * 3];
-            for x in 0..w {
-                dst_row[x * 3] = src_row[x * 4];
-                dst_row[x * 3 + 1] = src_row[x * 4 + 1];
-                dst_row[x * 3 + 2] = src_row[x * 4 + 2];
+        for (src, dst) in mapped.chunks_exact(stride).zip(rgb_out.chunks_exact_mut(w * 3)) {
+            for (rgba, rgb) in src.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
+                rgb.copy_from_slice(&rgba[..3]);
             }
         }
         drop(mapped);
-        self.readback_buf.unmap();
+        readback.unmap();
         Ok(())
     }
 
@@ -3011,9 +3050,9 @@ impl Render3dEngine {
         std::fs::create_dir_all(out_dir)?;
         let scene = self.build_gpu_scene(ir)?;
 
-        let cuts: Vec<ShotCut> = ir.shots.iter().map(|s| ShotCut { name: s.name.clone(), start: s.start, end: s.end }).collect();
+        let cuts = ir.cuts();
         std::fs::write(out_dir.join("cuts.json"), serde_json::to_string_pretty(&cuts)?)?;
-        let anchors = self.project_anchors(ir, &scene);
+        let anchors = project_anchors(ir, &scene.motion);
         std::fs::write(out_dir.join("anclas.json"), serde_json::to_string(&anchors)?)?;
 
         let mut frames = Vec::new();
@@ -3053,7 +3092,22 @@ impl Render3dEngine {
         Ok((frames.len(), t0.elapsed().as_secs_f64()))
     }
 
-    /// Render a single frame (optional 2D overlays + subs) directly to PNG in pure Rust (< 250ms)!
+    /// Render a sparse selection without rebuilding the scene for each image.
+    pub fn render_selected_pngs(&mut self, ir: &SceneIr, frames: &[u32], out_dir: &Path) -> Result<f64> {
+        let t0 = Instant::now();
+        std::fs::create_dir_all(out_dir)?;
+        let scene = self.build_gpu_scene(ir)?;
+        let mut rgb = Vec::new();
+        for &f in frames {
+            anyhow::ensure!(f < ir.end, "Fotograma {f} fuera del plan");
+            // A standalone image must not depend on the order of the selection.
+            self.taa_initialized.set(false);
+            self.render_frame_rgb(ir, &scene, f, f as f32, 1.0, &mut rgb)?;
+            image::save_buffer(out_dir.join(format!("f{f:04}_rust.png")), &rgb, self.width, self.height, image::ColorType::Rgb8)?;
+        }
+        Ok(t0.elapsed().as_secs_f64() * 1000.0)
+    }
+
     pub fn render_single_frame_png(
         &mut self,
         ir: &SceneIr,
@@ -3097,14 +3151,15 @@ impl Render3dEngine {
         subtitles: bool,
         want_graphics: bool,
     ) -> Result<(u32, f64, u64)> {
+        let window = ir.render_window(self.only)?;
         let t0 = Instant::now();
         std::fs::create_dir_all(work_meta_dir)?;
         let scene = self.build_gpu_scene(ir)?;
 
         // Write cuts.json + exact 3D->2D projected anclas.json
-        let cuts: Vec<ShotCut> = ir.shots.iter().map(|s| ShotCut { name: s.name.clone(), start: s.start, end: s.end }).collect();
+        let cuts = ir.cuts();
         std::fs::write(work_meta_dir.join("cuts.json"), serde_json::to_string_pretty(&cuts)?)?;
-        let anchors = self.project_anchors(ir, &scene);
+        let anchors = project_anchors(ir, &scene.motion);
         std::fs::write(work_meta_dir.join("anclas.json"), serde_json::to_string(&anchors)?)?;
 
         // Compile 2D overlays & word timings using the freshly projected anchors!
@@ -3125,25 +3180,35 @@ impl Render3dEngine {
         let overlay = OverlayRenderer::new()?;
 
         println!(
-            "[xrust3d-render3d] GPU={} | {} ({}x{}, {}f, 100% Rust wgpu+resvg+NVENC)",
+            "[xrust3d-render3d] GPU={} | {} ({}x{}, {}f, wgpu+resvg+{encoder:?})",
             self.adapter_name, ir.output, self.width, self.height, ir.end
         );
 
         let w = self.width;
         let h = self.height;
         let delivery = ir.output_fps.unwrap_or(ir.fps);
-        let rate = delivery / ir.fps;
+        let rate = window.rate;
         let span = 1.0 / rate as f32;
-        let total = ir.end * rate;
-        let output_cuts: Vec<ShotCut> = cuts.iter().map(|c| ShotCut {
-            name: c.name.clone(), start: c.start * rate, end: c.end * rate
-        }).collect();
+        let (skip, total) = (window.first * rate, (window.last - window.first) * rate);
+        let output_cuts = window.output_cuts(&cuts);
         std::fs::write(work_meta_dir.join("cuts_output.json"), serde_json::to_string_pretty(&output_cuts)?)?;
         println!("[xrust3d-render3d] Salida {delivery} fps, {total} fotogramas");
-        let batch_sz: usize = 16;
-        let mut batch_bufs: Vec<Vec<u8>> = (0..batch_sz)
-            .map(|_| vec![0u8; (w * h * 3) as usize])
-            .collect();
+        // Limit RGB working memory at 4K. Staging buffers are needed only for streaming.
+        let rgb_bytes = w as usize * h as usize * 3;
+        let batch_sz = (128 * 1024 * 1024 / rgb_bytes).clamp(1, 16).min(total as usize);
+        let depth = std::env::var("XRUST3D_READBACKS").ok()
+            .and_then(|v| v.parse::<usize>().ok()).unwrap_or(3).clamp(1, 3).min(batch_sz);
+        let extra: Vec<_> = (1..depth).map(|_| self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("video_readback"),
+            size: self.readback_buf.size(),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        })).collect();
+        let slots: Vec<_> = std::iter::once(&self.readback_buf).chain(&extra).collect();
+        let mut batch_bufs = vec![Vec::new(); batch_sz];
+        let mut submit_secs = 0.0;
+        let mut read_secs = 0.0;
+        let mut overlay_secs = 0.0;
         let mut batch_start: u32 = u32::MAX;
 
         use rayon::prelude::*;
@@ -3160,21 +3225,29 @@ impl Render3dEngine {
                 if batch_start == u32::MAX || f >= batch_start + batch_sz as u32 {
                     batch_start = f;
                     let count = ((total - f) as usize).min(batch_sz);
-                    // 1) Sequential high-speed RTX 4060 GPU render for batch
+                    // Keep the temporal passes ordered, but only wait for the oldest copy
+                    // before reusing its slot. The final partial batch is drained in order.
+                    let mut pending = std::collections::VecDeque::with_capacity(depth);
                     for k in 0..count {
-                        let index = f + k as u32;
-                        let source = index / rate;
-                        // Sample evenly on both sides of each authored frame. Never blend across a cut.
+                        let index = skip + f + k as u32;
                         let center = (index as f32 + 0.5) * span - 0.5;
-                        self.render_frame_rgb(
-                            ir,
-                            &scene,
-                            source,
-                            center,
-                            span,
-                            &mut batch_bufs[k],
-                        )?;
+                        let start = Instant::now();
+                        let job = self.submit_frame(ir, &scene, index / rate, center, span, slots[k % depth])?;
+                        submit_secs += start.elapsed().as_secs_f64();
+                        pending.push_back((k, job));
+                        if pending.len() == depth {
+                            let (i, oldest) = pending.pop_front().unwrap();
+                            let start = Instant::now();
+                            self.read_frame(slots[i % depth], oldest, &mut batch_bufs[i])?;
+                            read_secs += start.elapsed().as_secs_f64();
+                        }
                     }
+                    let start = Instant::now();
+                    for (i, job) in pending {
+                        self.read_frame(slots[i % depth], job, &mut batch_bufs[i])?;
+                    }
+                    read_secs += start.elapsed().as_secs_f64();
+                    let overlay_start = Instant::now();
                     // 2) Parallel multi-core Rust whip-pan cut transition FX + color grade + resvg 2D overlay & subtitles!
                     let tr_ref = track.as_ref();
                     let words_ref = &final_words;
@@ -3185,7 +3258,7 @@ impl Render3dEngine {
                         .par_iter_mut()
                         .enumerate()
                         .try_for_each(|(k, rgb)| -> Result<()> {
-                            let cur_f = (batch_start + k as u32) / rate;
+                            let cur_f = (skip + batch_start + k as u32) / rate;
                             // Smooth 2–3 frame directional whip-blur on explicit shot transitions (applied BEFORE crisp 2D subs!)
                             for sh in shots_ref {
                                 if let Some(t_kind) = sh.transition.as_deref() {
@@ -3217,9 +3290,10 @@ impl Render3dEngine {
                             )?;
                             Ok(())
                         })?;
+                    overlay_secs += overlay_start.elapsed().as_secs_f64();
                 }
                 let slot = (f - batch_start) as usize;
-                frame_rgb.copy_from_slice(&batch_bufs[slot]);
+                std::mem::swap(frame_rgb, &mut batch_bufs[slot]);
                 if f > 0 && (f % 300 == 0 || f + 1 == total) {
                     let dt = t0.elapsed().as_secs_f64();
                     let fps_now = (f + 1) as f64 / dt.max(0.001);
@@ -3229,19 +3303,110 @@ impl Render3dEngine {
             },
         )?;
 
-        Ok((total, t0.elapsed().as_secs_f64(), stats.bytes_written))
+        let elapsed = t0.elapsed().as_secs_f64();
+        if self.stats {
+            let ms = 1000.0 / total as f64;
+            println!("[perfil] {depth} buffers | ms por cuadro en CPU: preparar/enviar {:.2}, esperar/leer {:.2}, composición {:.2}, resto {:.2}",
+                submit_secs * ms, read_secs * ms, overlay_secs * ms,
+                (elapsed - submit_secs - read_secs - overlay_secs).max(0.0) * ms);
+        }
+        Ok((total, elapsed, stats.bytes_written))
     }
+}
+
+/// Compute exact 2D anchor projections (`anclas.json`) for every frame 0..ir.end in pure Rust!
+fn project_anchors(ir: &SceneIr, motion: &SceneMotion) -> AnchorTrackFile {
+    let stages: HashMap<_, _> = ir.stages.iter().map(|s| (s.name.as_str(), s)).collect();
+    let (cw, ch) = if ir.portrait { (1080u32, 1920u32) } else { (1920u32, 1080u32) };
+    let mut tracks: HashMap<String, Vec<Option<[f64; 2]>>> = HashMap::new();
+    for a in &ir.actors {
+        for aname in a.anchors.keys() {
+            tracks.entry(aname.clone()).or_insert_with(|| vec![None; ir.end as usize]);
+        }
+    }
+    for sp in &ir.stage_props {
+        for aname in sp.anchors.keys() {
+            tracks.entry(aname.clone()).or_insert_with(|| vec![None; ir.end as usize]);
+        }
+    }
+    if tracks.is_empty() {
+        return AnchorTrackFile { start: 0, end: Some(ir.end), width: Some(cw), height: Some(ch), tracks };
+    }
+
+    for f in 0..ir.end {
+        let shot = ir.shots.iter().find(|s| f >= s.start && f < s.end).unwrap_or(&ir.shots[0]);
+        let stage = stages[shot.set.as_str()];
+        let origin = Vec3::from(stage.origin.map(|v| v as f32));
+        let cam = eval_camera(shot, origin, f as f32, cw, ch);
+
+        for (idx, sp) in ir.stage_props.iter().enumerate() {
+            if sp.anchors.is_empty() || sp.set != shot.set {
+                continue;
+            }
+            if let Some([ws, we]) = sp.window {
+                if f < ws || f >= we {
+                    continue;
+                }
+            }
+            let m = if sp.is_procedural() {
+                let Some(first) = motion.instances(ir, idx, f as f32).into_iter().next() else { continue };
+                Mat4::from_translation(origin) * first.mat
+            } else {
+                let (loc, rot, sc) = eval_stage_prop_pose(sp, f as f32);
+                Mat4::from_translation(origin + loc) * trs_deg([0.0; 3], rot, [sc; 3])
+            };
+            for (aname, off) in &sp.anchors {
+                let wp = m.transform_point3(Vec3::new(off[0] as f32, off[1] as f32, off[2] as f32));
+                if let Some(vec_t) = tracks.get_mut(aname) {
+                    vec_t[f as usize] = project_world_to_canvas(cam.view_proj, wp, cw as f32, ch as f32);
+                }
+            }
+        }
+
+        for a in &ir.actors {
+            if a.set != shot.set {
+                continue;
+            }
+            if let Some([ws, we]) = a.window {
+                if f < ws || f >= we {
+                    continue;
+                }
+            }
+            if a.anchors.is_empty() {
+                continue;
+            }
+            let pose = eval_actor_pose_ik(a, &stage.components, f as f32, shot.start as f32, ir.ik);
+            let bones = compute_bones(origin, &pose, SecondaryPose::default());
+            for (aname, anchor) in &a.anchors {
+                let bone = BoneId::from_name(&anchor.bone);
+                let off = Vec3::from(anchor.offset.map(|v| v as f32));
+                let wp = bones.get(bone).transform_point3(off);
+                if let Some(vec_t) = tracks.get_mut(aname) {
+                    vec_t[f as usize] = project_world_to_canvas(cam.view_proj, wp, cw as f32, ch as f32);
+                }
+            }
+        }
+    }
+
+    AnchorTrackFile { start: 0, end: Some(ir.end), width: Some(cw), height: Some(ch), tracks }
 }
 
 /// Build every set and object on the CPU, so `validate` reports unknown names before rendering.
 pub fn check_scene(ir: &SceneIr, paths: &StudioPaths) -> Result<()> {
+    check_scene_with_anchors(ir, paths).map(|_| ())
+}
+
+/// CPU preflight and rendering share projection, IK and authored timing.
+/// This also checks procedural targets and drawings before starting the GPU.
+pub fn check_scene_with_anchors(ir: &SceneIr, paths: &StudioPaths) -> Result<AnchorTrackFile> {
     glb::load(&ir.models, &paths.root)?;
     let mut textures = Vec::new();
     for st in &ir.stages {
         build_stage(&st.name, Vec3::ZERO, &st.components, &ir.sky_color, 1.0, &paths.public_assets, &mut textures, &ir.models)?;
     }
-    for sp in &ir.stage_props {
-        build_stage_prop_meshes(sp, &ir.models)?;
-    }
-    Ok(())
+    let meshes = ir.stage_props.iter()
+        .map(|sp| build_stage_prop_meshes(sp, &ir.models))
+        .collect::<Result<Vec<_>>>()?;
+    let motion = SceneMotion::new(ir, &meshes)?;
+    Ok(project_anchors(ir, &motion))
 }

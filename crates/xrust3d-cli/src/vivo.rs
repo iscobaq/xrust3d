@@ -1,6 +1,7 @@
 //! `xrust3d vivo`: the episode in a page of this computer, rendered on demand by the real engine
 //! and loaded again every time one of its files is saved.
 
+use crate::camera_edit::{Action, History};
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
-use xrust3d_core::{compile_plan, StudioPaths};
+use xrust3d_core::StudioPaths;
 use xrust3d_render3d::live::{LiveScene, View};
 use xrust3d_render3d::Render3dEngine;
 
@@ -18,6 +19,7 @@ const PAGE: &str = include_str!("vivo.html");
 enum Job {
     Frame { frame: u32, free: Option<View>, graphics: bool, reply: Sender<Result<(u32, u32, Vec<u8>)>> },
     Camera { frame: u32, reply: Sender<Result<View>> },
+    Edit { version: u32, action: Action, reply: Sender<Result<()>> },
 }
 
 #[derive(Default)]
@@ -72,7 +74,8 @@ pub fn run(paths: &StudioPaths, o: Options) -> Result<()> {
         let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn();
     }
 
-    let mut studio = Studio { paths, o: &o, plan, source_dir, engine: None, live: None, files: Vec::new(), seen: Vec::new() };
+    let mut studio = Studio { paths, o: &o, plan, source_dir, engine: None, live: None,
+        files: Vec::new(), seen: Vec::new(), history: History::default() };
     let mut checked = Instant::now() - Duration::from_secs(1);
     let mut rgb = Vec::new();
     loop {
@@ -90,6 +93,10 @@ pub fn run(paths: &StudioPaths, o: Options) -> Result<()> {
             Ok(Job::Camera { frame, reply }) => {
                 let _ = reply.send(studio.live.as_ref().map(|l| l.view(frame)).context("El episodio aún no ha cargado"));
             }
+            Ok(Job::Edit { version, action, reply }) => {
+                let result = studio.edit(&status, version, action);
+                let _ = reply.send(result);
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
@@ -103,12 +110,27 @@ struct Studio<'a> {
     source_dir: PathBuf,
     engine: Option<(Render3dEngine, u32, u32)>,
     live: Option<LiveScene>,
+    history: History,
     /// Models of the loaded plan, watched too.
     files: Vec<PathBuf>,
     seen: Vec<Option<SystemTime>>,
 }
 
 impl Studio<'_> {
+    fn edit(&mut self, status: &Shared, version: u32, action: Action) -> Result<()> {
+        {
+            let s = status.lock().unwrap();
+            if version != s.version || s.error.is_some() || s.loading || self.seen != self.stamps() {
+                bail!("El plan cambió. Espera a que se recargue y vuelve a encuadrar.");
+            }
+        }
+        let current = self.live.as_ref().context("El episodio aún no ha cargado")?;
+        self.history.apply(&self.plan, &self.paths.episodes, current.ir(), action)?;
+        self.seen.clear();
+        self.reload_if_changed(status);
+        Ok(())
+    }
+
     fn stamps(&self) -> Vec<Option<SystemTime>> {
         let own = ["ayudas.json", "words.json", "three_props.json"].map(|f| self.source_dir.join(f));
         std::iter::once(&self.plan).chain(&own).chain(&self.files).map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).collect()
@@ -146,7 +168,9 @@ impl Studio<'_> {
     }
 
     fn load(&mut self) -> Result<(serde_json::Value, Option<PathBuf>)> {
-        let ir = compile_plan(&self.plan, &self.paths.episodes)?;
+        let text = std::fs::read_to_string(&self.plan)?;
+        let (ir, source_dir) = xrust3d_core::plan::compile_project_text(&text, &self.plan, &self.paths.episodes)?;
+        self.source_dir = source_dir;
         self.files = ir.models.values().flatten().filter_map(|p| p.file.as_ref()).map(|f| self.paths.root.join(f)).collect();
         self.files.sort();
         self.files.dedup();
@@ -158,8 +182,19 @@ impl Studio<'_> {
         }
         let audio = self.o.audio.map_or_else(|| self.paths.mix_wav(&ir.source), PathBuf::from);
         let audio = audio.is_file().then_some(audio);
+        self.history.loaded(text);
+        let mut issues = xrust3d_core::audit_scene_coherence(&ir).issues;
+        issues.extend(xrust3d_render3d::continuity::review(&ir).notes.into_iter().map(|n| {
+            xrust3d_core::CoherenceIssue {
+                frame: n.frame, gate: n.kind.to_string(), severity: "NOTE".into(), message: n.text,
+            }
+        }));
+        issues.sort_by_key(|i| (i.severity != "ERROR", i.frame));
         let info = serde_json::json!({
             "nombre": self.o.episode, "fps": ir.fps, "fin": ir.end, "audio": audio.is_some(),
+            "avisos": issues,
+            "camara": true, "deshacer": self.history.can_undo(), "rehacer": self.history.can_redo(),
+            "claves": ir.shots.iter().flat_map(|s| s.camera.iter().map(|k| k.frame)).collect::<Vec<_>>(),
             "planos": ir.shots.iter().map(|s| serde_json::json!({"nombre": s.name, "inicio": s.start, "fin": s.end})).collect::<Vec<_>>(),
         });
         let work = self.paths.episode_work(self.o.episode).join("vivo");
@@ -169,9 +204,138 @@ impl Studio<'_> {
     }
 }
 
+/// Interactive browser hot-reload live preview for NLE `edit.json` projects!
+/// Watches `edit.json`, subtitle files, and `ayudas.json`, mixes real audio, and serves frames via GPU.
+pub fn run_edit(
+    edit_json: &Path,
+    studio_root: Option<&Path>,
+    width: Option<u32>,
+    port: u16,
+    open: bool,
+) -> Result<()> {
+    if !edit_json.is_file() {
+        bail!("No existe {}", edit_json.display());
+    }
+    let (listener, port) = (port..port.saturating_add(20))
+        .find_map(|p| TcpListener::bind((Ipv4Addr::LOCALHOST, p)).ok().map(|l| (l, p)))
+        .with_context(|| format!("No hay un puerto libre desde el {port}"))?;
+    let url = format!("http://127.0.0.1:{port}");
+    println!("[vivo-edit] {} en {url}", edit_json.display());
+    println!("[vivo-edit] Guarda edit.json o subtítulos y la vista se actualiza con audio real. Ctrl+C para cerrar.");
+
+    let status: Shared = Arc::default();
+    let (jobs, work) = channel::<Job>();
+    {
+        let status = status.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (jobs, status) = (jobs.clone(), status.clone());
+                std::thread::spawn(move || drop(serve(stream, port, &jobs, &status)));
+            }
+        });
+    }
+    if open {
+        let _ = std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &url])
+            .spawn();
+    }
+
+    let work_dir = edit_json
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("_vivo_edit");
+    let mut session: Option<xrust3d_edit::EditLiveSession> = None;
+    let mut watched: Vec<PathBuf> = vec![edit_json.to_path_buf()];
+    let mut seen: Vec<Option<SystemTime>> = Vec::new();
+    let mut checked = Instant::now() - Duration::from_secs(1);
+    let mut rgb = Vec::new();
+
+    loop {
+        if checked.elapsed() > Duration::from_millis(350) {
+            let now: Vec<Option<SystemTime>> = watched
+                .iter()
+                .map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+                .collect();
+            if now != seen {
+                status.lock().unwrap().loading = true;
+                let t = Instant::now();
+                let target_w = width.or(Some(960));
+                match xrust3d_edit::EditLiveSession::open(
+                    edit_json,
+                    target_w,
+                    studio_root,
+                    &work_dir,
+                ) {
+                    Ok(sess) => {
+                        let info = sess.vivo_info_json();
+                        let audio = sess.preview_audio_wav.clone();
+                        watched = sess.watched.clone();
+                        seen = watched
+                            .iter()
+                            .map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+                            .collect();
+                        session = Some(sess);
+                        let mut s = status.lock().unwrap();
+                        s.loading = false;
+                        s.version += 1;
+                        s.info = info;
+                        s.audio = audio;
+                        s.error = None;
+                        println!(
+                            "[vivo-edit] Versión {} lista en {:.2} s",
+                            s.version,
+                            t.elapsed().as_secs_f64()
+                        );
+                    }
+                    Err(e) => {
+                        seen = now;
+                        let mut s = status.lock().unwrap();
+                        s.loading = false;
+                        s.error = Some(format!("{e:#}"));
+                        println!("[vivo-edit] {e:#}");
+                    }
+                }
+            }
+            checked = Instant::now();
+        }
+
+        match work.recv_timeout(Duration::from_millis(120)) {
+            Ok(Job::Frame {
+                frame,
+                free: _,
+                graphics,
+                reply,
+            }) => {
+                let res = match session.as_mut() {
+                    Some(sess) => sess
+                        .render_frame(frame, graphics, &mut rgb)
+                        .map(|_| (sess.edit.width, sess.edit.height, rgb.clone())),
+                    None => Err(anyhow::anyhow!("El proyecto edit.json aún no ha cargado")),
+                };
+                let _ = reply.send(res);
+            }
+            Ok(Job::Camera { reply, .. }) => {
+                let _ = reply.send(Ok(View {
+                    eye: [0.0, 0.0, 0.0],
+                    target: [0.0, 0.0, 0.0],
+                    lens: 35.0,
+                }));
+            }
+            Ok(Job::Edit { reply, .. }) => {
+                let _ = reply.send(Err(anyhow::anyhow!("El montaje no tiene cámara 3D")));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+    }
+}
+
 // ---------- The page's server: this computer only ----------
 
 struct Request {
+    post: bool,
+    origin: String,
+    edit: bool,
     path: String,
     query: HashMap<String, String>,
     range: Option<String>,
@@ -184,10 +348,11 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Result<Option<Request>> {
         return Ok(None);
     }
     let mut parts = line.split_whitespace();
-    let (Some("GET"), Some(target)) = (parts.next(), parts.next()) else { bail!("petición no admitida") };
+    let (Some(method @ ("GET" | "POST")), Some(target)) = (parts.next(), parts.next()) else { bail!("petición no admitida") };
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let query = query.split('&').filter_map(|p| p.split_once('=')).map(|(k, v)| (k.to_string(), v.replace("%2C", ","))).collect();
-    let mut req = Request { path: path.to_string(), query, range: None, host: String::new() };
+    let mut req = Request { path: path.to_string(), query, range: None, host: String::new(),
+        post: method == "POST", origin: String::new(), edit: false };
     for _ in 0..100 {
         let mut h = String::new();
         r.take(16384).read_line(&mut h)?;
@@ -199,6 +364,10 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Result<Option<Request>> {
             match k.to_ascii_lowercase().as_str() {
                 "range" => req.range = Some(v.trim().to_string()),
                 "host" => req.host = v.trim().to_string(),
+                "origin" => req.origin = v.trim().to_string(),
+                "x-xrust3d-edit" => req.edit = v.trim() == "1",
+                "content-length" if v.trim() != "0" => bail!("El visor no recibe archivos"),
+                "transfer-encoding" => bail!("El visor no recibe archivos"),
                 _ => {}
             }
         }
@@ -224,9 +393,35 @@ fn serve(stream: TcpStream, port: u16, jobs: &Sender<Job>, status: &Shared) -> R
             answer(&mut out, "403 Forbidden", "text/plain", "", b"")?;
             continue;
         }
+        if q.post {
+            if !q.edit || q.origin != format!("http://{}", q.host) || q.path != "/clave" {
+                answer(&mut out, "403 Forbidden", "text/plain", "", b"")?;
+                continue;
+            }
+            let result = (|| -> Result<()> {
+                let version = q.query.get("v").context("Falta la versión")?.parse()?;
+                let action = match q.query.get("accion").map(String::as_str) {
+                    Some("deshacer") => Action::Undo,
+                    Some("rehacer") => Action::Redo,
+                    Some("guardar") => Action::Key(
+                        q.query.get("f").context("Falta el fotograma")?.parse()?,
+                        q.query.get("c").and_then(|c| parse_view(c)).context("Falta la cámara")?,
+                    ),
+                    _ => bail!("Acción de cámara desconocida"),
+                };
+                let (reply, wait) = channel();
+                jobs.send(Job::Edit { version, action, reply })?;
+                wait.recv()?
+            })();
+            match result {
+                Ok(()) => answer(&mut out, "200 OK", "text/plain", "", b"OK")?,
+                Err(e) => answer(&mut out, "409 Conflict", "text/plain; charset=utf-8", "", format!("{e:#}").as_bytes())?,
+            }
+            continue;
+        }
         let frame = q.query.get("f").and_then(|f| f.parse().ok()).unwrap_or(0);
         match q.path.as_str() {
-            "/" => answer(&mut out, "200 OK", "text/html; charset=utf-8", "", PAGE.as_bytes())?,
+            "/" => answer(&mut out, "200 OK", "text/html; charset=utf-8", "X-Frame-Options: DENY\r\n", PAGE.as_bytes())?,
             "/estado" => {
                 let s = status.lock().unwrap();
                 let mut v = if s.info.is_object() { s.info.clone() } else { serde_json::json!({}) };

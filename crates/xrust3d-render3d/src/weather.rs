@@ -50,12 +50,21 @@ fn rgb(hex: &str) -> [f32; 3] {
     [c[0], c[1], c[2]]
 }
 
+/// Share turned into crayon; from 100 on, everything lower than the rest of the number is already rubbed out.
+pub fn crayon(sketch: &[(u32, f64)], erase: &[(u32, f64)], frame: f32, floor: f32) -> f32 {
+    let gone = number(erase, frame, 0.0);
+    if gone > 0.0 { 100.0 + floor + gone } else { number(sketch, frame, 0.0) }
+}
+
 /// Material of a prop painted by its `tint` and `glow` tracks; `None` when it keeps its own.
 pub fn paint(spec: &ResolvedStageProp, frame: f32, mat: &MaterialSpec) -> Option<MaterialSpec> {
-    if spec.tint.is_empty() && spec.glow.is_empty() {
+    let reveal = spec.drawing.as_ref().map_or(1.0, |d| number(&d.reveal, frame, 1.0));
+    let sketch = crayon(&spec.sketch, &spec.erase, frame, 0.0);
+    if spec.tint.is_empty() && spec.glow.is_empty() && reveal == 1.0 && sketch == 0.0 {
         return None;
     }
     let mut m = mat.clone();
+    (m.sketch, m.reveal) = (sketch, reveal);
     let t = sample(&spec.tint, frame, |h| Some(rgb(h))).unwrap_or([1.0; 3]);
     let g = number(&spec.glow, frame, 0.0);
     for i in 0..3 {
@@ -102,10 +111,11 @@ pub fn air(keys: Option<&Vec<(u32, LightKey)>>, frame: f32) -> [f32; 4] {
     [num(|k| k.clouds).unwrap_or(0.0).clamp(0.0, 1.0), sea.unwrap_or(0.0), if sea.is_some() { 1.0 } else { 0.0 }, 0.0]
 }
 
-/// Wall of fog: y where it starts, height of its top, thickness (0: there is none).
+/// Wall of fog: y where it starts, height of its top, thickness (0: there is none). Last, how soft the light is.
 pub fn fog_bank(keys: Option<&Vec<(u32, LightKey)>>, frame: f32) -> [f32; 4] {
     let b = keys.and_then(|k| sample(k, frame, |k| k.fog_bank.map(|b| b.map(|v| v as f32)))).unwrap_or([0.0; 3]);
-    [b[0], b[1], b[2].max(0.0), 0.0]
+    let soft = keys.and_then(|k| sample(k, frame, |k| k.soft.map(|v| [v as f32]))).map_or(0.0, |v| v[0].clamp(0.0, 1.0));
+    [b[0], b[1], b[2].max(0.0), soft]
 }
 
 // ---------- Rain ----------
@@ -133,12 +143,12 @@ pub struct RainClock {
 }
 
 impl RainClock {
-    pub fn new(r: &Rain<u32>, end: u32) -> Self {
+    pub fn new(r: &Rain<u32>, end: u32, fps: u32) -> Self {
         let mut d = 0.0;
         let fallen = (0..=end + 1)
             .map(|f| {
                 let here = d;
-                d += r.speed as f32 / 30.0 * number(&r.flow, f as f32 + 0.5, 1.0);
+                d += r.speed as f32 / fps as f32 * number(&r.flow, f as f32 + 0.5, 1.0);
                 here
             })
             .collect();
@@ -297,7 +307,7 @@ mod tests {
     #[test]
     fn rain_starts_at_the_cloud_and_can_freeze() {
         let r = rain(serde_json::json!({"size":[1,1,3],"speed":6,"amount":[[29,0],[30,1]],"flow":[[59,1],[60,0]]}));
-        let c = RainClock::new(&r, 120);
+        let c = RainClock::new(&r, 120, 30);
         assert!(rain_at(&r, &c, None, 20.0).is_empty());
         // Just after it starts, nothing is halfway down.
         let low = |f: f32| rain_at(&r, &c, None, f).iter().map(|(_, m)| m.w_axis.z).fold(0.0, f32::min);
@@ -306,6 +316,16 @@ mod tests {
         let pose = |f| rain_at(&r, &c, None, f).iter().map(|(s, m)| (*s, m.w_axis.z)).collect::<Vec<_>>();
         assert_eq!(pose(80.0), pose(110.0));
         assert_eq!(pose(80.0).len(), SLICES);
+    }
+
+    #[test]
+    fn rubbing_out_wins_over_the_sketch() {
+        let sketch = vec![(0, 1.0)];
+        let erase = vec![(10, 0.0), (20, 1.8)];
+        assert_eq!(crayon(&sketch, &erase, 0.0, 0.5), 1.0);
+        assert!(crayon(&sketch, &erase, 15.0, 0.5) > 100.5);
+        assert!((crayon(&sketch, &erase, 20.0, 0.5) - 102.3).abs() < 1e-4);
+        assert_eq!(crayon(&[], &[], 5.0, 0.5), 0.0);
     }
 
     #[test]

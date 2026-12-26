@@ -30,6 +30,10 @@ Cada archivo `.json` de esta carpeta es un efecto. Se pide por su nombre en el `
 | `mar_de_nubes` | Nubes debajo de la escena; se suma a los tres anteriores | `set` |
 | `bruma` | Pared de neblina al fondo que esconde lo que hay detrás; la cámara puede entrar | `set`, `lejos`, `alto`, `espesor` |
 | `contador` | Un número que corre sobre la cabeza | `actor`, `set`, `at` |
+| `billetes` | Billetes o papeles que se doblan al caer y se amontonan | `set`, `at` |
+| `mascota` | Un perro que llega, se sienta y mira a alguien | `set`, `at`, `actor` |
+| `tablero` | Tablero de estación con letras que giran | `set`, `at`, `texto` |
+| `luz_suave` | Luz cálida con sombras visibles de borde blando | `set` |
 
 Para ver todos los ajustes de uno y un ejemplo para copiar:
 

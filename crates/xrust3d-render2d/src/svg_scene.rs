@@ -208,6 +208,8 @@ fn emit_cue(s: &mut String, e: &CompiledCue, f: u32, portrait: bool) {
         "etiqueta" => emit_etiqueta(s, e, t, n),
         "cargas" => emit_cargas(s, e, t, n),
         "contador" => emit_contador(s, e, f),
+        "marcador" => emit_marcador(s, e, f, t, n),
+        "mision" => emit_mision(s, e, t, n),
         "fuego" => emit_fuego(s, e, t, n, f64_f),
         "impacto" => emit_impacto(s, e, t, n, f64_f),
         "cura" => emit_cura(s, t, n),
@@ -533,6 +535,85 @@ fn emit_contador(s: &mut String, e: &CompiledCue, f: u32) {
     if let Some(suf) = &e.suffix {
         emit_outlined_text(s, suf, 0.0, 120.0, 48.0, "#ffffff", Some((INK, 15.0)), "middle", 0.0);
     }
+    s.push_str("</g>");
+}
+
+const PAPER: &str = "#fffdf3";
+
+/// Slides in from outside the frame and leaves the same way; `from` is where it hides.
+fn sticker(s: &mut String, t: f64, n: f64, from: [f64; 2], tilt: f64) {
+    let u = interpolate(t, &[0.0, 7.0, 10.0], &[1.0, -0.06, 0.0]).max(interpolate(t, &[n - 7.0, n], &[0.0, 1.0]));
+    let _ = write!(s, r##"<g transform="translate({:.2} {:.2}) rotate({:.2})">"##, from[0] * u, from[1] * u, tilt + 6.0 * u);
+}
+
+/// Badge that stays on screen: `mode: "reloj"` counts seconds as HH:MM:SS; without it, people watching.
+/// Its value runs evenly from one step to the next.
+fn emit_marcador(s: &mut String, e: &CompiledCue, f: u32, t: f64, n: f64) {
+    let Some(steps) = &e.steps else { return };
+    let next = steps.iter().position(|(a, _)| *a > f).unwrap_or(steps.len());
+    let (a, x) = steps[next.max(1) - 1];
+    let (b, y) = steps.get(next).copied().unwrap_or((a, x));
+    let u = if b > a { (f - a) as f64 / (b - a) as f64 } else { 0.0 };
+    let val = (x as f64 + (y - x) as f64 * u).round() as i64;
+    let speed = if b > a { ((y - x) as f64 / (b - a) as f64).abs() / (x.abs().max(y.abs()).max(1) as f64) } else { 0.0 };
+    let clock = e.mode.as_deref() == Some("reloj");
+    let text = if clock {
+        format!("{:02}:{:02}:{:02}", val / 3600, val / 60 % 60, val % 60)
+    } else {
+        let digits = val.abs().to_string();
+        let mut out = String::new();
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i) % 3 == 0 {
+                out.push(',');
+            }
+            out.push(c);
+        }
+        if val < 0 { format!("-{out}") } else { out }
+    };
+    let wide = 122.0 + 37.5 * text.chars().map(|c| if matches!(c, ':' | ',' | '-') { 0.5 } else { 1.0 }).sum::<f64>();
+    // `rank: "d"` hangs it from its right edge, so it grows inwards.
+    let x0 = if e.rank.as_deref() == Some("d") { -wide } else { 0.0 };
+    sticker(s, t, n, [0.0, -170.0], if clock { -1.6 } else { 1.6 });
+    let beat = if !clock && speed > 0.002 { 1.0 + 0.045 * (t * 1.3).sin().abs() } else { 1.0 };
+    let ink = if e.danger { RED } else { INK };
+    let _ = write!(
+        s,
+        r##"<g transform="scale({beat:.4})"><rect x="{:.1}" y="-34" width="{wide:.1}" height="84" rx="22" fill="{INK}" opacity="0.35"/><rect x="{x0:.1}" y="-42" width="{wide:.1}" height="84" rx="22" fill="{PAPER}" stroke="{INK}" stroke-width="7"/><g transform="translate({:.1} 0)">"##,
+        x0 + 5.0,
+        x0 + 52.0
+    );
+    if clock {
+        let h = -(val as f64) * 6.0;
+        let _ = write!(
+            s,
+            r##"<circle r="25" fill="#ffffff" stroke="{ink}" stroke-width="7"/><path d="M0 0V-16" stroke="{ink}" stroke-width="6" stroke-linecap="round" transform="rotate({h:.1})"/><path d="M0 0V-10" stroke="{ink}" stroke-width="6" stroke-linecap="round" transform="rotate({:.1})"/>"##,
+            h / 12.0
+        );
+    } else {
+        let shut = if t % 74.0 < 5.0 { 0.12 } else { 1.0 };
+        let _ = write!(
+            s,
+            r##"<g transform="scale(1 {shut:.2})"><path d="M-31 0Q0 -33 31 0Q0 33 -31 0Z" fill="#ffffff" stroke="{ink}" stroke-width="7" stroke-linejoin="round"/><circle r="11" fill="#2f6bd8"/><circle r="5" fill="{INK}"/></g>"##
+        );
+    }
+    s.push_str("</g>");
+    emit_outlined_text(s, &text, x0 + 96.0, 20.0, 58.0, ink, None, "start", 0.0);
+    s.push_str("</g></g>");
+}
+
+/// Paper card that opens a chapter: what the game is and what it takes to win.
+fn emit_mision(s: &mut String, e: &CompiledCue, t: f64, n: f64) {
+    let (title, text) = (e.title.as_deref().unwrap_or(""), e.text.as_deref().unwrap_or(""));
+    let wide = (text.chars().count() as f64 * 29.0 + 90.0).max(title.chars().count() as f64 * 25.0 + 130.0);
+    let color = e.color.as_deref().unwrap_or("#2f9e5b");
+    sticker(s, t, n, [-wide - 200.0, 0.0], -2.2);
+    let _ = write!(
+        s,
+        r##"<rect x="9" y="-61" width="{wide:.1}" height="140" rx="16" fill="{INK}" opacity="0.35"/><rect x="0" y="-70" width="{wide:.1}" height="140" rx="16" fill="{PAPER}" stroke="{INK}" stroke-width="7"/><path d="M4 -52Q4 -66 18 -66H{:.1}V-16H4Z" fill="{color}"/>"##,
+        title.chars().count() as f64 * 25.0 + 62.0
+    );
+    emit_outlined_text(s, title, 28.0, -28.0, 36.0, "#ffffff", None, "start", 1.0);
+    emit_outlined_text(s, text, 28.0, 42.0, 48.0, INK, None, "start", 0.0);
     s.push_str("</g>");
 }
 
@@ -1343,12 +1424,47 @@ fn emit_subtitle(
     }
 }
 
+/// Two to four words at once, each in its own colour, on one line or two.
+fn emit_phrase(s: &mut String, said: &[WordTiming], f: u32, canvas: [u32; 2], y: Option<f64>, text_scale: f64) {
+    let [cw, ch] = canvas;
+    let portrait = ch > cw;
+    let cy = y.unwrap_or(if portrait { 1480.0 } else { 904.0 });
+    let long = |ws: &[WordTiming]| ws.iter().map(|w| w.word.chars().count() + 1).sum::<usize>().max(2) - 1;
+    // Portrait has no room for a long line: it breaks where both halves are closest in length.
+    let split = (portrait && long(said) > 13).then(|| (1..said.len()).min_by_key(|&i| long(&said[..i]).abs_diff(long(&said[i..])))).flatten();
+    let lines: Vec<&[WordTiming]> = match split {
+        Some(i) => vec![&said[..i], &said[i..]],
+        None => vec![said],
+    };
+    let widest = lines.iter().map(|l| long(l)).max().unwrap_or(1) as f64;
+    let room = cw as f64 - if portrait { 120.0 } else { 450.0 };
+    let px = (if portrait { 96.0 } else { 84.0 } * text_scale).min(room / (widest * 0.60));
+    let pop = interpolate((f - said[0].start_frame) as f64, &[0.0, 1.5, 4.0], &[0.86, 1.06, 1.0]);
+    let _ = write!(s, r##"<g transform="translate({:.1} {cy:.1}) scale({pop:.4})" font-family="{FONT_FAMILY}" font-weight="900" font-size="{px:.2}" text-anchor="middle" letter-spacing="-1.2" stroke-linejoin="round">"##, cw as f64 / 2.0);
+    for (dy, stroke) in [(px * 0.07, Some(0.24)), (0.0, Some(0.17)), (0.0, None)] {
+        for (i, line) in lines.iter().enumerate() {
+            let y = px * 0.34 + dy + (i as f64 - (lines.len() - 1) as f64) * px * 1.08;
+            let _ = match stroke {
+                Some(w) => write!(s, r##"<text x="0" y="{y:.1}" fill="none" stroke="#101020" stroke-width="{:.1}">"##, px * w),
+                None => write!(s, r##"<text x="0" y="{y:.1}">"##),
+            };
+            for (k, w) in line.iter().enumerate() {
+                let gap = if k > 0 { " " } else { "" };
+                let text = xml_escape_with_emoji(&w.word);
+                let _ = if stroke.is_some() { write!(s, "{gap}{text}") } else { write!(s, r##"<tspan fill="{}">{gap}{text}</tspan>"##, w.color) };
+            }
+            s.push_str("</text>");
+        }
+    }
+    s.push_str("</g>");
+}
+
 /// Build the complete SVG overlay document for frame `f`, or `None` if nothing is visible on `f`.
 pub fn build_frame_svg(
     f: u32,
     canvas: [u32; 2],
     track: Option<&CompiledTrack>,
-    word: Option<&WordTiming>,
+    said: &[WordTiming],
     show_subs: bool,
 ) -> Option<String> {
     let active_cues: Vec<&CompiledCue> = track
@@ -1360,8 +1476,8 @@ pub fn build_frame_svg(
         })
         .unwrap_or_default();
 
-    let active_word = if show_subs { word } else { None };
-    if active_cues.is_empty() && active_word.is_none() {
+    let said = if show_subs { said } else { &[] };
+    if active_cues.is_empty() && said.is_empty() {
         return None;
     }
 
@@ -1384,7 +1500,10 @@ pub fn build_frame_svg(
         emit_cue(&mut s, cue, f, portrait);
     }
 
-    if let Some(w) = active_word {
+    let phrase = track.is_some_and(|tr| tr.caption.style.as_deref() == Some("frase"));
+    if let (true, false, Some(tr)) = (phrase, said.is_empty(), track) {
+        emit_phrase(&mut s, said, f, canvas, tr.caption.y, tr.caption.scale.unwrap_or(1.0).clamp(0.5, 2.0));
+    } else if let Some(w) = said.first() {
         let cinema = track
             .and_then(|tr| tr.caption.style.as_deref())
             .map(|st| st == "cinema")

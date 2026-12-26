@@ -13,8 +13,8 @@ use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use xrust3d_core::{audit_scene_coherence, compile_plan, load_words, prepare_words, presets, StudioPaths};
-use xrust3d_qa::{audit_audio_subtitle_sync, audit_video, QaThresholds};
+use xrust3d_core::{compile_plan, presets, StudioPaths};
+use xrust3d_qa::{audit_video, QaThresholds};
 use xrust3d_render3d::Render3dEngine;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -79,7 +79,7 @@ pub fn handle_jsonrpc_message(paths: &StudioPaths, req: &Value) -> Option<Value>
                         "name": "xrust3d",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "xRust3D is a 100% pure Rust GPU (wgpu DX12/Vulkan) 3D cinema engine + SVG 2D compositor + NVENC video encoder. Call list_catalog first to discover available worlds, actors, hairstyles, procedural SVG faces/outfits, props, and non-modal 2D cues, and list_presets for ready-made effects (fire, thunder, rain, fog, explosions...) before writing one by hand; use validate_episode before produce_video, and qa_video after rendering."
+                    "instructions": "xRust3D is a 100% pure Rust GPU (wgpu DX12/Vulkan) 3D cinema engine + GPU NLE video editor + SVG 2D compositor + broadcast audio mixer + NVENC video encoder. For 3D stories, call list_catalog and list_presets first, validate_episode before produce_video, and qa_video after rendering. For editing real videos (A-roll + B-roll + LUTs + transitions + motion graphics + subtitles), call edit_catalog and inspect_media first, then auto_edit for a draft or save_edit to write the project (read_edit shows it, save_edit with a patch changes one clip), validate_edit, render_edit_board and render_edit_preview, which return the picture, and render_edit to export the final MP4."
                 }),
             ))
         }
@@ -106,6 +106,18 @@ pub fn handle_jsonrpc_message(paths: &StudioPaths, req: &Value) -> Option<Value>
                         "name": "xRust3D Technical Architecture",
                         "description": "GPU FrameGraph, IK, Secondary Physics, SVG-to-GPU pipeline and MCP internals",
                         "mimeType": "text/markdown"
+                    },
+                    {
+                        "uri": "xrust3d://docs/edit",
+                        "name": "xRust3D GPU Video Editor (NLE) Guide",
+                        "description": "Complete edit.json reference: timeline, B-roll/PiP/split-screen, 3D .cube LUTs, GPU transitions, motion graphics, subtitles, and broadcast audio",
+                        "mimeType": "text/markdown"
+                    },
+                    {
+                        "uri": "xrust3d://docs/edit-schema",
+                        "name": "edit.json JSON Schema",
+                        "description": "Every field of edit.json with its type, default value and purpose",
+                        "mimeType": "application/schema+json"
                     }
                 ]
             }),
@@ -136,6 +148,29 @@ pub fn handle_jsonrpc_message(paths: &StudioPaths, req: &Value) -> Option<Value>
                         }),
                     ))
                 }
+                "xrust3d://docs/edit" => {
+                    let doc_text = read_doc_file(paths, "EDITOR_VIDEO.md");
+                    Some(jsonrpc_ok(
+                        id,
+                        json!({
+                            "contents": [{
+                                "uri": uri,
+                                "mimeType": "text/markdown",
+                                "text": doc_text
+                            }]
+                        }),
+                    ))
+                }
+                "xrust3d://docs/edit-schema" => Some(jsonrpc_ok(
+                    id,
+                    json!({
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "application/schema+json",
+                            "text": xrust3d_edit::EDIT_SCHEMA
+                        }]
+                    }),
+                )),
                 _ => Some(jsonrpc_error(id, -32602, &format!("Unknown resource URI: {uri}"))),
             }
         }
@@ -242,6 +277,13 @@ pub fn catalog_json(paths: &StudioPaths) -> Value {
             "track": "in a shot: \"track\": {actor, amount: 0.85, lag: 5}; the camera goes along with that actor",
             "example": "examples/fluidez/plan.json"
         },
+        "styles": {
+            "use": "in a shot: \"style\": {kind, amount: track 0..1 (empty = the whole shot), wipe, on}. Mix them with plain 3D: one style per idea (rules on paper, danger in ink, memories in crayon, watched = screen), never at random",
+            "kind": ["papel (crayon on a notebook)", "comic (ink and dots)", "pixel (console)", "pantalla (security camera)", "plano (blueprint)", "tinta (black ink, only red survives)", "neon (glowing outlines)"],
+            "wipe": ["trazos (default, crayon strokes)", "barrido (torn edge)", "circulo", "fundido"],
+            "on": ["todo (default)", "mundo (people stay 3D)", "personajes (the world stays 3D)"],
+            "example": "examples/estilos/plan.json"
+        },
         "living_scenes": {
             "guide": "docs/MOTOR_VIVO.md",
             "example": "examples/motor_vivo/plan.json",
@@ -252,12 +294,14 @@ pub fn catalog_json(paths: &StudioPaths) -> Value {
                 "pose": ["elbows: [L,R] 0..150", "knees: [L,R] 0..150", "scale: number"],
                 "actions": ["{do: knock, at, frames, side, target: [x,y,z], reps}", "{do: kneel, at, frames, side}", "gestures (plan needs flow): {do: talk|point|startle|laugh|nod|deny|shrug|wave|jump|look_around|sigh, at, frames, side, reps, target: [x,y,z] for point}"],
                 "who": "same id for the entries of one person in several shots: the gesture goes on across the cut. One entry with a window that spans the whole scene is even better",
+                "hat": "track in metres: lifts the hat off the head for a scare, e.g. [[60,0],[64,0.4],[67,0.37],[73,0]]",
                 "auras": "[{style: fire|energy, amount: track 0..6, color (hex), on: [head, body, hands, feet], size, light, sparks, seed}]",
                 "solid": "true = pushes physics props"
             },
             "models": {
                 "use": "stage_props kind \"model:<name>\", sets [\"model:<name>\"], hand props",
-                "shape": ["box", "sphere", "cylinder", "cone", "torus", "gem", "grass", "glb"],
+                "shape": ["box", "sphere", "cylinder", "cone", "torus", "gem", "grass", "glb", "sheet"],
+                "sheet": "{shape: sheet, size: [width, depth, thickness ~0.004], file: .svg or .png printed on both sides, curl: degrees}: banknotes, letters, newspapers. Add flex: 1 on the stage prop so that it bends as it moves",
                 "grass": "{shape: grass, size: [width, depth, blade height 0.15..0.35], color, density: blades per m2 (90)}; real blades that sway, with a fringe over the edges: put it on top of a turf box",
                 "glb": "{shape: glb, file: path from the studio root, size: optional, 0 keeps proportions}; new props are modelled in Bob and saved in assets/models/bob",
                 "material": ["plain", "metal", "wood", "stone", "cobble", "stucco", "shingles", "cloth", "foliage", "water", "glass", "snow", "tile", "skin", "turf (lawn)", "dirt (earth with pebbles)", "bark (trunks)", "leaves (block tree crowns)", "knit (thick wool)"],
@@ -267,7 +311,7 @@ pub fn catalog_json(paths: &StudioPaths) -> Value {
             "stage_prop": {
                 "grow / vanish": "{mode: pop|rise|stretch|sprout, at, frames, depth}",
                 "copies": "{pattern: line|grid|ring|scatter|stack, count (max 20000; 600 with physics), size: [x,y,z], stagger, jitter, vary, face: same|out|in|random, seed}",
-                "swarm": "[{mode: stream|orbit|vortex|burst, at, frames, to: [x,y,z] or \"Actor.root|torso|head|palmL|palmR|hands\", radius, turns, arc, absorb}]",
+                "swarm": "[{mode: stream|orbit|vortex|burst|flutter (paper that rocks down, lands and stays: radius = width of the pile, arc = its height), at, frames, to: [x,y,z] or \"Actor.root|torso|head|palmL|palmR|hands\", radius, turns, arc, absorb}]",
                 "physics": "{body: dynamic|solid, shape: box|ball|hull, at, velocity, spin (deg/s), bounce, friction, density}",
                 "shatter": "{at, pieces (2..160), force, reverse, frames, seed}",
                 "bob": "{height, period, tilt}",
@@ -275,13 +319,23 @@ pub fn catalog_json(paths: &StudioPaths) -> Value {
                 "tint / glow": "tracks: [[frame, \"hex\"]] / [[frame, number]]",
                 "rain": "kind rain + rain {size, drops, speed, drop, slant, color, glow, splash, amount: track 0..1, flow: track (0 freezes, negative rises)}",
                 "bolt": "kind bolt + opts {to: [x,y,z] relative, width, branches, seed, color, glow}",
-                "label": "kind label + label {count: track | says: [[frame, text]], prefix, suffix, decimals, height, depth, color, edge, glow, billboard, pop}",
+                "drawing": "kind drawing + drawing {show: name | shows: [[frame, name]] | cycle: [names] + every | text: handwriting, height, color, reveal: track 0..1 (draws itself, or rubs itself out), boil, light, billboard, paper: 0..0.3 (cut-out border)}. Names: ojo, ojo_cerrado, corazon, corazon_roto, estrella, flecha, circulo, tachon, corona, calavera, movil, reloj, casa, sol, nube, rayo, monstruo, monstruo_boca, monigote, monigote_corre1, monigote_corre2, monigote_salta, or any assets/dibujos/<name>.svg of the studio (currentColor = color)",
+                "erase": "track in metres over the floor, also on actors: the person or object is rubbed out from the feet up to that height",
+                "flat": "track 0..1, only on actors: presses the person front to back into a sticker on a wall, and back to 3D",
+                "sketch": "track 0..1, also on actors: turns the 3D object or person into a crayon drawing that keeps acting, and back",
+                "label": "kind label + label {count: track | says: [[frame, text]], prefix, suffix, decimals, height, depth, color, edge, glow, billboard, pop, style: flap (split-flap station board), cells}",
+                "critter": "kind critter + critter {species: dog|cat, coat, patch, light, collar (hex), acts: [[frame, stand|sit|lie|sleep|happy|love|sad|alert|sniff|shake|jump|beg]], look: [[frame, [x,y,z] | \"Actor.head\" | \"ahead\"]], seed}. It walks or gallops and turns by itself when poses move loc",
+                "flex": "0..3: how much the prop bends as it moves (sheets)",
                 "lamp": "{color, energy, range (m), at: [x,y,z] in the prop, shadows}: light carried by the prop and by each copy",
                 "smooth": "opts {smooth: true} eases rotations"
             },
             "neighbour": "actor kind vecino + opts {skin, hair, hair_color, top, top_color, trim_color, wool (true: thick knitted top), bottom_color, shoes, belly, apron, shawl, glasses, beard, cap, crowd_pack}",
-            "lights": "plan root: {Set: [[frame, {sky, sky_strength, ground, sun, sun_energy, sun_dir, exposure, storm, haze, clouds (0..1 puffy clouds with volume), cloud_sea (height in m of a sea of clouds under the scene), cinema, shadow_reach (40..400 m: sun shadows across large sets), lamps (0..1 level of every lamp), fog_bank ([y start, height, thickness 0..1]: a wall of fog that swallows what enters)}]]}",
+            "lights": "plan root: {Set: [[frame, {sky, sky_strength, ground, sun, sun_energy, sun_dir, exposure, storm, haze, clouds (0..1 puffy clouds with volume), cloud_sea (height in m of a sea of clouds under the scene), cinema, shadow_reach (40..400 m: sun shadows across large sets), soft (0..1: warm large light, visible shadows with soft edges; use it with light grounds and few colours), lamps (0..1 level of every lamp), fog_bank ([y start, height, thickness 0..1]: a wall of fog that swallows what enters)}]]}",
             "shake": "per shot track: 1 handheld, 3 earthquake"
+        },
+        "captions": {
+            "use": "ayudas.json \"caption\": {\"style\": \"frase\"} shows two to four words at once, each in its own colour, on one line or two; without it, one word at a time",
+            "colors": "ayudas.json \"colors\": {word in lower case, without signs: hex}"
         },
         "non_modal_2d_cues": [
             { "kind": "sello", "description": "Tilted corner sticker badge with colored border & shadow (e.g. LOSS #7)" },
@@ -300,6 +354,11 @@ fn tool_definitions() -> Value {
         {
             "name": "engine_info",
             "description": "Inspect the active GPU adapter, studio root path, and active xRust3D V38/V39 subsystems.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "doctor",
+            "description": "Check the selected GPU and texture formats, FFmpeg and FFprobe, then test NVENC and libx264 by encoding a single frame with each.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
@@ -353,7 +412,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "check_flow",
-            "description": "Review the rhythm and continuity of a plan like an editor: shots that open still, dead stretches, long shots, jump cuts, crossed axis and people who change place at a cut. No GPU needed. Run it before rendering and fix what it reports.",
+            "description": "Review the rhythm and continuity of a plan like an editor: shots that open still, dead stretches, long shots, shots where nothing new happens, jump cuts, crossed axis and people who change place at a cut. No GPU needed. Run it before rendering and fix what it reports.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -371,6 +430,7 @@ fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "episode": { "type": "string", "description": "Episode slug under episodes/" },
+                    "plan": { "type": "string", "description": "Optional explicit plan.json path" },
                     "portrait": { "type": "boolean", "default": false },
                     "width": { "type": "integer", "description": "Optional override frame width" }
                 },
@@ -385,11 +445,15 @@ fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "episode": { "type": "string", "description": "Episode slug under episodes/" },
+                    "plan": { "type": "string", "description": "Optional explicit plan.json path" },
+                    "shot": { "type": "string", "description": "Render only the named shot, without audio. Exclusive with range." },
+                    "range": { "type": "array", "minItems": 2, "maxItems": 2, "items": {"type":"integer","minimum":0}, "description":"Silent authoring-frame preview [first, end), exclusive with shot." },
+                    "quick": { "type": "boolean", "default": false, "description": "Prefer faster shader startup for previews" },
                     "audio": { "type": "string", "description": "Optional explicit path to master WAV/MP3 audio mix" },
                     "out": { "type": "string", "description": "Optional explicit output MP4 path" },
                     "portrait": { "type": "boolean", "default": false },
                     "width": { "type": "integer", "description": "Optional output width (e.g. 1920 or 1080)" },
-                    "encoder": { "type": "string", "enum": ["nvenc", "x264"], "default": "nvenc" },
+                    "encoder": { "type": "string", "enum": ["auto", "nvenc", "x264"], "default": "auto" },
                     "no_subs": { "type": "boolean", "default": false },
                     "no_graficos": { "type": "boolean", "default": false }
                 },
@@ -424,6 +488,144 @@ fn tool_definitions() -> Value {
                 "required": ["episode", "frame"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "edit_catalog",
+            "description": "Return the complete JSON catalog of xrust3d-edit NLE video editing capabilities: built-in 3D LUTs, 17 GPU transitions, layout presets, fit modes, easing curves, motion graphics, subtitle styles, and built-in SFX. With schema: true it also returns the JSON schema of edit.json (every field, default and purpose): ask for it before writing a project by hand.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "schema": { "type": "boolean", "default": false, "description": "Include the JSON schema of edit.json" } },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "inspect_media",
+            "description": "Inspect a raw video/image file or folder of footage: returns resolution, FPS, duration, audio presence, optional speech/silence segments for auto jump-cutting, and optional timestamped contact sheet JPEGs for AI visual inspection.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Media file or folder of clips: absolute, or relative to the studio" },
+                    "silences": { "type": "boolean", "default": true, "description": "Analyze speech segments and dead silence gaps" },
+                    "silence_db": { "type": "number", "default": -34.0 },
+                    "min_silence": { "type": "number", "default": 0.45 },
+                    "sheets_dir": { "type": "string", "description": "Optional folder to write 4x3 timestamped contact sheets. The first four come back as pictures" }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "auto_edit",
+            "description": "Generate a Premiere-style edit.json draft from a main talking-head video + optional B-roll clips/folder, music, and word timings/SRT, automatically cutting dead silences and weaving B-roll with punch-ins and transitions. If the output exists, a copy of it is kept first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "main": { "type": "string", "description": "Absolute path to main A-roll video" },
+                    "broll": { "type": "array", "items": { "type": "string" }, "description": "Optional B-roll video/image files or folders" },
+                    "music": { "type": "string", "description": "Optional background music file" },
+                    "words": { "type": "string", "description": "Optional raw words.json, Whisper JSON, .srt, or .vtt aligned to main video" },
+                    "out": { "type": "string", "description": "Output path for edit.json" },
+                    "name": { "type": "string" },
+                    "portrait": { "type": "boolean", "default": false },
+                    "fps": { "type": "integer", "default": 30 },
+                    "style": { "type": "string", "enum": ["youtube", "shorts", "documentary"], "default": "youtube" },
+                    "cut_silences": { "type": "boolean", "default": true },
+                    "silence_db": { "type": "number", "default": -34.0, "description": "Below this level it counts as silence. Raise it (-28) for noisy rooms, lower it (-42) if quiet words get cut" },
+                    "min_silence": { "type": "number", "default": 0.48, "description": "Shortest pause to cut, in seconds" },
+                    "speaker": { "type": "string" },
+                    "role": { "type": "string" }
+                },
+                "required": ["main", "out"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "read_edit",
+            "description": "Read an edit.json project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "edit": { "type": "string", "description": "Path to edit.json" } },
+                "required": ["edit"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "save_edit",
+            "description": "Create or change an edit.json project. Send the whole project, or only a patch. It is checked first: one with errors is not written, and the version before stays next to it as edit.json.prev. Returns the same report as validate_edit, with misspelled fields and unknown names in warnings.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "edit": { "type": "string", "description": "Path to edit.json; with project it is created if missing" },
+                    "project": { "type": "object", "description": "The whole project; it replaces the file" },
+                    "patch": { "type": "object", "description": "Only what changes: objects merge and null removes. clips and graphics accept an object with the id or the position of each item, e.g. {\"clips\": {\"hook\": {\"trim_end\": 5}, \"3\": null}}; a list replaces them all" }
+                },
+                "required": ["edit"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "validate_edit",
+            "description": "Compile and validate an edit.json timeline (sources, trims, LUTs, transitions, audio tracks, automatic subtitle remapping, misspelled fields, unknown names, and rhythm warnings) without opening the GPU. 3D scenes do not need to be rendered yet.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "edit": { "type": "string", "description": "Absolute path to edit.json" }
+                },
+                "required": ["edit"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "render_edit_board",
+            "description": "Render a fast GPU storyboard contact sheet JPEG of edit.json so the AI can visually inspect cuts, PiP cards, color grade, and text readability before final render. Returns the picture.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "edit": { "type": "string", "description": "Absolute path to edit.json" },
+                    "out": { "type": "string", "description": "Optional output JPEG path" },
+                    "cols": { "type": "integer", "default": 4, "minimum": 1, "maximum": 12 },
+                    "rows": { "type": "integer", "default": 3, "minimum": 1, "maximum": 12 },
+                    "no_subs": { "type": "boolean", "default": false },
+                    "no_graficos": { "type": "boolean", "default": false }
+                },
+                "required": ["edit"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "render_edit_preview",
+            "description": "Render a single exact frame of edit.json to PNG for close visual inspection. Returns the picture.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "edit": { "type": "string", "description": "Absolute path to edit.json" },
+                    "frame": { "type": "integer", "description": "0-based output frame index" },
+                    "out": { "type": "string", "description": "Optional output PNG path" },
+                    "width": { "type": "integer" },
+                    "no_subs": { "type": "boolean", "default": false },
+                    "no_graficos": { "type": "boolean", "default": false }
+                },
+                "required": ["edit", "frame"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "render_edit",
+            "description": "Render an edit.json project end-to-end on GPU (wgpu + .cube LUTs + GPU transitions + resvg motion graphics/subtitles + broadcast audio -14.5 LUFS + direct NVENC/x264 MP4).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "edit": { "type": "string", "description": "Absolute path to edit.json" },
+                    "out": { "type": "string", "description": "Output MP4 path" },
+                    "width": { "type": "integer" },
+                    "encoder": { "type": "string", "enum": ["auto", "nvenc", "x264"], "default": "auto" },
+                    "no_subs": { "type": "boolean", "default": false },
+                    "no_graficos": { "type": "boolean", "default": false },
+                    "qa": { "type": "boolean", "default": true }
+                },
+                "required": ["edit"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -439,11 +641,13 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
                 "episodes_dir": paths.episodes.display().to_string(),
                 "media_dir": paths.media.display().to_string(),
                 "subsystems_v38": 8,
-                "anime_academy_v39": true
+                "anime_academy_v39": true,
+                "video_editor": "xrust3d-edit: edit_catalog, inspect_media, auto_edit, read_edit, save_edit, validate_edit, render_edit_board, render_edit_preview, render_edit"
             })),
             Err(e) => tool_err(&format!("Failed to initialize GPU adapter: {e}")),
         },
 
+        "doctor" => tool_ok(crate::doctor::report()),
         "list_catalog" => tool_ok(catalog_json(paths)),
 
         "list_presets" => match presets_json(paths, args.get("name").and_then(|v| v.as_str())) {
@@ -524,7 +728,9 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
                         "median_shot_seconds": r.shot_secs,
                         "shots_opening_in_motion_pct": (r.open_moving * 100.0).round(),
                         "energy": r.energy,
-                        "reference": "Shorts with good rhythm: a cut every 1-1.5 s, 100 % of the shots open in motion",
+                        "news_per_second": r.news,
+                        "styles_used": r.styles,
+                        "reference": "Shorts with good rhythm: a cut every 1-1.5 s, 100 % of the shots open in motion, 1.5 or more new things per second and 3 or more styles",
                         "notes": notes
                     }))
                 }
@@ -545,39 +751,10 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
             if !plan_path.is_file() {
                 return tool_err(&format!("plan.json not found at {}", plan_path.display()));
             }
-            match compile_plan(&plan_path, &paths.episodes) {
-                Ok(ir) => {
-                    let coh = audit_scene_coherence(&ir);
-                    let issues: Vec<Value> = coh
-                        .issues
-                        .iter()
-                        .map(|i| {
-                            json!({
-                                "severity": i.severity,
-                                "gate": i.gate,
-                                "frame": i.frame,
-                                "message": i.message
-                            })
-                        })
-                        .collect();
-                    let raw_words = load_words(&source_dir).unwrap_or_default();
-                    let word_count = raw_words.len();
-                    let wav = paths.mix_wav(ep);
-                    let sync_info = if wav.is_file() && !raw_words.is_empty() {
-                        prepare_words(&raw_words, ir.end, None)
-                            .ok()
-                            .and_then(|w| audit_audio_subtitle_sync(&wav, &w, ir.fps).ok())
-                            .map(|r| {
-                                json!({
-                                    "passed": r.passed,
-                                    "voiced_words_pct": r.voiced_words_pct,
-                                    "silent_words": r.silent_words,
-                                    "words_checked": r.words_checked
-                                })
-                            })
-                    } else {
-                        None
-                    };
+            match crate::validation::inspect(paths, &plan_path, false, None) {
+                Ok(audit) => {
+                    let ir = audit.scene;
+                    let coh = audit.report;
                     tool_ok(json!({
                         "valid": !coh.has_errors(),
                         "output": ir.output,
@@ -590,12 +767,14 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
                         "shots": ir.shots.len(),
                         "error_count": coh.errors().count(),
                         "warning_count": coh.warnings().count(),
-                        "issues": issues,
-                        "words_count": word_count,
-                        "audio_sync": sync_info
+                        "issues": coh.issues,
+                        "source_dir": audit.source_dir,
+                        "words_count": audit.words,
+                        "overlay_events": audit.graphics.map_or(0, |g| g.0),
+                        "audio_sync": audit.sync
                     }))
                 }
-                Err(e) => tool_err(&format!("Plan compilation failed: {e}")),
+                Err(e) => tool_err(&format!("Validación fallida: {e:#}")),
             }
         }
 
@@ -604,6 +783,9 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
                 return tool_err("Missing required parameter 'episode'");
             };
             let mut cli_args = vec!["render3d".to_string(), ep.to_string(), "--board".to_string()];
+            if let Some(plan) = args.get("plan").and_then(Value::as_str) {
+                cli_args.extend(["--plan".into(), plan.into()]);
+            }
             if args.get("portrait").and_then(|v| v.as_bool()).unwrap_or(false) {
                 cli_args.push("--portrait".to_string());
             }
@@ -619,6 +801,21 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
                 return tool_err("Missing required parameter 'episode'");
             };
             let mut cli_args = vec!["produce".to_string(), ep.to_string()];
+            if let Some(plan) = args.get("plan").and_then(Value::as_str) {
+                cli_args.extend(["--plan".into(), plan.into()]);
+            }
+            if let Some(shot) = args.get("shot") {
+                let Some(name) = shot.as_str() else { return tool_err("shot must be a name") };
+                if args.get("range").is_some() { return tool_err("Choose shot or range"); }
+                cli_args.extend(["--plano".into(), name.into()]);
+            }
+            if let Some(range) = args.get("range") {
+                let Ok([a,b]) = serde_json::from_value::<[u32; 2]>(range.clone()) else {
+                    return tool_err("range must be [first, end)");
+                };
+                cli_args.extend(["--tramo".into(), a.to_string(), b.to_string()]);
+            }
+            if args.get("quick").and_then(Value::as_bool) == Some(true) { cli_args.push("--rapido".into()); }
             if let Some(audio) = args.get("audio").and_then(|v| v.as_str()) {
                 cli_args.push("--audio".to_string());
                 cli_args.push(audio.to_string());
@@ -703,8 +900,266 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
             run_self_cli(paths, &cli_args)
         }
 
+        "edit_catalog" => {
+            let mut catalog = xrust3d_edit::edit_catalog_json();
+            if args.get("schema").and_then(Value::as_bool) == Some(true) {
+                catalog["edit_schema"] = serde_json::from_str(xrust3d_edit::EDIT_SCHEMA).unwrap_or_default();
+            }
+            tool_ok(catalog)
+        }
+
+        "read_edit" => {
+            let Some(ed) = args.get("edit").and_then(|v| v.as_str()) else {
+                return tool_err("Missing required parameter 'edit'");
+            };
+            match xrust3d_edit::read_edit(&find_file(paths, ed)) {
+                Ok(project) => tool_ok(project),
+                Err(e) => tool_err(&format!("read_edit failed: {e:#}")),
+            }
+        }
+
+        "save_edit" => {
+            let Some(ed) = args.get("edit").and_then(|v| v.as_str()) else {
+                return tool_err("Missing required parameter 'edit'");
+            };
+            let file = find_file(paths, ed);
+            let project = match (args.get("project"), args.get("patch")) {
+                (Some(project), None) => Ok(project.clone()),
+                (None, Some(patch)) => xrust3d_edit::read_edit(&file).and_then(|mut project| {
+                    xrust3d_edit::merge(&mut project, patch)?;
+                    Ok(project)
+                }),
+                _ => return tool_err("Send 'project' or 'patch', one of them"),
+            };
+            match project.and_then(|p| xrust3d_edit::save_edit(&file, &p, Some(&paths.root))) {
+                Ok(report) => tool_ok(json!({ "saved": full_path(&file), "report": report })),
+                Err(e) => tool_err(&format!("Not saved: {e:#}")),
+            }
+        }
+
+        "inspect_media" => {
+            let Some(p) = args.get("path").and_then(|v| v.as_str()) else {
+                return tool_err("Missing required parameter 'path'");
+            };
+            let silences = args.get("silences").and_then(|v| v.as_bool()).unwrap_or(true);
+            let silence_db = args.get("silence_db").and_then(|v| v.as_f64()).unwrap_or(-34.0);
+            let min_silence = args.get("min_silence").and_then(|v| v.as_f64()).unwrap_or(0.45);
+            let sheets = args.get("sheets_dir").and_then(|v| v.as_str()).map(Path::new);
+            match xrust3d_edit::inspect_path(&find_file(paths, p), silences, silence_db, min_silence, sheets) {
+                Ok(rep) => {
+                    let sheets: Vec<PathBuf> =
+                        rep.assets.iter().filter_map(|a| a.contact_sheet.as_ref()).take(4).map(PathBuf::from).collect();
+                    with_pictures(tool_ok(serde_json::to_value(rep).unwrap_or_default()), &sheets)
+                }
+                Err(e) => tool_err(&format!("inspect_media failed: {e:#}")),
+            }
+        }
+
+        "auto_edit" => {
+            let Some(main) = args.get("main").and_then(|v| v.as_str()) else {
+                return tool_err("Missing required parameter 'main'");
+            };
+            let Some(out) = args.get("out").and_then(|v| v.as_str()) else {
+                return tool_err("Missing required parameter 'out'");
+            };
+            let mut cli_args = vec![
+                "edit".to_string(),
+                "auto".to_string(),
+                "--main".to_string(),
+                find_text(paths, main),
+                "--out".to_string(),
+                out.to_string(),
+            ];
+            if let Some(arr) = args.get("broll").and_then(|v| v.as_array()) {
+                for b in arr.iter().filter_map(|x| x.as_str()) {
+                    cli_args.push("--broll".to_string());
+                    cli_args.push(find_text(paths, b));
+                }
+            }
+            if let Some(m) = args.get("music").and_then(|v| v.as_str()) {
+                cli_args.push("--music".to_string());
+                cli_args.push(find_text(paths, m));
+            }
+            if let Some(w) = args.get("words").and_then(|v| v.as_str()) {
+                cli_args.push("--words".to_string());
+                cli_args.push(find_text(paths, w));
+            }
+            if let Some(n) = args.get("name").and_then(|v| v.as_str()) {
+                cli_args.push("--name".to_string());
+                cli_args.push(n.to_string());
+            }
+            if args.get("portrait").and_then(|v| v.as_bool()).unwrap_or(false) {
+                cli_args.push("--portrait".to_string());
+            }
+            if let Some(fps) = args.get("fps").and_then(|v| v.as_u64()) {
+                cli_args.push("--fps".to_string());
+                cli_args.push(fps.to_string());
+            }
+            if let Some(st) = args.get("style").and_then(|v| v.as_str()) {
+                cli_args.push("--style".to_string());
+                cli_args.push(st.to_string());
+            }
+            if args.get("cut_silences").and_then(|v| v.as_bool()) == Some(false) {
+                cli_args.push("--no-cut-silences".to_string());
+            }
+            for (key, flag) in [("silence_db", "--silence-db"), ("min_silence", "--min-silence")] {
+                if let Some(v) = args.get(key).and_then(Value::as_f64) {
+                    cli_args.push(format!("{flag}={v}"));
+                }
+            }
+            if let Some(sp) = args.get("speaker").and_then(|v| v.as_str()) {
+                cli_args.push("--speaker".to_string());
+                cli_args.push(sp.to_string());
+            }
+            if let Some(rl) = args.get("role").and_then(|v| v.as_str()) {
+                cli_args.push("--role".to_string());
+                cli_args.push(rl.to_string());
+            }
+            run_self_cli(paths, &cli_args)
+        }
+
+        "validate_edit" => {
+            let Some(ed) = args.get("edit").and_then(|v| v.as_str()) else {
+                return tool_err("Missing required parameter 'edit'");
+            };
+            match xrust3d_edit::validate_edit_file(&find_file(paths, ed), Some(&paths.root)) {
+                Ok((_, rep)) => tool_ok(serde_json::to_value(rep).unwrap_or_default()),
+                Err(e) => tool_err(&format!("validate_edit failed: {e:#}")),
+            }
+        }
+
+        "render_edit_board" => {
+            let Some(ed) = args.get("edit").and_then(|v| v.as_str()) else {
+                return tool_err("Missing required parameter 'edit'");
+            };
+            let file = find_file(paths, ed);
+            let out = args.get("out").and_then(|v| v.as_str()).map_or_else(|| file.with_extension("board.jpg"), PathBuf::from);
+            let mut cli_args = vec!["edit".to_string(), "board".to_string(), file.display().to_string()];
+            cli_args.extend(["--out".to_string(), out.display().to_string()]);
+            if let Some(c) = args.get("cols").and_then(|v| v.as_u64()) {
+                cli_args.push("--cols".to_string());
+                cli_args.push(c.to_string());
+            }
+            if let Some(r) = args.get("rows").and_then(|v| v.as_u64()) {
+                cli_args.push("--rows".to_string());
+                cli_args.push(r.to_string());
+            }
+            push_layers(args, &mut cli_args);
+            with_pictures(run_self_cli(paths, &cli_args), &[out])
+        }
+
+        "render_edit_preview" => {
+            let Some(ed) = args.get("edit").and_then(|v| v.as_str()) else {
+                return tool_err("Missing required parameter 'edit'");
+            };
+            let Some(frame) = args.get("frame").and_then(|v| v.as_u64()) else {
+                return tool_err("Missing required parameter 'frame'");
+            };
+            let file = find_file(paths, ed);
+            let out = args
+                .get("out")
+                .and_then(|v| v.as_str())
+                .map_or_else(|| file.with_file_name(format!("preview_f{frame:04}.png")), PathBuf::from);
+            let mut cli_args = vec![
+                "edit".to_string(),
+                "preview".to_string(),
+                file.display().to_string(),
+                "--frame".to_string(),
+                frame.to_string(),
+                "--out".to_string(),
+                out.display().to_string(),
+            ];
+            if let Some(w) = args.get("width").and_then(|v| v.as_u64()) {
+                cli_args.push("--width".to_string());
+                cli_args.push(w.to_string());
+            }
+            push_layers(args, &mut cli_args);
+            with_pictures(run_self_cli(paths, &cli_args), &[out])
+        }
+
+        "render_edit" => {
+            let Some(ed) = args.get("edit").and_then(|v| v.as_str()) else {
+                return tool_err("Missing required parameter 'edit'");
+            };
+            let mut cli_args = vec!["edit".to_string(), "render".to_string(), find_text(paths, ed)];
+            if let Some(o) = args.get("out").and_then(|v| v.as_str()) {
+                cli_args.push("--out".to_string());
+                cli_args.push(o.to_string());
+            }
+            if let Some(w) = args.get("width").and_then(|v| v.as_u64()) {
+                cli_args.push("--width".to_string());
+                cli_args.push(w.to_string());
+            }
+            if let Some(enc) = args.get("encoder").and_then(|v| v.as_str()) {
+                cli_args.push("--encoder".to_string());
+                cli_args.push(enc.to_string());
+            }
+            push_layers(args, &mut cli_args);
+            if args.get("qa").and_then(|v| v.as_bool()).unwrap_or(true) {
+                cli_args.push("--qa".to_string());
+            }
+            run_self_cli(paths, &cli_args)
+        }
+
         other => tool_err(&format!("Unknown MCP tool: {other}")),
     }
+}
+
+/// A program starts this server from any folder: a relative path is also looked for in the studio.
+fn find_file(paths: &StudioPaths, raw: &str) -> PathBuf {
+    let here = PathBuf::from(raw);
+    if here.is_absolute() || here.exists() {
+        return here;
+    }
+    let in_studio = paths.root.join(raw);
+    if in_studio.exists() { in_studio } else { here }
+}
+
+fn find_text(paths: &StudioPaths, raw: &str) -> String {
+    find_file(paths, raw).display().to_string()
+}
+
+fn full_path(p: &Path) -> String {
+    std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()).display().to_string()
+}
+
+fn push_layers(args: &Value, cli_args: &mut Vec<String>) {
+    for (key, flag) in [("no_subs", "--no-subs"), ("no_graficos", "--no-graficos")] {
+        if args.get(key).and_then(Value::as_bool) == Some(true) {
+            cli_args.push(flag.to_string());
+        }
+    }
+}
+
+/// Add the pictures to the answer, small enough to travel in it, so that the assistant sees them.
+fn with_pictures(mut result: Value, files: &[PathBuf]) -> Value {
+    if result["isError"] == true {
+        return result;
+    }
+    let Some(content) = result["content"].as_array_mut() else { return result };
+    for file in files {
+        let Ok(img) = image::open(file) else { continue };
+        let img = if img.width().max(img.height()) > 1568 { img.thumbnail(1568, 1568) } else { img };
+        let mut jpg = Vec::new();
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 82);
+        if img.to_rgb8().write_with_encoder(encoder).is_ok() {
+            content.push(json!({ "type": "text", "text": full_path(file) }));
+            content.push(json!({ "type": "image", "data": base64(&jpg), "mimeType": "image/jpeg" }));
+        }
+    }
+    result
+}
+
+fn base64(data: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = u32::from(c[0]) << 16 | u32::from(*c.get(1).unwrap_or(&0)) << 8 | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            out.push(if i <= c.len() { ABC[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
 }
 
 /// Spawn `xrust3d` as an isolated child process so render/FFmpeg logs never touch MCP stdout!
@@ -739,18 +1194,24 @@ fn run_self_cli(paths: &StudioPaths, sub_args: &[String]) -> Value {
 }
 
 fn read_architecture_doc(paths: &StudioPaths) -> String {
+    read_doc_file(paths, "ARCHITECTURE.md")
+}
+
+fn read_doc_file(paths: &StudioPaths, filename: &str) -> String {
     let candidates = [
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/ARCHITECTURE.md"),
-        paths.root.join("../xrust3d/docs/ARCHITECTURE.md"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs").join(filename),
+        paths.root.join("../xrust3d/docs").join(filename),
     ];
     // In a downloaded release the docs sit next to the program.
-    let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("docs/ARCHITECTURE.md")));
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.join("docs").join(filename)));
     for c in candidates.into_iter().chain(beside) {
         if let Ok(text) = std::fs::read_to_string(&c) {
             return text;
         }
     }
-    "See docs/ARCHITECTURE.md in the xrust3d repository.".to_string()
+    format!("See docs/{filename} in the xrust3d repository.")
 }
 
 #[cfg(test)]
@@ -848,5 +1309,82 @@ mod tests {
         let body = resp["result"]["contents"][0]["text"].as_str().unwrap();
         assert!(body.contains("estrellas_mareo"));
         assert!(body.contains("katana_cyan"));
+    }
+
+    #[test]
+    fn mcp_edit_tools_and_docs_resource_work() {
+        let paths = dummy_paths();
+        let list_req = json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/list" });
+        let list_resp = handle_jsonrpc_message(&paths, &list_req).unwrap();
+        let tools = list_resp["result"]["tools"].as_array().unwrap();
+        for required in [
+            "edit_catalog",
+            "inspect_media",
+            "auto_edit",
+            "read_edit",
+            "save_edit",
+            "validate_edit",
+            "render_edit_board",
+            "render_edit_preview",
+            "render_edit",
+        ] {
+            assert!(
+                tools.iter().any(|t| t["name"] == required),
+                "Missing MCP edit tool: {required}"
+            );
+        }
+
+        let cat_req = json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": { "name": "edit_catalog", "arguments": {} }
+        });
+        let cat_resp = handle_jsonrpc_message(&paths, &cat_req).unwrap();
+        assert_eq!(cat_resp["result"]["isError"], false);
+        let text = cat_resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("teal_orange"));
+        assert!(text.contains("whip_left"));
+        assert!(text.contains("karaoke"));
+
+        let doc_req = json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "resources/read",
+            "params": { "uri": "xrust3d://docs/edit" }
+        });
+        let doc_resp = handle_jsonrpc_message(&paths, &doc_req).unwrap();
+        let doc_body = doc_resp["result"]["contents"][0]["text"].as_str().unwrap();
+        assert!(doc_body.contains("xrust3d-edit"));
+    }
+
+    #[test]
+    fn mcp_writes_changes_and_checks_a_project() {
+        let mut paths = dummy_paths();
+        paths.root = std::env::temp_dir().join(format!("xr-mcp-edit-{}", std::process::id()));
+        std::fs::create_dir_all(&paths.root).unwrap();
+        let file = paths.root.join("edit.json");
+        let call = |name: &str, args: Value| {
+            let r = dispatch_tool(&paths, name, &args);
+            (r["isError"] == true, r["content"][0]["text"].as_str().unwrap().to_string())
+        };
+        let project = json!({
+            "sources": {"c": {"kind": "color", "color": "#112233"}},
+            "clips": [{"id": "uno", "source": "c", "duration": 2}, {"id": "dos", "source": "c", "duration": 1}]
+        });
+        let (bad, text) = call("save_edit", json!({"edit": file, "project": project}));
+        assert!(!bad, "{text}");
+        // A path relative to the studio, wherever the server was started.
+        let (bad, text) = call("save_edit", json!({"edit": "edit.json", "patch": {"clips": {"uno": {"duration": 4}, "dos": {"spedd": 2}}}}));
+        assert!(!bad && text.contains("\"duration_secs\": 5.0") && text.contains("clips[1].spedd"), "{text}");
+        let (bad, text) = call("save_edit", json!({"edit": "edit.json", "patch": {"clips": []}}));
+        assert!(bad && text.contains("Not saved"), "{text}");
+        assert!(call("save_edit", json!({"edit": "edit.json"})).0);
+        let (_, text) = call("read_edit", json!({"edit": "edit.json"}));
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["clips"][0]["duration"], 4);
+        let (_, text) = call("edit_catalog", json!({"schema": true}));
+        assert!(text.contains("\"transition_in\""));
+        std::fs::remove_dir_all(&paths.root).unwrap();
+        assert_eq!([base64(b"M"), base64(b"Ma"), base64(b"Man")], ["TQ==", "TWE=", "TWFu"]);
     }
 }

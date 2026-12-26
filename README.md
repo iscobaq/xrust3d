@@ -93,9 +93,11 @@ Comparing end-to-end 1080p video generation (render + encode) and installation f
 |---|---|
 | **GPU PBR Renderer (`wgpu`)** | Multi-lobe BRDF (Charlie cloth sheen, dual-lobe anisotropic hair, RGB SSS skin, dielectric clearcoat), 4096×4096 PCSS Vogel shadows + micro-contact shadows, SSGI + HBAO, 20-step hierarchical SSR, 16-step volumetric god rays + Mie halos, Halton(2,3) TAA with YCoCg variance clipping, bokeh DoF, dual-tier bloom, ACES & AgX filmic tonemapping |
 | **glTF 2.0 / GLB & Large Worlds** | Full glTF PBR (`baseColor`, OpenGL `normal` via cotangent frame, `ORM`, `emissive` + `KHR_materials_emissive_strength`, `MASK` alpha shadow pass, `BLEND` transparency), skeletal `skins` & `animations`, 2 far sun shadow cascades (`shadow_reach`), up to **256 dynamic lamps** (6 nearest 768² cube shadow maps), GPU instancing, frustum culling, and crowd LOD |
+| **Mixed 2D & 3D** | Crayon drawings and handwriting that draw themselves inside the 3D world (`kind: "drawing"`), characters that turn into drawings and back (`sketch`), and seven looks per shot (`style`: notebook, comic, pixel, security screen, blueprint, ink, neon) ([examples/estilos](examples/estilos/plan.json)) |
 | **Living Scenes & Physics** | Articulated rigs (`rig: "articulated"` with automatic gait, IK, knock/kneel), analytical Foot/Hand/Head IK, deterministic 60 Hz damped-spring secondary physics, **Rapier3D** deterministic rigid-body simulation, **Voronoi fracture & reverse-fracture**, procedural growth (`pop`, `rise`, `stretch`, `sprout`), swarms (`stream`, `orbit`, `vortex`, `burst`), weather (`rain`, `bolt`), fire/energy `auras`, and 3D `label` counters ([docs/MOTOR_VIVO.md](docs/MOTOR_VIVO.md)) |
 | **2D Vector, Audio & QA** | In-memory `resvg` SVG rasterizer for word-timed captions, non-modal stickers, ribbons, manga FX, and procedural GPU textures; direct FFmpeg NVENC/x264 streaming; EBU R128 (`-14.5 LUFS`) audio mixer; static 3D coherence validator + decoded video QA (`xrust3d qa`) |
 | **Live Preview & MCP** | `xrust3d vivo` local browser preview with file-watch hot-reload and free camera; native JSON-RPC 2.0 `xrust3d mcp` server over `stdio` |
+| **GPU Video Editor (NLE)** | `xrust3d edit` & `xrust3d inspect`: multi-track video/image/`scene3d` timeline, silence removal, PiP/split-screen/blur-fill, Adobe `.cube` 3D LUTs, 17 GPU motion-blur transitions, motion graphics, karaoke subtitles & J/L-cut broadcast audio ([docs/EDITOR_VIDEO.md](docs/EDITOR_VIDEO.md)) |
 
 ---
 
@@ -122,7 +124,15 @@ To build it yourself, or on another system:
 ```bash
 cargo test --workspace
 cargo build --release
+# Optional GPU regression test, requires FFmpeg with libx264
+cargo test --release -p xrust3d-cli --test gpu -- --ignored
+# Check device formats and encode one real test frame per codec
+./target/release/xrust3d doctor --json
 ```
+
+On Windows, run `./scripts/benchmark.ps1 -Repeats 3` in PowerShell to compare one and three GPU readback buffers on three bundled scenes. It checks every decoded frame, reports rendering and wall times separately and saves the logs and CSV in a fresh temporary directory. `--encoder auto` probes NVENC at the export resolution and falls back to x264 when needed. Explicit choices skip the probe.
+
+New projects created with `init` include a [local JSON schema](crates/xrust3d-cli/schema/plan.v1.schema.json) for editor suggestions. Use [the live preview guide](docs/MOTOR_VIVO.md) for camera key editing, continuity warnings, shot exports and GLB animation clips.
 
 Produces a single self-contained executable at `target/release/xrust3d` (`target/release/xrust3d.exe` on Windows).
 
@@ -140,6 +150,9 @@ Produces a single self-contained executable at `target/release/xrust3d` (`target
 
 # 4. Preview live in the browser with hot-reload on save
 ./target/release/xrust3d --root ./studio vivo my_scene
+
+# Give one shot a fast, silent review without replacing the full render
+./target/release/xrust3d --root ./studio produce academia --plan examples/academia_practica/plan.json --plano S01b_Sneakers_Skid --rapido --encoder x264 --out preview.mp4
 
 # 5. Render a fast storyboard contact sheet (~1.2s GPU)
 ./target/release/xrust3d --root ./studio render3d my_scene --board
@@ -164,9 +177,11 @@ Produces a single self-contained executable at `target/release/xrust3d` (`target
 |---|---|---|
 | [`examples/academia_practica/`](examples/academia_practica/) | **Yes** (100% procedural) | 3D action scene + live 2D `resvg` SVG stickers (`LOSS #7`, `REPLAY`), manga FX, and word-timed captions (`plan.json`, `ayudas.json`, `words.json`) |
 | [`examples/motor_vivo/`](examples/motor_vivo/) | **Yes** (100% procedural) | Articulated rig, procedural growth, 600-item coin swarms, Rapier3D physics, Voronoi shatter & reverse reconstruction |
+| [`examples/estilos/`](examples/estilos/) | **Yes** (100% procedural) | The seven looks, one after another, and a scene with drawings, handwriting and a character that turns into crayon and back |
 | [`examples/llamas/`](examples/llamas/) | **Yes** (100% procedural) | Procedural fire & energy auras bound to animated characters |
 | [`examples/calidad/`](examples/calidad/) | **Yes** (100% procedural) | Real grass, earth with pebbles, bark, leaves, thick wool and clouds with volume, by day, at dusk, at night and indoors |
 | [`examples/presets/`](examples/presets/) | **Yes** (100% procedural) | Eleven of the ready-made effects of [`presets/`](presets/README.md): `"presets": [{"use": "trueno", "set": "Calle", "at": 60}]`. List them with `xrust3d presets` |
+| [`examples/editor_demo/`](examples/editor_demo/) | **Yes** (uses demo MP4s) | 12 s Premiere-style GPU NLE montage: `blur_fill`, rounded PiP, split-screen, `.cube` 3D LUT, `whip_left`/`zoom_push`/`circle_open`, lower thirds, karaoke `.srt`, and broadcast audio |
 | [`examples/ciudad_viva/`](examples/ciudad_viva/) | External `.glb` assets | 13,262-object instanced city, day→night lighting, far shadow cascades (`shadow_reach`), and 256 dynamic lamps |
 | [`examples/nino_luna_bosque/`](examples/nino_luna_bosque/) | External `.glb` assets | 12 s 4-shot nocturnal forest + approaching moon showcasing full glTF 2.0 PBR maps, skeletal skinning, and AgX night sky |
 
@@ -201,8 +216,12 @@ Produces a single self-contained executable at `target/release/xrust3d` (`target
 | `render_storyboard` / `render_preview` | Generate fast GPU storyboard contact sheets (`--board`) or single 3D+2D PNG previews |
 | `produce_video` | Execute the full GPU 3D → 2D SVG → FFmpeg NVENC/x264 MP4 pipeline |
 | `qa_video` | Audit decoded video motion, cut rhythm, exposure, and black/frozen frames |
+| `inspect_media` / `edit_catalog` | Inspect raw footage (resolution, FPS, speech/silence segments, timestamped contact sheets) & list NLE GPU features |
+| `auto_edit` / `validate_edit` | Generate Premiere-style rough-cut `edit.json` (silence cutting + B-roll + punch-ins) and validate timeline/LUTs/subtitles |
+| `read_edit` / `save_edit` | Read an `edit.json`, create one or change a single clip; checked before it is written |
+| `render_edit_board` / `render_edit_preview` / `render_edit` | Render GPU NLE storyboard, single frame PNG, or final NVENC/x264 MP4 with broadcast `-14.5 LUFS` audio; stills come back as pictures |
 
-**MCP Resources:** `xrust3d://docs/catalog` · `xrust3d://docs/architecture`
+**MCP Resources:** `xrust3d://docs/catalog` · `xrust3d://docs/architecture` · `xrust3d://docs/edit` · `xrust3d://docs/edit-schema`
 
 ---
 
@@ -210,11 +229,12 @@ Produces a single self-contained executable at `target/release/xrust3d` (`target
 
 ```text
 xrust3d/
-├── Cargo.toml                   # Rust workspace (7 crates)
+├── Cargo.toml                   # Rust workspace (8 crates)
 ├── LICENSE                      # MIT License
 ├── CHANGELOG.md                # What each version brings
 ├── docs/
 │   ├── ARCHITECTURE.md          # GPU FrameGraph, glTF 2.0 PBR, cascades, IK, physics, MCP
+│   ├── EDITOR_VIDEO.md          # GPU NLE video editor guide (Spanish): edit.json, LUTs, transitions, audio, MCP
 │   ├── MOTOR_VIVO.md            # Living scenes guide (Spanish): flow, rigs, growth, swarms, physics, lamps
 │   └── media/                   # Lightweight README showcase assets (demo.gif, showcase_grid.jpg)
 ├── examples/                    # Curated JSON scene plans
@@ -228,6 +248,7 @@ xrust3d/
     ├── xrust3d-audio/           # Multi-track audio synthesis/mixing & EBU R128 loudness normalization
     ├── xrust3d-qa/              # Decoded video QA analyzer & contact sheets
     ├── xrust3d-blender/         # Optional external Blender bridge
+    ├── xrust3d-edit/            # GPU NLE video editor: timeline, FFmpeg pipes, wgpu LUTs/transitions, motion graphics, J/L-cut audio
     └── xrust3d-cli/             # `xrust3d` CLI binary, `vivo` live server, and native MCP server
 ```
 

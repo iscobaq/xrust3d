@@ -2388,6 +2388,7 @@ dependencies = [
  "xrust3d-audio",
  "xrust3d-blender",
  "xrust3d-core",
+ "xrust3d-edit",
  "xrust3d-qa",
  "xrust3d-render2d",
  "xrust3d-render3d",
@@ -2402,6 +2403,29 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "xrust3d-edit"
+version = "0.41.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam 0.29.3",
+ "hound",
+ "image",
+ "png",
+ "pollster",
+ "rayon",
+ "regex",
+ "resvg",
+ "serde",
+ "serde_json",
+ "wgpu",
+ "xrust3d-audio",
+ "xrust3d-core",
+ "xrust3d-qa",
+ "xrust3d-render2d",
 ]
 
 [[package]]

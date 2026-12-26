@@ -44,6 +44,10 @@ pub mod surface {
     /// One blade of grass: `uv.x` tells blades apart, `uv.y` climbs from the root to the tip.
     pub const BLADE: u32 = 20;
     pub const BARK: u32 = 21;
+    /// Crayon line and crayon filling (`drawing.rs`). `uv.x` is the moment each point is drawn; the detail
+    /// scale carries the height of the drawing, the wetness its tremble and the clearcoat its brightness.
+    pub const WAX_LINE: u32 = 22;
+    pub const WAX_FILL: u32 = 23;
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +75,14 @@ pub struct MaterialSpec {
     pub clearcoat: f32,
     /// Shaded with sky reflections and deeper shadows: only for models that bring their own PBR maps.
     pub realistic: bool,
+    /// Share of the surface turned into a crayon drawing.
+    pub sketch: f32,
+    /// Share of a drawing already drawn.
+    pub reveal: f32,
+    /// Belongs to a character, which the style of a shot may leave out or pick.
+    pub cast: bool,
+    /// Hat, cap or beanie: it may jump off the head.
+    pub hat: bool,
 }
 
 impl MaterialSpec {
@@ -93,11 +105,23 @@ impl MaterialSpec {
             wetness: 0.0,
             clearcoat: if roughness < 0.28 { 0.45 } else { 0.0 },
             realistic: false,
+            sketch: 0.0,
+            reveal: 1.0,
+            cast: false,
+            hat: false,
         }
+    }
+
+    pub fn worn_as_hat(mut self) -> Self {
+        self.hat = true;
+        self
     }
 
     /// Glowing things cast no shadow. An emissive map lights only part of the model, which stays solid.
     pub fn casts_shadow(&self) -> bool {
+        if self.surface == surface::WAX_LINE || self.surface == surface::WAX_FILL {
+            return false;
+        }
         if self.emissive_tex.is_some() && self.surface != surface::CELESTIAL {
             return true;
         }

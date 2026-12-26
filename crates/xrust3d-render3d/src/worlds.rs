@@ -1025,7 +1025,7 @@ pub fn build_stage_prop_meshes(spec: &ResolvedStageProp, models: &Models) -> Res
         }
         return Ok(pieces);
     }
-    if spec.kind == "rain" || spec.kind == "label" {
+    if spec.kind == "rain" || spec.kind == "label" || spec.kind == "critter" || spec.kind == "drawing" {
         return Ok(Vec::new()); // Built with its motion.
     }
     if spec.kind == "bolt" {

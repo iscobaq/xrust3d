@@ -1,0 +1,15 @@
+1
+00:00:00,200 --> 00:00:02,800
+Edición profesional acelerada en GPU con xrust3d
+
+2
+00:00:03,000 --> 00:00:05,800
+Mezcla tus videos con PiP, curvas suaves y LUTs
+
+3
+00:00:06,000 --> 00:00:08,800
+Pantalla dividida y transiciones con motion blur real
+
+4
+00:00:09,000 --> 00:00:11,600
+Todo en un solo binario Rust a velocidad NVENC

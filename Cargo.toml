@@ -7,6 +7,7 @@ members = [
     "crates/xrust3d-audio",
     "crates/xrust3d-qa",
     "crates/xrust3d-blender",
+    "crates/xrust3d-edit",
     "crates/xrust3d-cli",
 ]
 # Personal crates may use the engine without being part of it.
@@ -49,6 +50,7 @@ xrust3d-render3d = { path = "crates/xrust3d-render3d" }
 xrust3d-audio = { path = "crates/xrust3d-audio" }
 xrust3d-qa = { path = "crates/xrust3d-qa" }
 xrust3d-blender = { path = "crates/xrust3d-blender" }
+xrust3d-edit = { path = "crates/xrust3d-edit" }
 
 [profile.release]
 opt-level = 3

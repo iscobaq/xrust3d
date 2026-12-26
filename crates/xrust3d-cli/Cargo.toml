@@ -19,7 +19,8 @@ serde.workspace = true
 xrust3d-audio.workspace = true
 xrust3d-blender.workspace = true
 xrust3d-core.workspace = true
+xrust3d-edit.workspace = true
 xrust3d-qa.workspace = true
 xrust3d-render2d.workspace = true
 xrust3d-render3d.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }

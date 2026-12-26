@@ -105,19 +105,20 @@ fn actor_seed(name: &str) -> f32 {
 }
 
 /// Integrate deterministic 60 Hz spring-damper secondary physics for an actor up to continuous `frame_f`.
-/// Strictly bounded inside `[shot_start_f, frame_f]` over at most 16 authoring frames (~32 substeps).
+/// Strictly bounded inside `[shot_start_f, frame_f]` over at most 32 steps at 60 Hz.
 pub fn solve_actor_secondary_physics(
     spec: &ResolvedActor,
     frame_f: f32,
     shot_start_f: f32,
     wind: StageWind,
 ) -> SecondaryPose {
-    let history_frames = 16.0_f32;
+    let fps = spec.fps as f32;
+    let history_frames = fps * (16.0 / 30.0);
     let start_f = (frame_f - history_frames).max(shot_start_f);
     let span = (frame_f - start_f).max(0.0);
-    let substeps = ((span * 2.0).ceil() as usize).clamp(1, 36);
+    let substeps = ((span * 60.0 / fps).ceil() as usize).clamp(1, 32);
     let df = if span > 1e-4 { span / substeps as f32 } else { 0.0 };
-    let dt = (df / 30.0).max(1.0 / 60.0);
+    let dt = if df == 0.0 { 1.0 / 60.0 } else { df / fps };
 
     let phase = actor_seed(&spec.name);
     let mut hair = Spring3::default();
@@ -129,7 +130,7 @@ pub fn solve_actor_secondary_physics(
     for s in 1..=substeps {
         let cur_f = start_f + df * s as f32;
         let cur_pose = eval_actor_pose_raw(spec, cur_f, shot_start_f);
-        let t_sec = cur_f / 30.0;
+        let t_sec = cur_f / fps;
 
         // World linear velocity & acceleration (clamped against hard teleports)
         let vel = if df > 1e-4 {

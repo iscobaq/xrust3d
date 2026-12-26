@@ -1,0 +1,933 @@
+{
+ "source": "estilos",
+ "portrait": false,
+ "fps": 30,
+ "end": 432,
+ "flow": 1,
+ "sets": {
+  "S": [
+   "day"
+  ]
+ },
+ "models": {
+  "casa": [
+   {
+    "shape": "box",
+    "size": [
+     3,
+     2.6,
+     2.4
+    ],
+    "loc": [
+     0,
+     0,
+     1.2
+    ],
+    "color": "e9b7a6",
+    "material": "stucco"
+   },
+   {
+    "shape": "box",
+    "size": [
+     3.5,
+     3.0,
+     0.35
+    ],
+    "loc": [
+     0,
+     0,
+     2.55
+    ],
+    "color": "c8443c"
+   },
+   {
+    "shape": "box",
+    "size": [
+     0.8,
+     0.12,
+     1.5
+    ],
+    "loc": [
+     0,
+     -1.32,
+     0.75
+    ],
+    "color": "2f8f9d"
+   },
+   {
+    "shape": "box",
+    "size": [
+     0.7,
+     0.1,
+     0.7
+    ],
+    "loc": [
+     1.0,
+     -1.32,
+     1.5
+    ],
+    "color": "ffe08a"
+   }
+  ],
+  "suelo": [
+   {
+    "shape": "box",
+    "size": [
+     40,
+     40,
+     0.2
+    ],
+    "loc": [
+     0,
+     0,
+     -0.1
+    ],
+    "color": "6fae5a",
+    "material": "turf"
+   }
+  ],
+  "arbol": [
+   {
+    "shape": "cylinder",
+    "size": [
+     0.4,
+     0.4,
+     1.4
+    ],
+    "loc": [
+     0,
+     0,
+     0.7
+    ],
+    "color": "7a5233",
+    "material": "bark"
+   },
+   {
+    "shape": "sphere",
+    "size": [
+     1.9,
+     1.9,
+     1.8
+    ],
+    "loc": [
+     0,
+     0,
+     2.1
+    ],
+    "color": "4fae4a",
+    "material": "leaves"
+   }
+  ]
+ },
+ "actors": [
+  {
+   "name": "I0",
+   "kind": "isco_v4",
+   "rig": "articulated",
+   "who": "Isco",
+   "set": "S",
+   "loc": [
+    -0.6,
+    0,
+    0
+   ],
+   "yaw": 12,
+   "window": [
+    0,
+    48
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa"
+   },
+   "actions": [
+    {
+     "do": "wave",
+     "at": 6,
+     "frames": 36
+    }
+   ]
+  },
+  {
+   "name": "I1",
+   "kind": "isco_v4",
+   "rig": "articulated",
+   "who": "Isco",
+   "set": "S",
+   "loc": [
+    -0.6,
+    0,
+    0
+   ],
+   "yaw": 12,
+   "window": [
+    48,
+    96
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa"
+   },
+   "actions": [
+    {
+     "do": "startle",
+     "at": 54,
+     "frames": 36
+    }
+   ]
+  },
+  {
+   "name": "I2",
+   "kind": "isco_v4",
+   "rig": "articulated",
+   "who": "Isco",
+   "set": "S",
+   "loc": [
+    -0.6,
+    0,
+    0
+   ],
+   "yaw": 12,
+   "window": [
+    96,
+    144
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa"
+   },
+   "actions": [
+    {
+     "do": "jump",
+     "at": 102,
+     "frames": 36
+    }
+   ]
+  },
+  {
+   "name": "I3",
+   "kind": "isco_v4",
+   "rig": "articulated",
+   "who": "Isco",
+   "set": "S",
+   "loc": [
+    -0.6,
+    0,
+    0
+   ],
+   "yaw": 12,
+   "window": [
+    144,
+    192
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa"
+   },
+   "actions": [
+    {
+     "do": "look_around",
+     "at": 150,
+     "frames": 36
+    }
+   ]
+  },
+  {
+   "name": "I4",
+   "kind": "isco_v4",
+   "rig": "articulated",
+   "who": "Isco",
+   "set": "S",
+   "loc": [
+    -0.6,
+    0,
+    0
+   ],
+   "yaw": 12,
+   "window": [
+    192,
+    240
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa"
+   },
+   "actions": [
+    {
+     "do": "point",
+     "at": 198,
+     "frames": 36
+    }
+   ]
+  },
+  {
+   "name": "I5",
+   "kind": "isco_v4",
+   "rig": "articulated",
+   "who": "Isco",
+   "set": "S",
+   "loc": [
+    -0.6,
+    0,
+    0
+   ],
+   "yaw": 12,
+   "window": [
+    240,
+    288
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa"
+   },
+   "actions": [
+    {
+     "do": "deny",
+     "at": 246,
+     "frames": 36
+    }
+   ]
+  },
+  {
+   "name": "I6",
+   "kind": "isco_v4",
+   "rig": "articulated",
+   "who": "Isco",
+   "set": "S",
+   "loc": [
+    -0.6,
+    0,
+    0
+   ],
+   "yaw": 12,
+   "window": [
+    288,
+    336
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa"
+   },
+   "actions": [
+    {
+     "do": "laugh",
+     "at": 294,
+     "frames": 36
+    }
+   ]
+  },
+  {
+   "name": "I7",
+   "kind": "isco_v4",
+   "rig": "articulated",
+   "who": "Isco",
+   "set": "S",
+   "loc": [
+    -0.6,
+    0,
+    0
+   ],
+   "yaw": 12,
+   "window": [
+    336,
+    432
+   ],
+   "opts": {
+    "body": "bloque",
+    "outfit": "camisa"
+   },
+   "sketch": [
+    [
+     350,
+     0
+    ],
+    [
+     370,
+     1
+    ],
+    [
+     402,
+     1
+    ],
+    [
+     420,
+     0
+    ]
+   ],
+   "actions": [
+    {
+     "do": "talk",
+     "at": 340,
+     "frames": 80
+    }
+   ]
+  }
+ ],
+ "stage_props": [
+  {
+   "name": "monstruo",
+   "kind": "drawing",
+   "set": "S",
+   "loc": [
+    1.1,
+    -0.2,
+    0
+   ],
+   "window": [
+    336,
+    386
+   ],
+   "drawing": {
+    "show": "monstruo",
+    "height": 1.5,
+    "color": "7a4fd0",
+    "reveal": [
+     [
+      340,
+      0
+     ],
+     [
+      372,
+      1
+     ]
+    ],
+    "paper": 0.02
+   }
+  },
+  {
+   "name": "monstruo2",
+   "kind": "drawing",
+   "set": "S",
+   "loc": [
+    1.1,
+    -0.2,
+    0
+   ],
+   "window": [
+    386,
+    432
+   ],
+   "drawing": {
+    "cycle": [
+     "monstruo",
+     "monstruo_boca"
+    ],
+    "height": 1.5,
+    "color": "7a4fd0",
+    "every": 6,
+    "paper": 0.02
+   }
+  },
+  {
+   "name": "texto",
+   "kind": "drawing",
+   "set": "S",
+   "loc": [
+    0.3,
+    -0.3,
+    2.35
+   ],
+   "window": [
+    336,
+    432
+   ],
+   "drawing": {
+    "text": "¡HOLA!",
+    "height": 0.6,
+    "color": "e8463c",
+    "reveal": [
+     [
+      376,
+      0
+     ],
+     [
+      394,
+      1
+     ]
+    ]
+   }
+  },
+  {
+   "name": "corre",
+   "kind": "drawing",
+   "set": "S",
+   "loc": [
+    -3,
+    -1.2,
+    0
+   ],
+   "window": [
+    336,
+    432
+   ],
+   "drawing": {
+    "cycle": [
+     "monigote_corre1",
+     "monigote_corre2"
+    ],
+    "height": 1.0,
+    "color": "ff8a1f"
+   },
+   "poses": [
+    [
+     346,
+     {
+      "loc": [
+       -3.2,
+       -1.2,
+       0
+      ]
+     }
+    ],
+    [
+     431,
+     {
+      "loc": [
+       3.4,
+       -1.2,
+       0
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "c1",
+   "kind": "model:casa",
+   "set": "S",
+   "loc": [
+    -3.2,
+    4.5,
+    0
+   ]
+  },
+  {
+   "name": "c2",
+   "kind": "model:casa",
+   "set": "S",
+   "loc": [
+    2.6,
+    5.2,
+    0
+   ]
+  },
+  {
+   "name": "t1",
+   "kind": "model:arbol",
+   "set": "S",
+   "loc": [
+    0.2,
+    5.6,
+    0
+   ]
+  },
+  {
+   "name": "t2",
+   "kind": "model:arbol",
+   "set": "S",
+   "loc": [
+    5,
+    3.6,
+    0
+   ]
+  },
+  {
+   "name": "s",
+   "kind": "model:suelo",
+   "set": "S",
+   "loc": [
+    0,
+    0,
+    0
+   ]
+  }
+ ],
+ "shots": [
+  {
+   "name": "papel",
+   "set": "S",
+   "camera": [
+    [
+     0,
+     [
+      0.2,
+      -7.2,
+      1.6
+     ],
+     [
+      0.2,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ],
+    [
+     47,
+     [
+      0.5,
+      -6.8,
+      1.6
+     ],
+     [
+      0.2,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ]
+   ],
+   "style": {
+    "kind": "papel",
+    "amount": [
+     [
+      10,
+      0
+     ],
+     [
+      22,
+      1
+     ]
+    ],
+    "wipe": "trazos"
+   }
+  },
+  {
+   "name": "comic",
+   "set": "S",
+   "camera": [
+    [
+     48,
+     [
+      0.2,
+      -7.2,
+      1.6
+     ],
+     [
+      0.2,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ],
+    [
+     95,
+     [
+      0.5,
+      -6.8,
+      1.6
+     ],
+     [
+      0.2,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ]
+   ],
+   "style": {
+    "kind": "comic",
+    "amount": [
+     [
+      58,
+      0
+     ],
+     [
+      70,
+      1
+     ]
+    ],
+    "wipe": "barrido"
+   }
+  },
+  {
+   "name": "pixel",
+   "set": "S",
+   "camera": [
+    [
+     96,
+     [
+      0.2,
+      -7.2,
+      1.6
+     ],
+     [
+      0.2,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ],
+    [
+     143,
+     [
+      0.5,
+      -6.8,
+      1.6
+     ],
+     [
+      0.2,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ]
+   ],
+   "style": {
+    "kind": "pixel",
+    "amount": [
+     [
+      106,
+      0
+     ],
+     [
+      118,
+      1
+     ]
+    ],
+    "wipe": "circulo"
+   }
+  },
+  {
+   "name": "pantalla",
+   "set": "S",
+   "camera": [
+    [
+     144,
+     [
+      0.2,
+      -7.2,
+      1.6
+     ],
+     [
+      0.2,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ],
+    [
+     191,
+     [
+      0.5,
+      -6.8,
+      1.6
+     ],
+     [
+      0.2,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ]
+   ],
+   "style": {
+    "kind": "pantalla",
+    "amount": [
+     [
+      154,
+      0
+     ],
+     [
+      166,
+      1
+     ]
+    ],
+    "wipe": "fundido"
+   }
+  },
+  {
+   "name": "plano",
+   "set": "S",
+   "camera": [
+    [
+     192,
+     [
+      0.2,
+      -7.2,
+      1.6
+     ],
+     [
+      0.2,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ],
+    [
+     239,
+     [
+      0.5,
+      -6.8,
+      1.6
+     ],
+     [
+      0.2,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ]
+   ],
+   "style": {
+    "kind": "plano",
+    "amount": [
+     [
+      202,
+      0
+     ],
+     [
+      214,
+      1
+     ]
+    ],
+    "wipe": "trazos"
+   }
+  },
+  {
+   "name": "tinta",
+   "set": "S",
+   "camera": [
+    [
+     240,
+     [
+      0.2,
+      -7.2,
+      1.6
+     ],
+     [
+      0.2,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ],
+    [
+     287,
+     [
+      0.5,
+      -6.8,
+      1.6
+     ],
+     [
+      0.2,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ]
+   ],
+   "style": {
+    "kind": "tinta",
+    "amount": [
+     [
+      250,
+      0
+     ],
+     [
+      262,
+      1
+     ]
+    ],
+    "wipe": "barrido"
+   }
+  },
+  {
+   "name": "neon",
+   "set": "S",
+   "camera": [
+    [
+     288,
+     [
+      0.2,
+      -7.2,
+      1.6
+     ],
+     [
+      0.2,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ],
+    [
+     335,
+     [
+      0.5,
+      -6.8,
+      1.6
+     ],
+     [
+      0.2,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ]
+   ],
+   "style": {
+    "kind": "neon",
+    "amount": [
+     [
+      298,
+      0
+     ],
+     [
+      310,
+      1
+     ]
+    ],
+    "wipe": "circulo"
+   }
+  },
+  {
+   "name": "dibujo_vivo",
+   "set": "S",
+   "camera": [
+    [
+     336,
+     [
+      0.2,
+      -7.2,
+      1.6
+     ],
+     [
+      0.4,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ],
+    [
+     431,
+     [
+      0.7,
+      -6.6,
+      1.6
+     ],
+     [
+      0.4,
+      0,
+      1.5
+     ],
+     36,
+     0
+    ]
+   ]
+  }
+ ]
+}

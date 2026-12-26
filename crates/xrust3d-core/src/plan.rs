@@ -1,7 +1,8 @@
 use crate::motion::{
-    check_hex, check_model_ref, resolve_track, validate_models, Action, Aura, Bob, Copies, Facing, Follow, Grow, Label, Lamp, LightKey, Models,
+    check_hex, check_model_ref, resolve_track, validate_models, Action, Aura, Bob, Copies, Critter, Facing, Follow, Grow, Label, Lamp, LightKey, Models,
     Pattern, Physics, Rain, Shatter, SwarmMode, SwarmPhase, Target, Track, MAX_BODIES, MAX_COPIES,
 };
+use crate::drawing::{Drawing, ShotStyle};
 use crate::time::{load_words, FrameRef, TimeResolver};
 use anyhow::{bail, Result};
 use regex::Regex;
@@ -131,6 +132,18 @@ pub struct ActorSpec {
     /// Who this is. Entries that share it are one person, whose gesture carries over the cut.
     #[serde(default)]
     pub who: Option<String>,
+    /// 0 = solid, 1 = a crayon drawing that walks among the rest; in between, the paint spreads.
+    #[serde(default)]
+    pub sketch: Track<FrameRef>,
+    /// Rubbed out from the feet up: height over the floor of the set, in metres, already erased.
+    #[serde(default)]
+    pub erase: Track<FrameRef>,
+    /// 0 = with volume, 1 = thin as a sticker, front to back: stuck to a wall, or stepping out of it.
+    #[serde(default)]
+    pub flat: Track<FrameRef>,
+    /// Metres the hat is off the head: a fright makes it jump.
+    #[serde(default)]
+    pub hat: Track<FrameRef>,
 }
 
 fn default_one() -> f64 {
@@ -161,6 +174,9 @@ pub struct ShotSpec {
     /// Move the camera along with an actor.
     #[serde(default)]
     pub track: Option<CameraTrack>,
+    /// The shot as a drawing, a comic, pixels…
+    #[serde(default)]
+    pub style: Option<ShotStyle<FrameRef>>,
 }
 
 /// `{"actor": "Isco1", "amount": 0.8, "lag": 5}`: the camera travels `amount` of what the actor
@@ -238,12 +254,33 @@ pub struct StagePropSpec {
     pub rain: Option<Rain<FrameRef>>,
     #[serde(default)]
     pub label: Option<Label<FrameRef>>,
+    /// A small animal, for a prop of kind `critter`.
+    #[serde(default)]
+    pub critter: Option<Critter<FrameRef>>,
+    /// How much its `sheet` parts give way to the air as it moves: `0` stiff, `1` a banknote.
+    #[serde(default)]
+    pub flex: f64,
+    /// A hand-made drawing, for a prop of kind `drawing`.
+    #[serde(default)]
+    pub drawing: Option<Drawing<FrameRef>>,
+    /// Like the `sketch` of an actor.
+    #[serde(default)]
+    pub sketch: Track<FrameRef>,
+    /// Like the `erase` of an actor.
+    #[serde(default)]
+    pub erase: Track<FrameRef>,
     #[serde(default)]
     pub lamp: Option<Lamp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PlanSpec {
+    /// Optional editor hint. The compiler never fetches a schema.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<u32>,
     pub source: String,
     #[serde(default)]
     pub output: Option<String>,
@@ -261,6 +298,10 @@ pub struct PlanSpec {
     pub sky_color: Option<String>,
     #[serde(default)]
     pub sky_strength: Option<f64>,
+    /// Crisp picture: 0 = the soft cinema look, 1 = short motion trails, hardly any lens blur and
+    /// nothing left over from earlier frames. Goes well with a render wider than 1920.
+    #[serde(default)]
+    pub sharp: f64,
     #[serde(default = "default_true")]
     pub motion_blur: bool,
     /// Fluid acting: bodies pass through their poses without stopping, with anticipation, weight and
@@ -294,6 +335,9 @@ pub struct PlanSpec {
     #[serde(default)]
     pub lights: HashMap<String, Vec<(FrameRef, LightKey)>>,
     pub shots: Vec<ShotSpec>,
+    /// Folders where drawings are looked for: that of the plan and that of the studio.
+    #[serde(skip)]
+    pub folders: Vec<std::path::PathBuf>,
 }
 
 // ---------- Resolved Scene Intermediate Representation (SceneIR) ----------
@@ -312,6 +356,8 @@ pub struct ResolvedProp {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedActor {
+    #[serde(default = "default_fps")]
+    pub fps: u32,
     pub name: String,
     pub kind: String,
     pub set: String,
@@ -341,6 +387,13 @@ pub struct ResolvedActor {
     /// Upper-body pose this person had when the previous shot ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carry: Option<ActorPose>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sketch: Track<u32>,
+    pub flat: Track<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hat: Track<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub erase: Track<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -354,6 +407,8 @@ pub struct ResolvedCameraKey {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedShot {
+    #[serde(default = "default_fps")]
+    pub fps: u32,
     pub name: String,
     pub set: String,
     pub start: u32,
@@ -366,6 +421,8 @@ pub struct ResolvedShot {
     /// Lens and roll glide through their keys.
     #[serde(default)]
     pub flow: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<ShotStyle<u32>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -418,6 +475,16 @@ pub struct ResolvedStageProp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<Label<u32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub critter: Option<Critter<u32>>,
+    #[serde(default, skip_serializing_if = "crate::motion::is_zero")]
+    pub flex: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawing: Option<Drawing<u32>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub erase: Track<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sketch: Track<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lamp: Option<Lamp>,
 }
 
@@ -448,6 +515,11 @@ impl ResolvedStageProp {
             glow: Vec::new(),
             rain: None,
             label: None,
+            critter: None,
+            flex: 0.0,
+            drawing: None,
+            sketch: Vec::new(),
+            erase: Vec::new(),
             lamp: None,
         }
     }
@@ -464,6 +536,9 @@ impl ResolvedStageProp {
             || self.follow.is_some()
             || self.rain.is_some()
             || self.label.is_some()
+            || self.critter.is_some()
+            || self.flex > 0.0
+            || self.drawing.is_some()
     }
 }
 
@@ -480,6 +555,8 @@ pub struct SceneIr {
     pub exposure: f64,
     pub sky_color: String,
     pub sky_strength: f64,
+    #[serde(default)]
+    pub sharp: f64,
     #[serde(default = "default_true")]
     pub motion_blur: bool,
     #[serde(default = "default_true")]
@@ -506,22 +583,92 @@ pub struct SceneIr {
     pub shots: Vec<ResolvedShot>,
 }
 
+/// Half-open interval on the authoring clock, with a matching delivery clock.
+#[derive(Debug, Clone, Copy)]
+pub struct RenderWindow {
+    pub first: u32,
+    pub last: u32,
+    pub rate: u32,
+}
+
+impl SceneIr {
+    pub fn render_window(&self, only: Option<[u32; 2]>) -> Result<RenderWindow> {
+        let [first, last] = only.unwrap_or([0, self.end]);
+        if first >= last || last > self.end {
+            bail!("Tramo inválido [{first}, {last}): se requiere 0 <= inicio < fin <= {}", self.end);
+        }
+        let rate = self.output_fps.unwrap_or(self.fps) / self.fps;
+        Ok(RenderWindow { first, last, rate })
+    }
+
+    pub fn cuts(&self) -> Vec<ShotCut> {
+        self.shots.iter().map(|s| ShotCut { name: s.name.clone(), start: s.start, end: s.end }).collect()
+    }
+}
+
+impl RenderWindow {
+    pub fn output_cuts(&self, cuts: &[ShotCut]) -> Vec<ShotCut> {
+        cuts.iter().filter_map(|c| {
+            let start = c.start.max(self.first);
+            let end = c.end.min(self.last);
+            (start < end).then(|| ShotCut {
+                name: c.name.clone(),
+                start: (start - self.first) * self.rate,
+                end: (end - self.first) * self.rate,
+            })
+        }).collect()
+    }
+}
+
 fn valid_slug(s: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9_-]+$").unwrap());
     re.is_match(s)
 }
 
+fn sketch_track(r: &TimeResolver, t: &Track<FrameRef>, who: &str, field: &str) -> Result<Track<u32>> {
+    if t.iter().any(|(_, v)| !(0.0..=1.0).contains(v)) {
+        bail!("'{who}': `{field}` va de 0 a 1");
+    }
+    resolve_track(r, t)
+}
+
 pub fn compile_plan(plan_path: &Path, episodes_root: &Path) -> Result<SceneIr> {
-    let spec: PlanSpec = serde_json::from_value(crate::presets::read_plan(plan_path)?)
+    compile_project(plan_path, episodes_root).map(|(ir, _)| ir)
+}
+
+/// Keep word anchors, captions and graphics on the same timeline. A self-contained
+/// plan takes precedence over an unrelated episode with the same name.
+pub fn compile_project(plan_path: &Path, episodes_root: &Path) -> Result<(SceneIr, std::path::PathBuf)> {
+    let raw = crate::paths::read_text_utf8_bom(plan_path)?;
+    compile_project_text(&raw, plan_path, episodes_root)
+}
+
+/// Validate exactly the candidate bytes an editor is about to save.
+pub fn compile_project_text(raw: &str, plan_path: &Path, episodes_root: &Path) -> Result<(SceneIr, std::path::PathBuf)> {
+    let mut value: serde_json::Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|e| anyhow::anyhow!("JSON inválido en {}: {e}", plan_path.display()))?;
+    if value.get("presets").is_some() {
+        value = crate::presets::expand(value, &crate::presets::folders(plan_path))?;
+    }
+    let mut spec: PlanSpec = serde_json::from_value(value)
         .map_err(|e| anyhow::anyhow!("Plan inválido en {}: {e}", plan_path.display()))?;
     let stem = plan_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("episodio");
-    let source_dir = episodes_root.join(&spec.source);
+    if !valid_slug(&spec.source) {
+        bail!("Nombre de fuente inválido: '{}'", spec.source);
+    }
+    let local = plan_path.parent().unwrap_or_else(|| Path::new("."));
+    let source_dir = if ["words.json", "three_props.json", "ayudas.json"].iter().any(|name| local.join(name).is_file()) {
+        local.to_path_buf()
+    } else {
+        episodes_root.join(&spec.source)
+    };
     let raw_words = load_words(&source_dir)?;
-    compile_plan_spec(&spec, stem, &raw_words)
+    spec.folders = plan_path.parent().into_iter().chain(episodes_root.parent()).map(Path::to_path_buf).collect();
+    Ok((compile_plan_spec(&spec, stem, &raw_words)?, source_dir))
 }
 
 pub fn compile_plan_spec(
@@ -529,6 +676,9 @@ pub fn compile_plan_spec(
     default_stem: &str,
     raw_words: &[crate::time::RawWordTiming],
 ) -> Result<SceneIr> {
+    if let Some(version) = spec.schema_version.filter(|v| *v != 1) {
+        bail!("schema_version {version} no es compatible. Esta versión del motor admite 1");
+    }
     let output = spec
         .output
         .clone()
@@ -545,7 +695,7 @@ pub fn compile_plan_spec(
     let end_i = resolver.resolve(&spec.end)?;
     let delivery = spec.output_fps.unwrap_or(spec.fps);
     if spec.fps == 0 || delivery == 0 || delivery % spec.fps != 0 || delivery > 240
-        || end_i as i64 * (delivery / spec.fps) as i64 > u32::MAX as i64
+        || end_i > (u32::MAX / (delivery / spec.fps)) as i64
     {
         bail!("output_fps debe ser múltiplo de fps, positivo y como máximo 240");
     }
@@ -629,6 +779,7 @@ pub fn compile_plan_spec(
             );
         }
         shots.push(ResolvedShot {
+            fps: spec.fps,
             name: name.clone(),
             set: set.clone(),
             start,
@@ -637,6 +788,7 @@ pub fn compile_plan_spec(
             camera: keys.clone(),
             shake: shake.clone(),
             flow: spec.flow > 0.0,
+            style: spec.shots[i].style.as_ref().map(|s| s.resolve(&resolver, name)).transpose()?,
         });
     }
 
@@ -742,6 +894,7 @@ pub fn compile_plan_spec(
         };
 
         actors.push(ResolvedActor {
+            fps: spec.fps,
             name: a.name.clone(),
             kind: a.kind.clone(),
             set: a.set.clone(),
@@ -761,6 +914,10 @@ pub fn compile_plan_spec(
             flow,
             who: a.who.clone().unwrap_or_else(|| a.name.clone()),
             carry: None,
+            sketch: sketch_track(&resolver, &a.sketch, &a.name, "sketch")?,
+            erase: resolve_track(&resolver, &a.erase)?,
+            flat: sketch_track(&resolver, &a.flat, &a.name, "flat")?,
+            hat: resolve_track(&resolver, &a.hat)?,
         });
     }
     crate::flow::carry_over_cuts(&mut actors);
@@ -771,6 +928,7 @@ pub fn compile_plan_spec(
     }
 
     let actor_names: Vec<String> = actors.iter().map(|a: &ResolvedActor| a.name.clone()).collect();
+    let folders: Vec<&Path> = spec.folders.iter().map(|f| f.as_path()).collect();
     let mut stage_props = Vec::with_capacity(spec.stage_props.len());
     for sp in &spec.stage_props {
         if !spec.sets.contains_key(&sp.set) {
@@ -814,6 +972,21 @@ pub fn compile_plan_spec(
         }
         if sp.label.is_some() && (sp.copies.is_some() || sp.physics.is_some() || sp.shatter.is_some() || !sp.swarm.is_empty()) {
             bail!("'{}': un letrero no admite `copies`, `physics`, `shatter` ni `swarm`", sp.name);
+        }
+        if (sp.kind == "critter") != sp.critter.is_some() {
+            bail!("'{}': `critter` y \"kind\": \"critter\" van siempre juntos", sp.name);
+        }
+        if sp.critter.is_some() && (sp.copies.is_some() || sp.physics.is_some() || sp.shatter.is_some() || !sp.swarm.is_empty()) {
+            bail!("'{}': un animal no admite `copies`, `physics`, `shatter` ni `swarm`", sp.name);
+        }
+        if !(0.0..=3.0).contains(&sp.flex) {
+            bail!("'{}': `flex` va de 0 a 3", sp.name);
+        }
+        if (sp.kind == "drawing") != sp.drawing.is_some() {
+            bail!("'{}': `drawing` y \"kind\": \"drawing\" van siempre juntos", sp.name);
+        }
+        if sp.drawing.is_some() && (sp.copies.is_some() || sp.physics.is_some() || sp.shatter.is_some() || !sp.swarm.is_empty()) {
+            bail!("'{}': un dibujo no admite `copies`, `physics`, `shatter` ni `swarm`", sp.name);
         }
         if let Some(l) = &sp.lamp {
             l.check(&sp.name)?;
@@ -864,6 +1037,11 @@ pub fn compile_plan_spec(
             glow: resolve_track(&resolver, &sp.glow)?,
             rain: sp.rain.as_ref().map(|p| p.resolve(&resolver, &sp.name)).transpose()?,
             label: sp.label.as_ref().map(|p| p.resolve(&resolver, &sp.name)).transpose()?,
+            critter: sp.critter.as_ref().map(|p| p.resolve(&resolver, &actor_names, &sp.name)).transpose()?,
+            flex: sp.flex,
+            drawing: sp.drawing.as_ref().map(|p| p.resolve(&resolver, &folders, &sp.name)).transpose()?,
+            sketch: sketch_track(&resolver, &sp.sketch, &sp.name, "sketch")?,
+            erase: resolve_track(&resolver, &sp.erase)?,
             lamp: sp.lamp.clone(),
         });
     }
@@ -929,6 +1107,7 @@ pub fn compile_plan_spec(
             .clone()
             .unwrap_or_else(|| "c3d6ff".to_string()),
         sky_strength: spec.sky_strength.unwrap_or(0.55),
+        sharp: spec.sharp.clamp(0.0, 1.0),
         motion_blur: spec.motion_blur,
         gi: spec.gi,
         volumetrics: spec.volumetrics,
@@ -949,6 +1128,43 @@ pub fn compile_plan_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playback_cues_must_be_ordered_and_fades_must_fit() {
+        let check = |v| compile(serde_json::json!({"models":{
+            "suelo":[{"shape":"glb","file":"a.glb","playback":v}]
+        }}));
+        assert!(check(serde_json::json!([{"clip":0},{"clip":"Run","at":30,"fade":5}])).is_ok());
+        for cues in [
+            serde_json::json!([{"clip":0,"at":1}]),
+            serde_json::json!([{"clip":0,"speed":0}]),
+            serde_json::json!([{"clip":0},{"clip":1,"at":5,"fade":10},{"clip":2,"at":10}]),
+            serde_json::json!([{"clip":0},{"clip":1,"at":0}])
+        ] {
+            assert!(check(cues).is_err());
+        }
+    }
+
+    #[test]
+    fn misspelled_plan_fields_are_not_ignored() {
+        let error = compile(serde_json::json!({"output_fsp":60})).unwrap_err();
+        assert!(error.to_string().contains("output_fsp"));
+    }
+
+    #[test]
+    fn render_windows_clip_and_rebase_metadata() {
+        let ir = compile(serde_json::json!({"fps":30,"output_fps":60})).unwrap();
+        let cuts: Vec<_> = (0..3).map(|i| ShotCut {
+            name: format!("P{i}"), start: i * 20, end: (i+1) * 20
+        }).collect();
+        let out = ir.render_window(Some([15,40])).unwrap().output_cuts(&cuts);
+        assert_eq!(out.iter().map(|c| (c.name.as_str(), c.start, c.end)).collect::<Vec<_>>(),
+            [("P0",0,10), ("P1",10,50)]);
+        assert_eq!(ir.render_window(None).unwrap().output_cuts(&cuts)[2].end, 120);
+        for r in [[10,10],[11,10],[60,61],[1,61]] {
+            assert!(ir.render_window(Some(r)).is_err());
+        }
+    }
 
     #[test]
     fn delivery_rate_keeps_the_story_clock() {
@@ -980,6 +1196,14 @@ mod tests {
     }
 
     #[test]
+    fn optional_schema_is_local_and_unknown_versions_and_typographical_errors_fail() {
+        compile(serde_json::json!({"$schema":"./plan.v1.schema.json","schema_version":1})).unwrap();
+        compile(serde_json::json!({})).unwrap();
+        assert!(compile(serde_json::json!({"schema_version":2})).unwrap_err().to_string().contains("schema_version"));
+        assert!(compile(serde_json::json!({"output_fsp":60})).unwrap_err().to_string().contains("output_fsp"));
+    }
+
+    #[test]
     fn motion_mistakes_are_reported_not_ignored() {
         let j = |v| compile(v).unwrap_err().to_string();
         let actor = |extra: serde_json::Value| {
@@ -1004,6 +1228,27 @@ mod tests {
             "grow":{"mode":"sprout","at":10}
         }))).unwrap();
         assert!(ok.stage_props[0].is_procedural());
+    }
+
+    #[test]
+    fn people_can_be_pressed_flat_and_rubbed_out() {
+        let with = |extra: serde_json::Value| {
+            let mut a = serde_json::json!({"name":"I","kind":"star_isco","set":"A"});
+            for (k, v) in extra.as_object().unwrap() { a[k] = v.clone(); }
+            compile(serde_json::json!({"actors":[a]}))
+        };
+        let ir = with(serde_json::json!({"flat":[[0,0],[9,1]],"erase":[[4,0],[9,1.8]]})).unwrap();
+        assert_eq!(ir.actors[0].flat, vec![(0, 0.0), (9, 1.0)]);
+        assert_eq!(ir.actors[0].erase, vec![(4, 0.0), (9, 1.8)]);
+        assert!(with(serde_json::json!({"flat":[[0,3]]})).is_err());
+        assert!(with(serde_json::json!({})).unwrap().actors[0].flat.is_empty());
+    }
+
+    #[test]
+    fn the_crisp_picture_is_only_for_plans_that_ask() {
+        assert_eq!(compile(serde_json::json!({})).unwrap().sharp, 0.0);
+        assert_eq!(compile(serde_json::json!({"sharp":1})).unwrap().sharp, 1.0);
+        assert_eq!(compile(serde_json::json!({"sharp":7})).unwrap().sharp, 1.0);
     }
 
     #[test]

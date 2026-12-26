@@ -1,3 +1,7 @@
+mod edit_cmd;
+mod camera_edit;
+mod validation;
+mod doctor;
 mod mcp;
 mod vivo;
 mod produccion;
@@ -8,7 +12,7 @@ use xrust3d_audio::render_audio_plan;
 use xrust3d_blender::{find_blender, run_blender_render, BlenderRenderConfig, RenderFrames};
 use xrust3d_core::paths::read_text_utf8_bom;
 use xrust3d_core::{
-    audit_overlay_face_clearance, audit_scene_coherence, compile_plan, compile_track, load_words,
+    audit_overlay_face_clearance, audit_scene_coherence, compile_plan, compile_project, compile_track, load_words,
     prepare_words, AnchorTrackFile, CompiledTrack, ShotCut, StudioPaths, WordTiming,
 };
 use xrust3d_qa::{
@@ -43,7 +47,9 @@ struct Cli {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
-enum EncoderArg {
+pub(crate) enum EncoderArg {
+    /// Prueba NVENC y usa x264 si no se puede inicializar.
+    Auto,
     Nvenc,
     X264,
 }
@@ -51,6 +57,7 @@ enum EncoderArg {
 impl From<EncoderArg> for VideoEncoder {
     fn from(value: EncoderArg) -> Self {
         match value {
+            EncoderArg::Auto => VideoEncoder::Auto,
             EncoderArg::Nvenc => VideoEncoder::Nvenc,
             EncoderArg::X264 => VideoEncoder::X264,
         }
@@ -62,6 +69,12 @@ enum Commands {
     /// Muestra información de GPU y los 8 subsistemas cinematográficos V38 activos de xRust3D
     Info,
 
+    /// Comprueba la GPU, FFmpeg, FFprobe y los codificadores con una imagen real.
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Lista los efectos listos para usar en un plan (fuego, trueno, lluvia…) o explica uno
     Presets {
         /// Nombre del efecto. Sin él, los lista todos.
@@ -69,6 +82,33 @@ enum Commands {
     },
     /// Inicia el servidor MCP nativo (JSON-RPC 2.0 sobre stdio) para usar xRust3D desde asistentes IA
     Mcp,
+
+    /// Inspecciona videos/imágenes (resolución, FPS, silencios de voz y hojas de contacto JPEG para IA)
+    Inspect {
+        /// Archivo multimedia o carpeta de videos/fotos
+        path: PathBuf,
+        /// Analiza segmentos de voz y silencios muertos en la pista de audio
+        #[arg(long)]
+        silences: bool,
+        /// Umbral dB para voz (por defecto -34.0)
+        #[arg(long, default_value_t = -34.0)]
+        silence_db: f64,
+        /// Duración mínima de silencio en segundos (por defecto 0.45)
+        #[arg(long, default_value_t = 0.45)]
+        min_silence: f64,
+        /// Carpeta donde guardar hojas de contacto JPEG con marcas de tiempo
+        #[arg(long)]
+        sheets: Option<PathBuf>,
+        /// Salida estructurada en JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Editor de video NLE acelerado por GPU (timeline multipista, LUTs .cube, transiciones, subtítulos y audio broadcast)
+    Edit {
+        #[command(subcommand)]
+        command: edit_cmd::EditCommand,
+    },
 
     /// Reconstruye locución, tiempos y escena en la caché desde las tomas de produccion.json.
     Preparar {
@@ -155,6 +195,8 @@ enum Commands {
         refresh_cast: bool,
         #[arg(long, value_enum, default_value_t = BackendArg::Rust)]
         backend: BackendArg,
+        #[arg(long, value_enum, default_value_t = EncoderArg::Auto)]
+        encoder: EncoderArg,
         #[arg(long)]
         blender: Option<PathBuf>,
     },
@@ -178,7 +220,16 @@ enum Commands {
         no_graficos: bool,
         #[arg(long)]
         skip_validate: bool,
-        #[arg(long, value_enum, default_value_t = EncoderArg::Nvenc)]
+        /// Solo un tramo sin audio. --tramo 300 450 incluye 300 y termina antes de 450.
+        #[arg(long, num_args = 2)]
+        tramo: Option<Vec<u32>>,
+        /// Renderiza un plano por su nombre exacto, sin audio.
+        #[arg(long, conflicts_with = "tramo")]
+        plano: Option<String>,
+        /// Compilación rápida de shaders para iterar en previsualizaciones.
+        #[arg(long)]
+        rapido: bool,
+        #[arg(long, value_enum, default_value_t = EncoderArg::Auto)]
         encoder: EncoderArg,
     },
 
@@ -214,17 +265,20 @@ enum Commands {
         no_subs: bool,
         #[arg(long)]
         no_graficos: bool,
-        #[arg(long, value_enum, default_value_t = EncoderArg::Nvenc)]
+        #[arg(long, value_enum, default_value_t = EncoderArg::Auto)]
         encoder: EncoderArg,
         #[arg(long, default_value_t = 24)]
         batch: usize,
     },
 
-    /// Abre el episodio en el navegador y lo actualiza al guardar: línea de tiempo, sonido y cámara libre
+    /// Abre el episodio 3D o proyecto `edit.json` en el navegador y lo actualiza al guardar
     Vivo {
-        episode: String,
+        episode: Option<String>,
         #[arg(long)]
         plan: Option<PathBuf>,
+        /// Proyecto NLE `edit.json` para vista previa interactiva en vivo
+        #[arg(long)]
+        edit: Option<PathBuf>,
         #[arg(long)]
         audio: Option<PathBuf>,
         #[arg(long)]
@@ -293,7 +347,7 @@ enum Commands {
         no_subs: bool,
         #[arg(long)]
         no_graficos: bool,
-        #[arg(long, value_enum, default_value_t = EncoderArg::Nvenc)]
+        #[arg(long, value_enum, default_value_t = EncoderArg::Auto)]
         encoder: EncoderArg,
         #[arg(long)]
         compare: bool,
@@ -328,13 +382,63 @@ fn cmd_presets(nombre: Option<&str>, near: &Path) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Commands::Doctor { json } = &cli.command {
+        return doctor::run(*json);
+    }
     if let Commands::Presets { nombre } = &cli.command {
         return cmd_presets(nombre.as_deref(), &std::env::current_dir()?.join("plan.json"));
     }
+    if let Commands::Inspect {
+        path,
+        silences,
+        silence_db,
+        min_silence,
+        sheets,
+        json,
+    } = &cli.command
+    {
+        return edit_cmd::run_inspect(
+            path,
+            *silences,
+            *silence_db,
+            *min_silence,
+            sheets.as_deref(),
+            *json,
+        );
+    }
+    let paths_opt = StudioPaths::discover(cli.root.as_deref()).ok();
+    if let Commands::Edit { command } = cli.command {
+        return edit_cmd::run_edit(command, paths_opt.as_ref());
+    }
+    if let Commands::Vivo {
+        episode,
+        edit,
+        width,
+        puerto,
+        no_abrir,
+        ..
+    } = &cli.command
+    {
+        let edit_target = edit.clone().or_else(|| {
+            episode
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "json"))
+        });
+        if let Some(edit_json) = edit_target {
+            return vivo::run_edit(
+                &edit_json,
+                paths_opt.as_ref().map(|p| p.root.as_path()),
+                *width,
+                *puerto,
+                !*no_abrir,
+            );
+        }
+    }
     let paths = match StudioPaths::discover(cli.root.as_deref()) {
         Ok(p) => p,
-        // These two only look at the machine or at a finished video: any folder will do.
-        Err(_) if matches!(cli.command, Commands::Info | Commands::Qa { .. }) => StudioPaths::discover(Some(&std::env::current_dir()?))?,
+        // These only look at the machine, an MCP host, or a finished video: any folder will do.
+        Err(_) if matches!(cli.command, Commands::Info | Commands::Qa { .. } | Commands::Mcp) => StudioPaths::discover(Some(&std::env::current_dir()?))?,
         Err(e) => return Err(e),
     };
 
@@ -356,10 +460,13 @@ fn main() -> Result<()> {
             println!("    7. Physics & Instancing       : Rapier3D rigid bodies, Voronoi fracture, 60 Hz springs, GPU batching/LOD");
             println!("    8. 2D Vector & Video Output   : In-memory resvg SVG overlays + direct FFmpeg NVENC/x264 MP4 pipe");
             println!("    9. Live Preview & MCP         : `xrust3d vivo` hot-reload viewport + native JSON-RPC 2.0 `xrust3d mcp`");
+            println!("   10. GPU Video Editor (NLE)     : `xrust3d edit` + `xrust3d inspect` (timeline, .cube LUTs, GPU transitions, broadcast audio)");
             println!("==============================================================");
             Ok(())
         }
-        Commands::Presets { .. } => unreachable!("se atiende sin estudio"),
+        Commands::Doctor { .. } | Commands::Presets { .. } | Commands::Inspect { .. } | Commands::Edit { .. } => {
+            unreachable!("atendido antes de exigir estudio")
+        }
         Commands::Mcp => mcp::run_stdio_server(&paths),
         Commands::Preparar { episode, remix, aplicar } =>
             produccion::preparar(&paths, &episode, remix, aplicar),
@@ -383,7 +490,7 @@ fn main() -> Result<()> {
             for n in &r.notes {
                 println!("{:7.2}s  {:<17} {:<18} {}", n.frame as f32 / ir.fps as f32, n.kind, n.shot, n.text);
             }
-            println!("[FLUIDEZ] {} planos de {:.1} s | {:.0} % abre en movimiento | energía {:.1} | {} avisos", r.shots, r.shot_secs, r.open_moving * 100.0, r.energy, r.notes.len());
+            println!("[FLUIDEZ] {} planos de {:.1} s | {:.0} % abre en movimiento | energía {:.1} | {:.1} novedades por segundo | {} estilos | {} encuadres | {} avisos", r.shots, r.shot_secs, r.open_moving * 100.0, r.energy, r.news, r.styles, r.framings, r.notes.len());
             Ok(())
         }
         Commands::Validate {
@@ -410,6 +517,7 @@ fn main() -> Result<()> {
             save,
             refresh_cast,
             backend,
+            encoder,
             blender,
         } => cmd_render3d(
             &paths,
@@ -424,6 +532,7 @@ fn main() -> Result<()> {
             save,
             refresh_cast,
             backend,
+            encoder.into(),
             blender.as_deref(),
         ),
 
@@ -437,6 +546,9 @@ fn main() -> Result<()> {
             no_subs,
             no_graficos,
             skip_validate,
+            tramo,
+            plano,
+            rapido,
             encoder,
         } => cmd_produce(
             &paths,
@@ -449,6 +561,9 @@ fn main() -> Result<()> {
             !no_subs,
             !no_graficos,
             skip_validate,
+            tramo.map(|t| [t[0], t[1]]),
+            plano.as_deref(),
+            rapido,
             encoder.into(),
         ),
 
@@ -486,10 +601,13 @@ fn main() -> Result<()> {
             batch,
         ),
 
-        Commands::Vivo { episode, plan, audio, width, puerto, no_abrir } => vivo::run(
-            &paths,
-            vivo::Options { episode: &episode, plan: plan.as_deref(), audio: audio.as_deref(), width, port: puerto, open: !no_abrir },
-        ),
+        Commands::Vivo { episode, plan, edit: _, audio, width, puerto, no_abrir } => {
+            let ep = episode.context("Indica un episodio o usa `--edit <edit.json>`")?;
+            vivo::run(
+                &paths,
+                vivo::Options { episode: &ep, plan: plan.as_deref(), audio: audio.as_deref(), width, port: puerto, open: !no_abrir },
+            )
+        }
 
         Commands::Preview {
             episode,
@@ -785,12 +903,14 @@ fn cmd_sync(
 fn cmd_init(paths: &StudioPaths, episode: &str, portrait: bool, duration_secs: u32) -> Result<()> {
     let ep_dir = paths.episode_source(episode);
     std::fs::create_dir_all(&ep_dir)?;
-    let end = duration_secs.max(2) * 30;
+    let end = duration_secs.max(2).checked_mul(30).context("Duración demasiado larga")?;
     let mid = end / 2;
     let q1 = (end / 4).max(8);
     let q3 = (mid + (end - mid) / 2).min(end - 4);
 
     let plan = serde_json::json!({
+        "$schema": "./plan.v1.schema.json",
+        "schema_version": 1,
         "source": episode,
         "output": format!("{episode}_vnext"),
         "portrait": portrait,
@@ -887,6 +1007,10 @@ fn cmd_init(paths: &StudioPaths, episode: &str, portrait: bool, duration_secs: u
         "music_drops": []
     });
 
+    let schema = ep_dir.join("plan.v1.schema.json");
+    if !schema.exists() {
+        std::fs::write(schema, include_bytes!("../schema/plan.v1.schema.json"))?;
+    }
     std::fs::write(ep_dir.join("plan.json"), serde_json::to_string_pretty(&plan)?)?;
     std::fs::write(ep_dir.join("words.json"), serde_json::to_string_pretty(&words)?)?;
     std::fs::write(ep_dir.join("ayudas.json"), serde_json::to_string_pretty(&ayudas)?)?;
@@ -908,40 +1032,35 @@ fn cmd_validate(
         .map(PathBuf::from)
         .unwrap_or_else(|| source_dir.join("plan.json"));
 
-    let mut length = explicit_length;
-    let mut is_portrait = portrait;
-    let mut fps = 30;
-
-    if plan_path.is_file() {
-        let ir = compile_plan(&plan_path, &paths.episodes)?;
-        length = Some(ir.end);
-        fps = ir.fps;
-        is_portrait = portrait || ir.portrait;
-        println!(
-            "[OK] Plan 3D válido: {} ({}f, {} sets, {} actores, {} planos)",
-            ir.output,
-            ir.end,
-            ir.stages.len(),
-            ir.actors.len(),
-            ir.shots.len()
-        );
-        xrust3d_render3d::check_scene(&ir, paths)?;
-        let coh = audit_scene_coherence(&ir);
-        for iss in &coh.issues {
-            println!("  [{}] {} @ f{}: {}", iss.severity, iss.gate, iss.frame, iss.message);
+    if explicit_plan.is_some() || plan_path.is_file() {
+        let audit = validation::inspect(paths, &plan_path, portrait, explicit_frames)?;
+        let ir = &audit.scene;
+        println!("[OK] Plan 3D válido: {} ({}f, {} sets, {} actores, {} planos)",
+            ir.output, ir.end, ir.stages.len(), ir.actors.len(), ir.shots.len());
+        println!("[INFO] Recursos de episodio en {}", audit.source_dir.display());
+        println!("[OK] Palabras válidas: {} tokens en {}f", audit.words, ir.end);
+        if let Some((count, [w, h])) = audit.graphics {
+            println!("[OK] Ayudas 2D válidas: {count} eventos sobre canvas {w}x{h}");
+        } else {
+            println!("[INFO] Sin ayudas.json en {}", audit.source_dir.display());
         }
-        if coh.has_errors() {
-            bail!(
-                "Coherencia 3D falló con {} errores críticos (corrige colisiones/encuadres antes de renderizar)",
-                coh.errors().count()
-            );
+        if let Some(sync) = audit.sync {
+            println!("[{}] Sincronía audio↔subtítulos: {:.1}% palabras con voz activa ({} silenciosas / {})",
+                if sync.passed { "OK" } else { "WARN" },
+                sync.voiced_words_pct, sync.silent_words, sync.words_checked);
         }
-        println!(
-            "[OK] Coherencia 3D: 0 errores críticos, {} avisos",
-            coh.warnings().count()
-        );
+        for issue in &audit.report.issues {
+            println!("  [{}] {} @ f{}: {}", issue.severity, issue.gate, issue.frame, issue.message);
+        }
+        if audit.report.has_errors() {
+            bail!("Coherencia 3D falló con {} errores críticos", audit.report.errors().count());
+        }
+        println!("[OK] Coherencia 3D: 0 errores críticos, {} avisos", audit.report.warnings().count());
+        return Ok(());
     }
 
+    // Legacy frame-only projects have no scene to project.
+    let (length, is_portrait, fps) = (explicit_length, portrait, 30);
     let (w, h) = resolve_dimensions(None, is_portrait, false)?;
     let frames_dir = resolve_frames_dir(paths, episode, explicit_frames, w);
     let len = infer_length(&frames_dir, length)?;
@@ -1037,13 +1156,15 @@ fn cmd_render3d(
     save: bool,
     refresh_cast: bool,
     backend: BackendArg,
+    encoder: VideoEncoder,
     blender: Option<&Path>,
 ) -> Result<()> {
     let source_dir = paths.episode_source(episode);
     let plan_path = explicit_plan
         .map(PathBuf::from)
         .unwrap_or_else(|| source_dir.join("plan.json"));
-    let ir = compile_plan(&plan_path, &paths.episodes)?;
+    let (ir, source_dir) = compile_project(&plan_path, &paths.episodes)?;
+    let board = board || frames == Some("board");
     let is_portrait = portrait || ir.portrait;
     let (w, h) = resolve_dimensions(width, is_portrait, board)?;
     let s = samples.unwrap_or(if board { 3 } else { 6 });
@@ -1052,7 +1173,19 @@ fn cmd_render3d(
     let out_dir = paths.episode_work(episode).join(format!("{tag}_{w}"));
 
     if backend == BackendArg::Rust {
-        let mut eng = if board || frames.is_some() { Render3dEngine::quick(paths, w, h)? } else { Render3dEngine::new(paths, w, h)? };
+        let selection = if board { RenderFrames::Board } else { RenderFrames::parse(frames.unwrap_or("all"))? };
+        let selected = match selection {
+            RenderFrames::List(list) => list,
+            RenderFrames::Range(start, end) => {
+                if end >= ir.end { bail!("Fotograma {end} fuera del plan de {} fotogramas", ir.end); }
+                (start..=end).collect()
+            }
+            _ => Vec::new(),
+        };
+        if let Some(f) = selected.iter().find(|&&f| f >= ir.end) {
+            bail!("Fotograma {f} fuera del plan de {} fotogramas", ir.end);
+        }
+        let mut eng = if board || !selected.is_empty() { Render3dEngine::quick(paths, w, h)? } else { Render3dEngine::new(paths, w, h)? };
         if board {
             let board_jpg = paths.episode_work(episode).join("board_rust.jpg");
             let (n, secs) = eng.render_board(&ir, &out_dir, &board_jpg)?;
@@ -1064,13 +1197,10 @@ fn cmd_render3d(
             );
             return Ok(());
         }
-        if let Some(spec) = frames {
-            if let Ok(f_single) = spec.trim().parse::<u32>() {
-                let png_out = out_dir.join(format!("f{f_single:04}_rust.png"));
-                let ms = eng.render_single_frame_png(&ir, f_single, &png_out, None, &[], false)?;
-                println!("[OK] Cuadro 3D Rust f{f_single} -> {} ({ms:.1} ms)", png_out.display());
-                return Ok(());
-            }
+        if !selected.is_empty() {
+            let ms = eng.render_selected_pngs(&ir, &selected, &out_dir)?;
+            println!("[OK] {} cuadros 3D Rust en {} ({ms:.1} ms)", selected.len(), out_dir.display());
+            return Ok(());
         }
         let out_mp4 = paths.media.join(format!("{}_rust3d.mp4", ir.output));
         let wav = paths.mix_wav(&ir.source);
@@ -1080,7 +1210,7 @@ fn cmd_render3d(
             &source_dir,
             wav.is_file().then_some(wav.as_path()),
             &out_mp4,
-            VideoEncoder::Nvenc,
+            encoder,
             true,
             true,
         )?;
@@ -1141,13 +1271,24 @@ fn cmd_produce(
     show_subs: bool,
     show_graphics: bool,
     skip_validate: bool,
+    only: Option<[u32; 2]>,
+    shot: Option<&str>,
+    quick: bool,
     encoder: VideoEncoder,
 ) -> Result<()> {
     let source_dir = paths.episode_source(episode);
     let plan_path = explicit_plan
         .map(PathBuf::from)
         .unwrap_or_else(|| source_dir.join("plan.json"));
-    let ir = compile_plan(&plan_path, &paths.episodes)?;
+    let (ir, source_dir) = compile_project(&plan_path, &paths.episodes)?;
+
+    let only = if let Some(name) = shot {
+        let mut matches = ir.shots.iter().filter(|s| s.name == name);
+        let s = matches.next().with_context(|| format!("No existe el plano '{name}'"))?;
+        if matches.next().is_some() { bail!("Hay varios planos '{name}'. Usa --tramo."); }
+        Some([s.start, s.end])
+    } else { only };
+    let window = ir.render_window(only)?;
 
     if !skip_validate {
         let coh = audit_scene_coherence(&ir);
@@ -1164,23 +1305,33 @@ fn cmd_produce(
 
     let is_portrait = portrait || ir.portrait;
     let (w, h) = resolve_dimensions(width, is_portrait, false)?;
-    let work_dir = paths.episode_work(episode).join(format!("rust_{w}"));
+    let work_dir = paths.episode_work(episode).join(match only {
+        None => format!("rust_{w}"),
+        Some([a,b]) => format!("rust_{w}_tramo_{a}_{b}"),
+    });
     let audio_wav = explicit_audio
         .map(PathBuf::from)
         .unwrap_or_else(|| paths.mix_wav(&ir.source));
-    if !audio_wav.is_file() && (explicit_audio.is_some() || source_dir.join("produccion.json").is_file()) {
+    if only.is_none() && !audio_wav.is_file() && (explicit_audio.is_some() || source_dir.join("produccion.json").is_file()) {
         bail!("Falta el audio {}. Usa preparar --remix y selecciona la mezcla con --audio.", audio_wav.display());
     }
     let out_mp4 = explicit_out
         .map(PathBuf::from)
-        .unwrap_or_else(|| paths.media.join(format!("{}.mp4", ir.output)));
+        .unwrap_or_else(|| paths.media.join(match only {
+            None => format!("{}.mp4", ir.output),
+            Some(_) => format!("{}_tramo_{}_{}.mp4", ir.output, window.first, window.last),
+        }));
 
-    let mut eng = Render3dEngine::new(paths, w, h)?;
+    let mut eng = if quick { Render3dEngine::quick(paths, w, h)? } else { Render3dEngine::new(paths, w, h)? };
+    eng.only = only;
+    if only.is_some() {
+        println!("[INFO] Metadatos del tramo en {}", work_dir.display());
+    }
     let (n, secs, bytes) = eng.stream_render_and_compose(
         &ir,
         &work_dir,
         &source_dir,
-        audio_wav.is_file().then_some(audio_wav.as_path()),
+        (only.is_none() && audio_wav.is_file()).then_some(audio_wav.as_path()),
         &out_mp4,
         encoder,
         show_subs,
@@ -1543,6 +1694,9 @@ fn cmd_build(
                 show_subs,
                 show_graphics,
                 false,
+                None,
+                None,
+                false,
                 encoder,
             )?;
             let (w, _) = resolve_dimensions(width, is_portrait, false)?;
@@ -1565,6 +1719,7 @@ fn cmd_build(
             save,
             false,
             BackendArg::Blender,
+            encoder,
             blender,
         )?;
     }
@@ -1616,6 +1771,10 @@ mod tests {
         for portrait in [false, true] {
             let paths = StudioPaths::discover(Some(&root)).unwrap();
             cmd_init(&paths, "nuevo", portrait, 4).unwrap();
+            let schema: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(paths.episode_source("nuevo").join("plan.v1.schema.json")).unwrap()
+            ).unwrap();
+            assert_eq!(schema["properties"]["schema_version"]["const"], 1);
             let ir = compile_plan(&paths.episode_source("nuevo").join("plan.json"), &paths.episodes).unwrap();
             for st in &ir.stages {
                 xrust3d_render3d::worlds::build_stage(&st.name, Default::default(), &st.components, &ir.sky_color, 1.0, &paths.public_assets, &mut Vec::new(), &ir.models).unwrap();

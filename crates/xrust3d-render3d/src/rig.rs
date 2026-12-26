@@ -399,7 +399,7 @@ fn gait(spec: &ResolvedActor, frame: f32, shot_start: f32, yaw: f32, size: f32) 
         return None;
     }
     let at = |f: f32| Vec3::from(eval_spline_vec3(&pts, f, [0.0; 3])).truncate();
-    let unit_speed = |d: Vec2, frames: f32| d.length() * 30.0 / frames / size;
+    let unit_speed = |d: Vec2, frames: f32| d.length() * spec.fps as f32 / frames / size;
     let run_of = |v: f32| smootherstep((v - 1.8) / 2.4);
     let block = crate::unido::wants(spec) == Joints::Block;
 

@@ -17,13 +17,19 @@ Ejemplo completo: [`examples/motor_vivo/plan.json`](../examples/motor_vivo/plan.
 
 Abre el episodio en el navegador de este equipo, con el motor de verdad, voz, subtítulos y gráficos. Al guardar `plan.json`, `ayudas.json`, `words.json` o un modelo, la imagen se actualiza sola en el mismo momento del video. Si el plan tiene un error lo dice y deja puesta la última versión buena.
 
+Cuando haya avisos, abre **Revisar**. La lista muestra primero los errores de coherencia y después las recomendaciones de continuidad y ritmo de `fluidez`. Elige una fila para pausar y saltar al fotograma señalado. Pulsa Esc para ocultar el mensaje. La revisión se actualiza al recargar el plan.
+
 - Espacio reproduce y pausa. Flechas izquierda y derecha: una imagen (con Mayús, un segundo). Arriba y abajo: cambiar de plano.
 - Arrastrar la imagen gira la cámara, la rueda acerca y el clic derecho mueve. **Copiar cámara** copia una clave `[cuadro, ojo, destino, lente, giro]` lista para pegar en `camera`.
+- Los rombos marcan las claves de cámara. Pulsa uno o usa las flechas de la fila de cámara para ir a la clave anterior o siguiente.
+- Pulsa **Ajustar cámara**, elige una focal y encuadra. **Guardar clave** escribe en el plan abierto. Si ya hay una clave en ese instante, **Actualizar clave** conserva la referencia de tiempo y el giro. Los planos con seguimiento automático (`track`) requieren editar la cámara base en el JSON.
+- **Deshacer** y **Rehacer** guardan hasta 24 cambios de esta sesión. El historial se reinicia al detectar una modificación externa del plan. Si quieres experimentar sin cambiar el original, abre una copia.
 - Opciones: `--width` (540 en vertical, 960 en horizontal), `--plan`, `--audio`, `--puerto`, `--no-abrir`. Se cierra con Ctrl+C.
 - Muestra una sola toma por imagen: el desenfoque de movimiento solo aparece en el video final. Con cámara libre no se dibujan textos ni gráficos.
 
-Unidades: metros, grados y fotogramas de plan (30 por segundo). Z es arriba; con `yaw: 0` el personaje mira hacia -Y.
-Un campo mal escrito, un objeto o un escenario que no existe detienen `validate` con un mensaje claro.
+Los planes usan metros, grados y fotogramas. `fps` fija el reloj del plan (30 por defecto) y `output_fps` la frecuencia de entrega, un múltiplo entero de `fps` hasta 240. Para exportar a 60 fps manteniendo las claves y los subtítulos existentes de un plan a 30, usa `"fps": 30, "output_fps": 60`. Z es arriba. Con `yaw: 0` el personaje mira hacia -Y.
+
+La CLI y MCP validan las claves, los modelos, las palabras y las ayudas con las anclas calculadas desde el plan. Si la carpeta del plan contiene `words.json`, `three_props.json` o `ayudas.json`, esa carpeta aporta las pistas de texto y gráficos. En otro caso se usa `episodes/<source>`. Un campo desconocido en la raíz interrumpe la compilación.
 
 ## 1. Personaje articulado
 
@@ -139,6 +145,17 @@ Con más de 600 copias, las lejanas se dibujan con menos detalle y no se dibuja 
 `to` es un punto `[x, y, z]` o una parte de un personaje: `root`, `torso`, `head`, `palmL`, `palmR`, `hands`.
 `burst` los hace estallar hacia fuera. Con `absorb` desaparecen al llegar.
 
+`flutter` es para papel: cada copia baja balanceándose, se posa y se queda. `radius` es el ancho del montón y `arc` su altura. Con `stagger` en `copies` caen una tras otra; antes de su turno no se ven. Listo para usar: preset `billetes`.
+
+### Hojas que se doblan (`sheet`, `flex`)
+
+```json
+"models": {"billete": [{"shape": "sheet", "size": [0.34, 0.15, 0.004], "file": "assets/hojas/billete.svg"}]}
+```
+
+- **`sheet`**: hoja fina con un dibujo `.svg` o `.png` por las dos caras. `curl` la enrosca, en grados. Sirve para billetes, cartas, periódicos, carteles y banderas.
+- **`"flex": 1`** en el objeto (0 a 3): se dobla y ondea según se mueve, y se queda quieto al parar.
+
 ## 6. Física real
 
 ```json
@@ -169,6 +186,7 @@ Con `"reverse": true` los trozos vuelan y lo montan. Para romper y después reco
 - **`tint`**: color que multiplica al objeto en el tiempo, `[[0, "ffffff"], [40, "3a3f55"]]`. **`glow`**: brillo en el tiempo.
 - **`lights`** (en la raíz del plan): luz de cada escenario en el tiempo, `{"Plaza": [[0, {"storm": 0}], [60, {"storm": 1, "exposure": -0.5}]]}`. Admite `sky`, `sky_strength`, `ground`, `sun`, `sun_energy`, `sun_dir`, `exposure`, `storm` y `haze` (neblina clara de lo lejano: 1 = la de siempre, 0 = aire limpio; en calles largas usar 0–0.2 o el fondo se ve lavado) `clouds` (nubes blancas con volumen, de 0 a 1; sin él, el cielo de siempre), `cloud_sea` (altura en metros de un mar de nubes debajo de la escena; negativa) y `cinema` (noche realista con estrellas, bruma de luna y color de cine: 0 = aspecto del estudio, 1 = completa; hay que pedirla, entra poco a poco entre claves y de día no hace nada). Un relámpago son tres o cuatro claves seguidas de `exposure`.
 - **`fog_bank`** (clave de `lights`): pared de neblina con cuerpo, `[y donde empieza, altura, espesor]`. Tapa lo que hay detrás, se traga lo que entra y la cámara puede meterse en ella. Espesor `1` esconde un bote en unos 15 m; `0` la quita. Lista para usar: preset `bruma`.
+- **`soft`** (clave de `lights`, 0 a 1): luz grande y cálida, con sombras que se ven y tienen el borde blando. Sin él, la luz de siempre. Pide suelo claro y una paleta de pocos colores. Lista para usar: preset `luz_suave`.
 - **`shadow_reach`** (clave de `lights`, de 40 a 400 metros): sombras del sol o la luna hasta esa distancia. Sin él solo hay sombra cerca de los personajes. Para calles, ciudades y bosques, `160`.
 - **`lamp`** (en un objeto): luz que lleva él y cada una de sus copias, `{"color": "ffc983", "energy": 3.4, "range": 13, "at": [0, 0, 3.75]}`. `at` es el sitio de la bombilla dentro del objeto. Las seis más cercanas a la cámara dan sombra (`"shadows": false` lo quita) y se iluminan hasta 256 a la vez. `lamps` en `lights` las sube, baja o apaga: `0` de día, `1` de noche.
   Ejemplo: [`examples/ciudad_viva/plan.json`](../examples/ciudad_viva/plan.json), 13 262 objetos de día y de noche.
@@ -202,6 +220,19 @@ Las llamas nacen del cuerpo en su postura real y se quedan atrás cuando corre. 
 - `prefix`, `suffix`, `decimals`, `height` (alto de la letra en metros), `color`, `edge` (borde), `glow`.
 - Da un saltito al cambiar (`"pop": false` lo quita) y mira siempre a la cámara (`"billboard": false` lo deja fijo, para un cartel de pared).
 - Admite `follow`, `tint`, `grow`, `vanish` y `poses`. No admite emojis.
+- **`"style": "flap"`**: tablero de estación. Cada letra gira tarjeta a tarjeta hasta la siguiente. `cells` es el número de casillas y `edge` el color de la tarjeta. Solo letras, números y signos.
+
+### Mascotas (`critter`)
+
+```json
+{"name": "Perro", "kind": "critter", "set": "Plaza", "loc": [-4, 0, 0],
+ "poses": [[0, {"loc": [-4, 0, 0]}], [60, {"loc": [1, 0, 0]}]],
+ "critter": {"species": "dog", "collar": "3f7fe0", "acts": [[0, "stand"], [66, "sit"], [80, "happy"]], "look": [[60, "Isco.head"]]}}
+```
+
+- Camina o galopa solo según la velocidad de `poses` y mira hacia donde va. Orejas, cola y lengua se mueven por inercia; parpadea.
+- **`species`**: `dog` o `cat`. **`acts`**: `stand`, `sit`, `lie`, `sleep`, `happy`, `love`, `sad`, `alert`, `sniff`, `shake`, `jump`, `beg`. **`look`**: un punto, `"Actor.head"` o `"ahead"`.
+- Colores: `coat` (pelo), `patch` (orejas y manchas), `light` (hocico y patas), `collar`.
 
 ### Personajes secundarios (`vecino`)
 
@@ -212,13 +243,19 @@ Las llamas nacen del cuerpo en su postura real y se quedan atrás cuando corre. 
 
 `"opts": {"crowd_pack": true}` en los dos personajes permite que se abracen o se sienten juntos sin que `validate` proteste.
 
+### El gorro que salta (`hat`)
+
+`"hat": [[60, 0], [64, 0.4], [67, 0.37], [73, 0]]` en un personaje con gorro o gorra: metros que se separa de la cabeza. Para sustos.
+
 ### Relieve en los modelos de Bob
 
 Si el nombre del material empieza por `teja`, `tabla`, `estuco`, `piedra`, `adoquin`, `follaje`, `tela`, `cristal`, `baldosa`, `nieve` o `piel`, el motor le pone su propia superficie y conserva el color. No se aplica si el `.glb` ya trae textura.
 
 ### Subtítulos más grandes
 
-En `ayudas.json`, `"caption": {"style": "cinema", "y": 1400, "scale": 1.25}`. `scale` agranda el texto y solo funciona con `cinema`.
+En `ayudas.json`, `"caption": {"style": "cinema", "y": 1400, "scale": 1.25}`. `scale` agranda el texto y solo funciona con `cinema` y `frase`.
+
+`"style": "frase"` enseña de dos a cuatro palabras a la vez en vez de una. No cruza un punto ni un silencio, y cada palabra sale con su color de `colors` (la clave va en minúsculas y sin signos).
 
 ## 9. Fluidez y continuidad (`flow`)
 
@@ -254,6 +291,114 @@ El motor suaviza; el ritmo lo pone la dirección. Medido en un Short de referenc
 3. Que siempre haya dos o tres vecinos ocupados al fondo.
 4. Un objeto que viaja de mano en mano une los planos mejor que cualquier transición.
 
-## 10. Lo que todavía no hace
+## 10. Mezclar 2D y 3D
+
+Hay tres maneras, y se pueden juntar en el mismo plano. Ejemplo: `examples/estilos/plan.json`.
+
+### Un dibujo dentro del mundo (`drawing`)
+
+```json
+{"name": "aviso", "kind": "drawing", "set": "Calle", "loc": [2, 0, 1.2],
+ "drawing": {"text": "NO MIRES", "height": 0.5, "color": "e8463c", "reveal": [[40, 0], [60, 1]]}}
+```
+
+| Campo | Para qué |
+|---|---|
+| `show` | Un dibujo: uno de serie o `assets/dibujos/nombre.svg` del estudio |
+| `shows` | Cambia de dibujo: `[[0, "ojo"], [30, "ojo_cerrado"]]` |
+| `cycle` + `every` | Dibujo animado: `["monigote_corre1", "monigote_corre2"]`, cada 4 fotogramas |
+| `text` | Escritura a mano |
+| `reveal` | De 0 a 1 se dibuja trazo a trazo; de 1 a 0 se borra |
+| `paper` | Borde de papel recortado, de 0 a 0.3 |
+| `billboard` | Mira siempre a la cámara |
+| `height`, `color`, `boil`, `light` | Altura en metros, color, temblor de la línea y brillo |
+
+De serie: ojo, ojo_cerrado, corazon, corazon_roto, estrella, flecha, circulo, tachon, corona, calavera, movil, reloj, casa, sol, nube, rayo, monstruo, monstruo_boca, monigote, monigote_corre1, monigote_corre2 y monigote_salta. En un SVG propio, lo pintado con `currentColor` toma el `color` del plan.
+
+### Un personaje que se vuelve dibujo (`sketch`)
+
+`"sketch": [[60, 0], [80, 1]]` en un actor u objeto. Sigue actuando igual: solo cambia de qué está hecho.
+
+### Borrar o aplastar a alguien (`erase`, `flat`)
+
+- `"erase": [[60, 0], [100, 1.8]]`, en un actor u objeto: se borra desde los pies hasta esa altura, en metros sobre el suelo. Al revés, aparece.
+- `"flat": [[60, 0], [70, 1]]`, solo en actores: queda plano, como una pegatina en la pared, y puede volver.
+
+### Marcadores fijos y tarjetas de juego (`ayudas.json`)
+
+```json
+{"id": "reloj", "kind": "marcador", "mode": "reloj", "start": 0, "end": 900, "at": [52, 82], "rank": "i",
+ "acrossCuts": true, "steps": [[0, 86400], [899, 82800]]},
+{"id": "juego1", "kind": "mision", "start": 4, "end": 66, "at": [60, 262], "acrossCuts": true,
+ "title": "JUEGO 1", "text": "Mil miradas antes de las 7", "color": "#2f9e5b"}
+```
+
+`marcador` se queda en pantalla y va contando de un paso al siguiente: con `mode: "reloj"` son segundos (HH:MM:SS); sin él, gente que mira. `rank` dice de qué borde cuelga: `i` izquierda, `d` derecha. `danger` lo pone en rojo. `mision` es la tarjeta que abre un capítulo: `title` hasta 24 letras y `text` hasta 44.
+
+### El plano entero con otro estilo (`style`)
+
+```json
+"style": {"kind": "papel", "amount": [[30, 0], [42, 1]], "wipe": "trazos", "on": "mundo"}
+```
+
+| `kind` | Se ve como | Sirve para |
+|---|---|---|
+| `papel` | Crayón en una hoja de cuaderno | Explicar una regla, recuerdos |
+| `comic` | Tinta gruesa y puntos de imprenta | Golpes, acción |
+| `pixel` | Consola antigua | Pruebas, niveles, puntuaciones |
+| `pantalla` | Cámara de seguridad | Alguien está mirando |
+| `plano` | Líneas blancas sobre azul | Planes, cómo funciona algo |
+| `tinta` | Blanco y negro; solo queda el rojo | Miedo, la verdad |
+| `neon` | Contornos que brillan | Tecnología, noche |
+
+`wipe` es cómo entra: `trazos`, `barrido`, `circulo` o `fundido`. `on` deja fuera a alguien: con `mundo` los personajes siguen en 3D; con `personajes`, al revés.
+
+Que cada estilo signifique siempre lo mismo dentro de una historia. Si cambia porque sí, distrae.
+
+`xrust3d fluidez` cuenta las novedades por segundo y avisa de cada «plano pobre». Buena medida: 1.5 o más. También cuenta los encuadres distintos y avisa de cada «cámara repetida»: cuatro planos seguidos con el mismo tamaño y desde la misma altura.
+
+## 11. Imagen nítida (`sharp`)
+
+`"sharp": 1` en la raíz del plan (0 a 1; sin él, la imagen suave de siempre). Quita el rastro de los fotogramas anteriores, acorta la estela de los movimientos rápidos y casi apaga el desenfoque de lente. Rinde más con un render más ancho: `xrust3d produce <episodio> --width 2560` (1440 en vertical).
+
+## 12. Probar y corregir un plano
+
+`xrust3d doctor` comprueba la GPU, tres formatos de textura, FFmpeg y FFprobe. Prueba NVENC y x264 con un fotograma a 640 × 360. Con `--json` devuelve el informe estructurado. La herramienta `doctor` de MCP devuelve los mismos datos. Al exportar, `--encoder auto` prueba NVENC con el tamaño y los fps elegidos. Si falla, prueba x264. También puedes fijar `--encoder nvenc` o `--encoder x264`.
+
+`init` instala [el esquema local v1](../crates/xrust3d-cli/schema/plan.v1.schema.json) junto al plan. En un proyecto anterior puedes copiar el archivo y añadir `"$schema": "./plan.v1.schema.json"` y `"schema_version": 1` al objeto raíz. Los planes anteriores siguen funcionando sin estos campos. Las sugerencias del editor cubren la estructura, las claves de cámara, poses, acciones y clips. Usa `validate` para comprobar tiempos, referencias y recursos.
+
+```powershell
+$xr = ".\target\release\xrust3d.exe"
+$plan = "examples/academia_practica/plan.json"
+& $xr --root studio validate academia --plan $plan
+& $xr --root studio render3d academia --plan $plan --frames 0,15,30 --width 640
+& $xr --root studio produce academia --plan $plan --plano S01b_Sneakers_Skid --rapido --encoder x264 --out prueba.mp4
+```
+
+`render3d --frames 10-25` guarda cada PNG del 10 al 25, ambos incluidos. Una lista permite elegir imágenes sueltas. Se reutiliza la escena cargada.
+
+`produce --plano NOMBRE` y `produce --tramo 300 450` son alternativas para obtener un MP4 sin audio. El tramo incluye el inicio y excluye el final. El vídeo de prueba y sus metadatos se guardan por separado de la entrega completa salvo que elijas la misma ruta con `--out`. En la carpeta `rust_<ancho>_tramo_<inicio>_<fin>`, `cuts_output.json` comienza en cero y usa fotogramas del vídeo exportado. Los archivos `cuts.json` y `anclas.json` mantienen los tiempos del episodio para las ayudas. El filtro temporal empieza sin historial en el primer cuadro de un tramo.
+
+`--rapido` usa el compilador de previsualización para reducir el arranque en DX12. En MCP, `produce_video` admite `plan`, `shot`, `range` y `quick`. Para medir los tiempos de CPU usa `$env:XRUST3D_DATOS=1`. La variable `XRUST3D_READBACKS` admite de 1 a 3 búferes de lectura de la GPU y usa 3 por defecto, acotados por el tamaño del lote.
+
+## 13. Animaciones GLB
+
+En una pieza GLB de un modelo colocado como `stage_prop`, usa `playback` para encadenar acciones. Cada entrada empieza en un fotograma del plan. El siguiente ejemplo requiere un GLB propio que contenga esos clips.
+
+```json
+{
+  "shape": "glb",
+  "file": "assets/personaje.glb",
+  "playback": [
+    { "clip": "Idle", "at": 0, "loop": true },
+    { "clip": "Walk", "at": 45, "fade": 9, "speed": 1.15, "loop": true },
+    { "clip": 2, "at": 120, "fade": 6, "offset_secs": 0.1 }
+  ]
+}
+```
+
+`clip` acepta el nombre exacto o un índice desde cero. El primer clip arranca en cero sin fundido. `fade` mezcla la posición, rotación y escala locales durante ese número de fotogramas. Los fundidos no pueden solaparse. `speed` debe ser positivo. `offset_secs` adelanta el comienzo dentro del clip. Sin bucle se mantiene la última pose. Sin `playback` se reproduce el primer clip una vez. Los canales de deformación facial todavía no intervienen en esta mezcla.
+
+## 14. Lo que todavía no hace
 
 Personajes que se derriten, trepar, simulación física de tela/agua fluida en tiempo real y trazado de rayos por hardware (ray tracing). (Los cristales transparentes con `alphaMode: BLEND` en `.glb` ya están soportados.)

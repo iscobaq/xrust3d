@@ -647,7 +647,7 @@ fn badge(fit: f32) -> Vec<(CpuMesh, MaterialSpec)> {
     let put = |m: &CpuMesh, mat: MaterialSpec| {
         let mut o = CpuMesh::new();
         o.append_transformed(m, on_cuff);
-        (o, mat)
+        (o, mat.worn_as_hat())
     };
     let gold = || MaterialSpec::solid("d9a93a", 0.30, 0.28).with_clearcoat(0.7);
     let bar = |size: [f32; 2], at: f32| placed(&soft_box(size, 0.010, 0.026, 0.006, [32, 8], |_, _, _| 0.0), [0.0, at, 0.0], [0.0; 3]);
@@ -767,7 +767,7 @@ pub fn try_build(
     let (front, back, scalp) = hair();
     // `beanie_fit`: 1 is his own size; 1.2, somebody else's.
     let fit = spec.opts.get("beanie_fit").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
-    put(BoneId::Head, vec![(head.head_mesh.clone(), skin()), (front, strands.clone()), (scalp, MaterialSpec::skin("a9a6b6")), (beanie(fit), cloth(KNIT))]);
+    put(BoneId::Head, vec![(head.head_mesh.clone(), skin()), (front, strands.clone()), (scalp, MaterialSpec::skin("a9a6b6")), (beanie(fit), cloth(KNIT).worn_as_hat())]);
     put(BoneId::HairSec, vec![(back, strands)]);
     // Details that go with any outfit: a coloured lock in the fringe and a pin on the beanie.
     if let Some(hex) = text(spec, "streak") {

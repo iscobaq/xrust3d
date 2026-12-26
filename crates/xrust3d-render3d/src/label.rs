@@ -3,11 +3,12 @@
 use crate::anim::eval_camera;
 use crate::cast::MeshPiece;
 use crate::materials::MaterialSpec;
-use crate::mesh::{CpuMesh, Vertex};
+use crate::mesh::{beveled_box, CpuMesh, Vertex};
+use crate::models::{cut_solid, hash01};
 use crate::weather::number;
 use anyhow::{bail, Result};
 use glam::{Mat4, Vec3};
-use xrust3d_core::motion::Label;
+use xrust3d_core::motion::{Label, LabelStyle};
 use xrust3d_core::plan::{ResolvedStageProp, SceneIr};
 use xrust3d_render2d::{glyph_shapes, GlyphShape};
 
@@ -18,10 +19,12 @@ const SPACE: f32 = 0.34;
 pub struct Letters {
     chars: Vec<char>,
     widths: Vec<f32>,
+    /// Cards of a flap board.
+    cells: usize,
 }
 
 /// Spans covered at height `z` by any of the groups, each filled with the non-zero rule.
-fn spans(groups: &[&Vec<Vec<[f32; 2]>>], z: f32) -> Vec<[([f32; 2], [f32; 2]); 2]> {
+pub(crate) fn spans(groups: &[&Vec<Vec<[f32; 2]>>], z: f32) -> Vec<[([f32; 2], [f32; 2]); 2]> {
     let mut cuts = Vec::new();
     for (g, contours) in groups.iter().enumerate() {
         for c in contours.iter() {
@@ -108,6 +111,9 @@ pub fn letter_meshes(l: &Label<u32>) -> Result<(Letters, Vec<Vec<MeshPiece>>)> {
     chars.retain(|c| !c.is_whitespace());
     chars.sort_unstable();
     chars.dedup();
+    if l.style == LabelStyle::Flap {
+        return flap_meshes(l, chars);
+    }
     let shapes = glyph_shapes(&chars, BORDER);
     if let Some((c, _)) = chars.iter().zip(&shapes).find(|(_, s)| s.is_none()) {
         bail!("Ninguna fuente del estudio dibuja '{c}' en un letrero (los emojis no se admiten)");
@@ -125,7 +131,104 @@ pub fn letter_meshes(l: &Label<u32>) -> Result<(Letters, Vec<Vec<MeshPiece>>)> {
         (room, vec![piece(front, &l.color, l.glow as f32), piece(edge, &l.edge, 0.0)])
     };
     let (widths, meshes) = chars.iter().zip(&shapes).map(build).unzip();
-    Ok((Letters { chars, widths }, meshes))
+    Ok((Letters { chars, widths, cells: 0 }, meshes))
+}
+
+const CARD: f32 = 1.64;
+const SLIT: f32 = 0.035;
+
+/// A board that flips: the top and bottom half of a card for each character (blank first), and the case behind.
+fn flap_meshes(l: &Label<u32>, mut chars: Vec<char>) -> Result<(Letters, Vec<Vec<MeshPiece>>)> {
+    let shapes = glyph_shapes(&chars, 0.02);
+    if let Some((c, _)) = chars.iter().zip(&shapes).find(|(_, s)| s.is_none()) {
+        bail!("Ninguna fuente del estudio dibuja '{c}' en un letrero (los emojis no se admiten)");
+    }
+    let wide = shapes.iter().flatten().map(|s| s.width).fold(0.5, f32::max) + 0.26;
+    let keys = l.count.iter().map(|k| k.0).chain(l.says.iter().map(|k| k.0));
+    let longest = keys.map(|f| text_at(l, f as i64).chars().count()).max().unwrap_or(1).max(1);
+    let cells = l.cells.map_or(longest, |c| c as usize);
+    let card = MaterialSpec::solid(&l.edge, 0.0, 0.42);
+    let ink = MaterialSpec::emissive(&l.color, 0.0, 0.5, l.glow as f32 * 0.75);
+    let piece = |mesh: CpuMesh, mat: &MaterialSpec| MeshPiece { mesh, mat: mat.clone(), local_mat: Mat4::IDENTITY };
+    let half = |up: f32, s: Option<&GlyphShape>| {
+        let tall = (CARD - SLIT) * 0.5;
+        let mut plate = CpuMesh::new();
+        plate.append_transformed(&beveled_box([wide, 0.05, tall], 0.02, 1.0), Mat4::from_translation(Vec3::Z * up * (tall + SLIT) * 0.5));
+        let mut out = vec![piece(plate, &card)];
+        if let Some(s) = s {
+            // Printed on both faces: a card shows its back after flipping.
+            let face = solid(&[&s.fill], &s.fill, -0.034, -0.02);
+            let mut at = CpuMesh::new();
+            at.append_transformed(&face, Mat4::from_translation(Vec3::new(-s.width * 0.5, 0.0, -0.5)));
+            out.push(piece(cut_solid(&at, Vec3::Z * -up, -SLIT * 0.5), &ink));
+        }
+        out
+    };
+    let mut meshes = vec![half(1.0, None), half(-1.0, None)];
+    for s in shapes.iter() {
+        meshes.push(half(1.0, s.as_ref()));
+        meshes.push(half(-1.0, s.as_ref()));
+    }
+    chars.insert(0, ' ');
+    let room = cells as f32 * (wide + 0.07);
+    let case = beveled_box([room + 0.34, 0.22, CARD + 0.36], 0.05, 1.0);
+    let mut back = CpuMesh::new();
+    back.append_transformed(&case, Mat4::from_translation(Vec3::Y * 0.17));
+    let mut dark = MaterialSpec::solid(&l.edge, 0.0, 0.6);
+    dark.base_color = [dark.base_color[0] * 0.45, dark.base_color[1] * 0.45, dark.base_color[2] * 0.45, 1.0];
+    meshes.push(vec![piece(back, &dark)]);
+    Ok((Letters { widths: vec![wide + 0.07], chars, cells }, meshes))
+}
+
+/// The cards of a board at `frame`. A new text runs through a few others before it settles, card after card.
+fn flaps(l: &Label<u32>, letters: &Letters, top: Mat4, frame: f32, fps: f32) -> Vec<(usize, Mat4)> {
+    let n = letters.cells;
+    let step = letters.widths[0];
+    let beat = (fps * 0.085).max(1.0);
+    let shown = |f: i64| {
+        let mut t: Vec<char> = text_at(l, f).chars().take(n).collect();
+        let pad = n - t.len();
+        // Counters keep their units in place; texts stay centred.
+        let left = if l.count.is_empty() { pad / 2 } else { pad };
+        t.splice(0..0, std::iter::repeat_n(' ', left));
+        t.resize(n, ' ');
+        t
+    };
+    let slow = l.count.is_empty();
+    let reach = if slow { (beat * 6.0) as i64 + 1 + n as i64 } else { beat as i64 + 1 };
+    let now = frame.floor() as i64;
+    let past: Vec<Vec<char>> = (0..=reach + 1).map(|k| shown(now - k)).collect();
+    let id = |c: char| letters.chars.iter().position(|x| *x == c).unwrap_or(0);
+    let size = Mat4::from_scale(Vec3::splat(l.height as f32));
+    let mut out = vec![(letters.chars.len() * 2, top * size)];
+    for k in 0..n {
+        let at = top * size * Mat4::from_translation(Vec3::X * ((k as f32 + 0.5) - n as f32 * 0.5) * step);
+        let changed = (0..=reach as usize).find(|j| past[*j][k] != past[j + 1][k]);
+        let (new, old, age) = match changed {
+            Some(j) => (past[j][k], past[j + 1][k], j as f32 + frame.fract() - if slow { k as f32 * 0.6 } else { 0.0 }),
+            None => (past[0][k], past[0][k], f32::MAX),
+        };
+        let seed = (now - changed.unwrap_or(0) as i64) as u32;
+        let turns = if slow { 3 + (hash01(seed, k as u32, 0) * 3.0) as usize } else { 1 };
+        let card = |t: usize| match t {
+            0 => id(old),
+            t if t >= turns => id(new),
+            t => 1 + (hash01(seed, k as u32, t as u32) * (letters.chars.len() - 1).max(1) as f32) as usize % (letters.chars.len() - 1).max(1),
+        };
+        let run = (age / beat).max(0.0);
+        if age < 0.0 || run >= turns as f32 {
+            let c = if age < 0.0 { id(old) } else { id(new) };
+            out.extend([(c * 2, at), (c * 2 + 1, at)]);
+            continue;
+        }
+        let (a, b) = (card(run as usize), card(run as usize + 1));
+        out.extend([(b * 2, at), (a * 2 + 1, at)]);
+        let fall = run.fract().powf(1.5) * 180.0;
+        let hinge = Mat4::from_translation(Vec3::Y * -0.04);
+        let (which, angle) = if fall < 90.0 { (a * 2, fall) } else { (b * 2 + 1, fall - 180.0) };
+        out.push((which, at * hinge * Mat4::from_rotation_x(angle.to_radians())));
+    }
+    out
 }
 
 /// What it says at a whole frame.
@@ -144,8 +247,21 @@ pub fn text_at(l: &Label<u32>, frame: i64) -> String {
     format!("{}{body}{}", l.prefix, l.suffix)
 }
 
+fn facing(ir: &SceneIr, l: &Label<u32>, mut top: Mat4, frame: f32) -> Mat4 {
+    if l.billboard {
+        if let Some(shot) = ir.shots.iter().find(|s| frame >= s.start as f32 && frame < s.end as f32) {
+            let d = eval_camera(shot, Vec3::ZERO, frame, 1080, 1920).eye - top.w_axis.truncate();
+            top *= Mat4::from_rotation_z(d.x.atan2(-d.y));
+        }
+    }
+    top
+}
+
 /// Where each character goes at `frame`, given where the prop stands.
 pub fn placed(ir: &SceneIr, spec: &ResolvedStageProp, l: &Label<u32>, letters: &Letters, top: Mat4, frame: f32) -> Vec<(usize, Mat4)> {
+    if l.style == LabelStyle::Flap {
+        return flaps(l, letters, facing(ir, l, top, frame), frame, ir.fps as f32);
+    }
     let now = frame.floor() as i64;
     let text = text_at(l, now);
     let mut pop = 1.0;
@@ -157,13 +273,7 @@ pub fn placed(ir: &SceneIr, spec: &ResolvedStageProp, l: &Label<u32>, letters: &
     }
     let room = |c: char| letters.chars.iter().position(|x| *x == c).map(|i| (Some(i), letters.widths[i])).unwrap_or((None, SPACE));
     let total = text.chars().map(|c| room(c).1 + GAP).sum::<f32>() - GAP;
-    let mut top = top;
-    if l.billboard {
-        if let Some(shot) = ir.shots.iter().find(|s| frame >= s.start as f32 && frame < s.end as f32) {
-            let d = eval_camera(shot, Vec3::ZERO, frame, 1080, 1920).eye - top.w_axis.truncate();
-            top *= Mat4::from_rotation_z(d.x.atan2(-d.y));
-        }
-    }
+    let top = facing(ir, l, top, frame);
     let size = l.height as f32 * pop;
     let mut x = -total * 0.5;
     let mut out = Vec::new();
@@ -193,6 +303,18 @@ mod tests {
         assert!(text_at(&l, 0).starts_with("-1,234,5"));
         let l = label(serde_json::json!({"says": [[5, "NO"], [9, "SÍ"]]}));
         assert_eq!([text_at(&l, 0), text_at(&l, 9)], ["NO", "SÍ"]);
+    }
+
+    #[test]
+    fn flap_board_turns_card_by_card_and_stops_on_the_text() {
+        let l = label(serde_json::json!({"style": "flap", "says": [[0, "NO"], [30, "SI"]], "cells": 4}));
+        let (letters, _) = letter_meshes(&l).unwrap();
+        let ir_fps = 30.0;
+        let at = |f: f32| flaps(&l, &letters, Mat4::IDENTITY, f, ir_fps).into_iter().map(|(k, m)| (k, m.to_cols_array().map(|x| (x * 1000.0).round() as i32))).collect::<Vec<_>>();
+        assert_eq!(at(20.0), at(28.0), "still while nothing changes");
+        assert_ne!(at(28.0), at(33.0), "the cards are turning");
+        assert_eq!(at(150.0), at(180.0), "and they stop");
+        assert_ne!(at(28.0), at(180.0));
     }
 
     #[test]

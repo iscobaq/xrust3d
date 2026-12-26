@@ -1,0 +1,79 @@
+{
+  "about": "Tablero de estación: las letras giran hasta formar otro texto.",
+  "params": {
+    "set": {
+      "about": "Escenario donde pasa"
+    },
+    "at": {
+      "about": "Cuadro en que cambia"
+    },
+    "antes": {
+      "about": "Texto de antes",
+      "default": " "
+    },
+    "texto": {
+      "about": "Texto nuevo"
+    },
+    "casillas": {
+      "about": "Cuántas letras caben",
+      "default": 8
+    },
+    "x": {
+      "about": "Izquierda-derecha",
+      "default": 0
+    },
+    "y": {
+      "about": "Cerca-lejos",
+      "default": 4
+    },
+    "alto": {
+      "about": "Altura en metros",
+      "default": 3
+    },
+    "letra": {
+      "about": "Alto de la letra en metros",
+      "default": 0.6
+    },
+    "color": {
+      "about": "Color de las letras",
+      "default": "fff3d6"
+    }
+  },
+  "example": {
+    "use": "tablero",
+    "set": "Escena",
+    "at": 30,
+    "texto": "SE BUSCA"
+  },
+  "adds": {
+    "stage_props": [
+      {
+        "name": "tablero",
+        "kind": "label",
+        "set": "{set}",
+        "loc": [
+          "{x}",
+          "{y}",
+          "{alto}"
+        ],
+        "label": {
+          "style": "flap",
+          "says": [
+            [
+              0,
+              "{antes}"
+            ],
+            [
+              "{at}",
+              "{texto}"
+            ]
+          ],
+          "cells": "{casillas}",
+          "height": "{letra}",
+          "color": "{color}",
+          "billboard": false
+        }
+      }
+    ]
+  }
+}

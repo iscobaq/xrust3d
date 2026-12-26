@@ -208,6 +208,9 @@ pub enum SwarmMode {
     Vortex,
     /// Explode outwards with gravity.
     Burst,
+    /// Paper, leaves or petals: each copy sways down to `to` and stays there, in a pile `arc` metres high.
+    /// As first phase, a copy does not exist until its turn comes.
+    Flutter,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -514,6 +517,12 @@ impl Rain<FrameRef> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, bound(deserialize = "F: Deserialize<'de>"))]
 pub struct Label<F> {
+    /// `flap`: a station board, each character on a card that flips over to the next one.
+    #[serde(default)]
+    pub style: LabelStyle,
+    /// Cards of a `flap` board; the empty ones stay dark. As many as the longest text by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells: Option<u32>,
     /// A number over time; it runs between keys.
     #[serde(default)]
     pub count: Track<F>,
@@ -547,6 +556,110 @@ pub struct Label<F> {
     pub pop: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LabelStyle {
+    #[default]
+    Solid,
+    Flap,
+}
+
+// ---------- Pets ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Species {
+    #[default]
+    Dog,
+    Cat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Act {
+    Stand,
+    Sit,
+    Lie,
+    Sleep,
+    Happy,
+    Love,
+    Sad,
+    Alert,
+    Sniff,
+    Shake,
+    /// One leap; after it, it stands.
+    Jump,
+    /// On its hind legs, asking.
+    Beg,
+}
+
+/// A small animal (`"kind": "critter"`). It walks or runs by itself when `poses` move it, turning to where
+/// it goes unless a pose sets `rot`; ears, tail and body follow with their own weight.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "F: Deserialize<'de>"))]
+pub struct Critter<F> {
+    #[serde(default)]
+    pub species: Species,
+    #[serde(default = "coat")]
+    pub coat: String,
+    /// Ears, back and tail.
+    #[serde(default = "coat_dark")]
+    pub patch: String,
+    /// Muzzle, belly and paws.
+    #[serde(default = "coat_light")]
+    pub light: String,
+    #[serde(default)]
+    pub collar: Option<String>,
+    #[serde(default = "Vec::new")]
+    pub acts: Vec<(F, Act)>,
+    /// Where it looks: a point of the set, `"Actor.head"` or `"ahead"`.
+    #[serde(default = "Vec::new")]
+    pub look: Vec<(F, Target)>,
+    #[serde(default)]
+    pub seed: u32,
+}
+
+fn coat() -> String {
+    "e09a4e".into()
+}
+fn coat_dark() -> String {
+    "a4552b".into()
+}
+fn coat_light() -> String {
+    "f6e3c0".into()
+}
+
+impl Critter<FrameRef> {
+    pub fn resolve(&self, r: &TimeResolver, actors: &[String], who: &str) -> Result<Critter<u32>> {
+        for c in [&self.coat, &self.patch, &self.light].into_iter().chain(&self.collar) {
+            check_hex(c, who)?;
+        }
+        let mut acts = self.acts.iter().map(|(f, a)| Ok((frame(r, f)?, *a))).collect::<Result<Vec<_>>>()?;
+        acts.sort_by_key(|(f, _)| *f);
+        let mut look = Vec::new();
+        for (f, t) in &self.look {
+            if let Target::Bone(s) = t {
+                let known = s.split_once('.').is_some_and(|(a, b)| actors.iter().any(|n| n == a) && TARGET_BONES.contains(&b));
+                if s != "ahead" && !known {
+                    bail!("Animal '{who}': no sabe mirar a '{s}'. Usa un punto, \"ahead\" o \"Actor.hueso\" con hueso en {TARGET_BONES:?}");
+                }
+            }
+            look.push((frame(r, f)?, t.clone()));
+        }
+        look.sort_by_key(|(f, _)| *f);
+        Ok(Critter {
+            species: self.species,
+            coat: self.coat.clone(),
+            patch: self.patch.clone(),
+            light: self.light.clone(),
+            collar: self.collar.clone(),
+            acts,
+            look,
+            seed: self.seed,
+        })
+    }
+}
+
 fn label_height() -> f64 {
     0.34
 }
@@ -575,7 +688,12 @@ impl Label<FrameRef> {
         }
         let mut says = self.says.iter().map(|(f, s)| Ok((frame(r, f)?, s.clone()))).collect::<Result<Vec<_>>>()?;
         says.sort_by_key(|(f, _)| *f);
+        if self.cells.is_some_and(|c| c == 0 || c > 60 || self.style != LabelStyle::Flap) {
+            bail!("Letrero '{who}': `cells` va de 1 a 60 y solo con \"style\": \"flap\"");
+        }
         Ok(Label {
+            style: self.style,
+            cells: self.cells,
             count: track(r, &self.count)?,
             says,
             prefix: self.prefix.clone(),
@@ -682,6 +800,9 @@ pub struct LightKey {
     /// Realistic night (starry sky, moonlit mist, film grade): 0 studio look, 1 full. Ignored by day.
     #[serde(default)]
     pub cinema: Option<f64>,
+    /// Soft studio light: wide shadows, warm bounce, clean colours and no dark corners. 0 the usual, 1 full.
+    #[serde(default)]
+    pub soft: Option<f64>,
     #[serde(default)]
     pub ground: Option<String>,
     #[serde(default)]
@@ -770,6 +891,8 @@ pub enum PartShape {
     Grass,
     /// A model exported from Bob, Blender or any other tool.
     Glb,
+    /// A sheet of paper that can bend: `[width, depth, thickness]`, printed with `file` (.svg or .png).
+    Sheet,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -802,6 +925,30 @@ pub enum PartMaterial {
     Bark,
 }
 
+/// Playback on the plan's authoring clock. Use zero-based indices for unnamed clips.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ClipId {
+    Name(String),
+    Index(usize),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipCue {
+    pub clip: ClipId,
+    #[serde(default)]
+    pub at: u32,
+    #[serde(default)]
+    pub fade: u32,
+    #[serde(default = "one")]
+    pub speed: f64,
+    #[serde(default)]
+    pub offset_secs: f64,
+    #[serde(default, rename = "loop")]
+    pub repeat: bool,
+}
+
 /// One primitive of a model. `size` is the full bounding box in metres; for a torus
 /// it is `[diameter, diameter, tube]`. For a GLB it is optional: axes left at 0 keep the proportions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -811,6 +958,9 @@ pub struct ModelPart {
     /// GLB file, relative to the studio folder.
     #[serde(default)]
     pub file: Option<String>,
+    /// Ordered GLB animation clips for a stage prop. Empty preserves first-clip playback.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub playback: Vec<ClipCue>,
     #[serde(default)]
     pub size: [f64; 3],
     #[serde(default)]
@@ -830,9 +980,16 @@ pub struct ModelPart {
     /// Top/bottom ratio of a cone (`0` = pointed).
     #[serde(default)]
     pub taper: f64,
+    /// Degrees a `sheet` is bent across its width when nothing moves it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub curl: f64,
     /// Blades of a `grass` part per square metre (90 by default).
     #[serde(default)]
     pub density: Option<f64>,
+}
+
+pub fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// Blades one `grass` part may ask for.
@@ -851,6 +1008,26 @@ pub fn validate_models(models: &Models) -> Result<()> {
             bail!("El modelo '{name}' no tiene piezas");
         }
         for p in parts {
+            for (i, cue) in p.playback.iter().enumerate() {
+                if p.shape != PartShape::Glb {
+                    bail!("Modelo '{name}': playback requiere una pieza GLB");
+                }
+                if !(cue.speed > 0.0 && cue.speed <= f32::MAX as f64)
+                    || !(0.0..=f32::MAX as f64).contains(&cue.offset_secs)
+                    || matches!(&cue.clip, ClipId::Name(n) if n.trim().is_empty())
+                {
+                    bail!("Modelo '{name}', playback[{i}]: clip, speed u offset_secs inválidos");
+                }
+                if i == 0 && (cue.at != 0 || cue.fade != 0) {
+                    bail!("Modelo '{name}': playback debe empezar en 0 sin fundido");
+                }
+                if i > 0 {
+                    let prev = &p.playback[i - 1];
+                    if cue.at <= prev.at || cue.at - prev.at < prev.fade {
+                        bail!("Modelo '{name}', playback[{i}]: tiempos no crecientes o fundidos solapados");
+                    }
+                }
+            }
             if p.shape == PartShape::Glb {
                 if p.file.as_deref().is_none_or(|f| !f.to_lowercase().ends_with(".glb")) {
                     bail!("El modelo '{name}' necesita en `file` la ruta de un archivo .glb");
@@ -869,8 +1046,14 @@ pub fn validate_models(models: &Models) -> Result<()> {
                     bail!("El modelo '{name}': `density` son hojas por metro cuadrado, solo con \"shape\": \"grass\", y como mucho {MAX_BLADES} hojas por pieza");
                 }
             }
-            if p.file.is_some() {
-                bail!("El modelo '{name}': `file` solo se usa con \"shape\": \"glb\"");
+            if let Some(f) = &p.file {
+                let f = f.to_lowercase();
+                if p.shape != PartShape::Sheet || !(f.ends_with(".svg") || f.ends_with(".png")) {
+                    bail!("El modelo '{name}': `file` solo se usa con \"shape\": \"glb\", o con \"sheet\" y un dibujo .svg o .png");
+                }
+            }
+            if p.curl != 0.0 && (p.shape != PartShape::Sheet || p.curl.abs() > 340.0) {
+                bail!("El modelo '{name}': `curl` son grados (hasta 340) y solo vale para \"shape\": \"sheet\"");
             }
             if p.size.iter().any(|v| !(*v > 0.0)) {
                 bail!("El modelo '{name}' tiene una pieza con tamaño cero o negativo");

@@ -1,0 +1,106 @@
+{
+  "about": "Lluvia de billetes (o de papeles) que se doblan al caer y se amontonan en el suelo.",
+  "params": {
+    "set": {
+      "about": "Escenario donde pasa"
+    },
+    "at": {
+      "about": "Cuadro en que empieza (30 por segundo), o una palabra: \"@luz\""
+    },
+    "x": {
+      "about": "Centro del montón, izquierda-derecha",
+      "default": 0
+    },
+    "y": {
+      "about": "Centro del montón, cerca-lejos",
+      "default": 0
+    },
+    "cuantos": {
+      "about": "Cuántos caen (hasta 20000)",
+      "default": 500
+    },
+    "ancho": {
+      "about": "Radio del montón en metros",
+      "default": 2.4
+    },
+    "monton": {
+      "about": "Altura del montón en metros",
+      "default": 0.4
+    },
+    "cielo": {
+      "about": "Desde qué altura caen",
+      "default": 6
+    },
+    "cada": {
+      "about": "Cuadros entre uno y otro",
+      "default": 0.15
+    },
+    "color": {
+      "about": "Color en hexadecimal",
+      "default": "6fd49a"
+    },
+    "semilla": {
+      "about": "Cámbiala para que caigan de otra forma",
+      "default": 1
+    }
+  },
+  "example": {
+    "use": "billetes",
+    "set": "Escena",
+    "at": 30
+  },
+  "adds": {
+    "models": {
+      "hoja": [
+        {
+          "shape": "sheet",
+          "size": [
+            0.34,
+            0.15,
+            0.004
+          ],
+          "color": "{color}"
+        }
+      ]
+    },
+    "stage_props": [
+      {
+        "name": "billetes",
+        "kind": "model:hoja",
+        "set": "{set}",
+        "loc": [
+          "{x}",
+          "{y}",
+          "{cielo}"
+        ],
+        "flex": 1,
+        "copies": {
+          "pattern": "scatter",
+          "count": "{cuantos}",
+          "size": [
+            "{ancho*2}",
+            "{ancho*2}",
+            1.2
+          ],
+          "stagger": "{cada}",
+          "vary": 0.08,
+          "seed": "{semilla}"
+        },
+        "swarm": [
+          {
+            "mode": "flutter",
+            "at": "{at}",
+            "frames": 60,
+            "to": [
+              "{x}",
+              "{y}",
+              0.02
+            ],
+            "radius": "{ancho}",
+            "arc": "{monton}"
+          }
+        ]
+      }
+    ]
+  }
+}

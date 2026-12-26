@@ -11,11 +11,19 @@ body{margin:0;height:100vh;height:100dvh;display:grid;grid-template:auto minmax(
 header{grid-column:1/-1;display:flex;gap:16px;align-items:baseline;padding:10px 16px;border-bottom:1px solid var(--raya)}
 h1{font-size:15px;font-weight:600;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #estado{color:var(--suave);margin-left:auto;text-align:right}
+#revision{position:relative;font-size:13px;flex-shrink:0}
+#revision summary{color:var(--aviso);cursor:pointer}
+#avisos{position:absolute;z-index:3;top:calc(100% + 9px);right:0;width:min(380px,92vw);max-height:60dvh;overflow:auto;background:var(--panel);border:1px solid var(--raya);border-radius:8px;box-shadow:0 12px 28px #0006;padding:6px}
+#avisos button{display:block;width:100%;text-align:left;padding:9px 10px;overflow-wrap:anywhere}
+#avisos strong{display:block;font-weight:600;color:var(--aviso);margin-bottom:3px}
+#avisos strong.critico{color:#ff9797}
+#nota{position:absolute;top:16px;left:50%;transform:translateX(-50%);background:#16181df2;width:max-content;max-width:92%;color:var(--aviso);font-size:13px;text-align:left;overflow-wrap:anywhere;box-shadow:0 2px 9px #0004}
 #planos{overflow:auto;border-right:1px solid var(--raya);padding:8px;margin:0;list-style:none}
 #planos button{display:flex;justify-content:space-between;gap:8px;width:100%;text-align:left;background:none;border-color:transparent;padding:6px 8px}
 #planos button:hover{background:var(--panel)}
 #planos button[aria-current=true]{background:var(--panel);color:var(--verde)}
 #planos span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#planos span:last-child{white-space:nowrap;flex-shrink:0}
 #planos span:last-child,#tiempo{color:var(--suave);font-variant-numeric:tabular-nums}
 main{position:relative;display:grid;place-items:center;min-height:0;padding:12px}
 canvas{max-width:100%;max-height:100%;min-height:0;border-radius:6px;background:#000;touch-action:none;cursor:grab}
@@ -28,6 +36,17 @@ footer{grid-column:1/-1;border-top:1px solid var(--raya);padding:10px 16px 14px;
 #linea i{position:absolute;top:0;bottom:0;border-right:2px solid var(--fondo);background:#2b2f39;font:12px/34px "Segoe UI",sans-serif;color:var(--suave);padding:0 7px;overflow:hidden;white-space:nowrap}
 #linea i:nth-child(even){background:#343946}
 #aguja{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--verde);box-shadow:0 0 0 1px #0008;pointer-events:none}
+#claves{position:relative;height:12px;cursor:pointer;touch-action:none}
+#claves::before{content:"";position:absolute;left:0;right:0;top:5px;height:1px;background:var(--raya)}
+#claves span{position:absolute;top:2px;width:7px;height:7px;transform:translateX(-50%) rotate(45deg);background:#8da2be;outline:1px solid var(--fondo)}
+#claves span.activa{background:var(--verde);outline:2px solid var(--verde);z-index:1}
+#edicion{font-size:13px;color:var(--suave)}
+#edicion button{color:var(--texto)}
+#edicion #guardar{background:var(--verde);color:#0d1a10;font-weight:600}
+#edicion button:disabled{opacity:.42;cursor:default}
+#mensaje{margin-left:auto;color:var(--aviso);overflow-wrap:anywhere;max-width:100%}
+#focal{width:128px}
+#mm{min-width:52px;font-variant-numeric:tabular-nums}
 .fila{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center}
 button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--raya);border-radius:5px;padding:6px 12px;cursor:pointer}
 button:hover{border-color:var(--suave)}
@@ -41,11 +60,22 @@ input{accent-color:var(--verde)}
 </style>
 </head>
 <body>
-<header><h1 id="nombre">Cargando…</h1><span id="estado" role="status">Abriendo el episodio</span></header>
+<header><h1 id="nombre">Cargando…</h1><span id="estado" role="status">Abriendo el episodio</span>
+  <details id="revision" hidden><summary id="totalAvisos">Revisar</summary><div id="avisos"></div></details>
+</header>
 <ul id="planos" aria-label="Planos"></ul>
-<main><canvas id="c" width="540" height="960" aria-label="Imagen del video"></canvas><div id="error" role="alert" hidden><b></b><span></span></div></main>
+<main><canvas id="c" width="540" height="960" aria-label="Imagen del video"></canvas><button id="nota" hidden title="Ocultar aviso"></button><div id="error" role="alert" hidden><b></b><span></span></div></main>
 <footer>
   <div id="linea" tabindex="0" role="slider" aria-label="Momento del video" aria-valuemin="0"><div id="aguja"></div></div>
+  <div id="claves" aria-hidden="true" hidden></div>
+  <div id="edicion" class="fila" hidden>
+    <button id="anterior" aria-label="Clave anterior">‹</button><span id="claveActual">Cámara</span><button id="proxima" aria-label="Clave siguiente">›</button>
+    <button id="encuadrar">Ajustar cámara</button>
+    <label id="lente" hidden>Focal <input id="focal" type="range" min="8" max="300" step="0.5"><output for="focal" id="mm"></output></label>
+    <button id="guardar" title="Guardar en el archivo del plan" hidden>Guardar clave</button>
+    <button id="deshacer" disabled>Deshacer</button><button id="rehacer" disabled>Rehacer</button>
+    <span id="mensaje" role="status"></span>
+  </div>
   <div class="fila">
     <button id="play">Reproducir</button>
     <button id="menos" aria-label="Una imagen atrás">◀</button><button id="mas" aria-label="Una imagen adelante">▶</button>
@@ -112,6 +142,15 @@ function marcar(){
   $('aguja').style.left=cuadro/Math.max(1,info.fin-1)*100+'%';
   $('linea').setAttribute('aria-valuenow',cuadro);
   const i=info.planos.indexOf(plano(cuadro));
+  if(cuadro!==Number($('nota').dataset.frame))$('nota').hidden=true;
+  if(info.camara && ultimoMarcado!==cuadro){
+    ultimoMarcado=cuadro;
+    const n=info.claves.indexOf(cuadro);
+    $('claves').querySelector('.activa')?.classList.remove('activa');
+    if(n>=0)$('claves').children[n]?.classList.add('activa');
+    $('claveActual').textContent=n>=0?'Clave '+(n+1)+' de '+info.claves.length:'Cámara · f'+cuadro;
+    $('guardar').textContent=n>=0?'Actualizar clave':'Guardar clave';
+  }
   document.querySelectorAll('#planos button').forEach((b,k)=>{if((b.getAttribute('aria-current')==='true')!==(k===i))b.setAttribute('aria-current',k===i)});
 }
 function ir(f){
@@ -134,12 +173,78 @@ function parar(){sonando=false;audio.pause();$('play').textContent='Reproducir';
 const alternar=()=>info&&(sonando?parar():tocar());
 
 /* Cámara libre */
-async function tomar(){
-  if(libre)return libre;
-  const v=await(await fetch('/camara?f='+cuadro)).json();
-  libre=libre||v;$('libre').hidden=false;$('ayuda').hidden=true;return libre;
+let ultimoMarcado=-1,guardando=false;
+function controles(){
+  const camara=!!info?.camara;
+  $('edicion').hidden=$('claves').hidden=!camara;
+  $('guardar').hidden=$('lente').hidden=!libre;
+  $('encuadrar').hidden=!!libre;
+  $('guardar').disabled=guardando;
+  $('deshacer').disabled=guardando||!info?.deshacer;
+  $('rehacer').disabled=guardando||!info?.rehacer;
+  if(libre){$('focal').value=libre.lens;$('mm').textContent=libre.lens.toFixed(1)+' mm'}
 }
-function soltar(){libre=null;$('libre').hidden=true;$('ayuda').hidden=false;vaciar()}
+async function tomar(){
+  if(!info?.camara)return;
+  if(libre)return libre;
+  if(sonando)parar();
+  const version=info.version, f=cuadro;
+  const v=await(await fetch('/camara?f='+cuadro)).json();
+  if(version!==info.version||f!==cuadro)return;
+  libre=libre||v;$('libre').hidden=false;$('ayuda').hidden=true;
+  $('mensaje').textContent='';controles();refrescar();return libre;
+}
+function soltar(){libre=null;$('libre').hidden=true;$('ayuda').hidden=false;controles();vaciar()}
+async function editar(accion){
+  if(guardando||!info?.camara)return;
+  parar();
+  const q=new URLSearchParams({v:info.version,accion,f:cuadro});
+  if(accion==='guardar'){
+    if(!libre)return;
+    q.set('c',[...libre.eye,...libre.target,libre.lens].map(v=>v.toFixed(5)).join(','));
+  }
+  guardando=true;controles();$('mensaje').textContent='Guardando…';
+  try{
+    const r=await fetch('/clave?'+q,{method:'POST',headers:{'X-Xrust3d-Edit':'1'}});
+    if(!r.ok)throw new Error(await r.text());
+    soltar();
+    $('mensaje').textContent=accion==='guardar'?'Clave guardada en el plan':accion==='deshacer'?'Cambio deshecho':'Cambio rehecho';
+  }catch(e){$('mensaje').textContent=e.message}
+  finally{guardando=false;controles()}
+}
+function saltar(f){if(f===undefined)return;parar();soltar();ir(f)}
+function mostrarAvisos(avisos){
+  const lista=$('avisos'),menu=$('revision'),nota=$('nota');
+  menu.open=false;menu.hidden=!avisos.length;lista.replaceChildren();nota.hidden=true;
+  const errores=avisos.filter(a=>a.severity==='ERROR').length;
+  $('totalAvisos').textContent=errores?('Revisar · '+errores+(errores===1?' error':' errores')):('Revisar · '+avisos.length);
+  for(const a of avisos){
+    const b=document.createElement('button'),titulo=document.createElement('strong');
+    const p=plano(a.frame),tipo=a.severity==='NOTE'?a.gate:a.severity==='ERROR'?'Error':'Aviso';
+    titulo.textContent=tipo+' · f'+a.frame+' · '+p.nombre;
+    if(a.severity==='ERROR')titulo.className='critico';
+    b.append(titulo,document.createTextNode(a.message));b.title=a.gate;
+    b.onclick=()=>{
+      menu.open=false;saltar(a.frame);
+      nota.dataset.frame=cuadro;nota.textContent='f'+cuadro+' · '+a.message+'  ×';nota.hidden=false;
+      $('planos').children[info.planos.indexOf(p)]?.scrollIntoView({block:'nearest'});
+    };
+    lista.append(b);
+  }
+}
+$('nota').onclick=()=>$('nota').hidden=true;
+document.addEventListener('pointerdown',e=>{if(!$('revision').contains(e.target))$('revision').open=false});
+$('encuadrar').onclick=tomar;
+$('focal').oninput=e=>{if(libre){libre.lens=Number(e.target.value);controles();refrescar()}};
+$('guardar').onclick=()=>editar('guardar');
+$('deshacer').onclick=()=>editar('deshacer');
+$('rehacer').onclick=()=>editar('rehacer');
+$('anterior').onclick=()=>saltar(info.claves.findLast(f=>f<cuadro)??info.claves.at(-1));
+$('proxima').onclick=()=>saltar(info.claves.find(f=>f>cuadro)??info.claves[0]);
+$('claves').onclick=e=>{
+  const box=$('claves').getBoundingClientRect(),at=(e.clientX-box.left)/box.width*(info.fin-1);
+  saltar(info.claves.reduce((a,b)=>Math.abs(at-b)<Math.abs(at-a)?b:a));
+};
 function girar(dx,dy){
   const d=libre.eye.map((v,i)=>v-libre.target[i]),r=Math.hypot(...d);
   const a=Math.atan2(d[1],d[0])-dx*.006,e=Math.max(-1.5,Math.min(1.5,Math.asin(d[2]/r)+dy*.006));
@@ -156,11 +261,11 @@ lienzo.addEventListener('pointerdown',e=>{if(!info)return;lienzo.setPointerCaptu
 lienzo.addEventListener('pointermove',async e=>{
   if(!toma)return;const dx=e.clientX-toma.x,dy=e.clientY-toma.y;
   if(!libre&&Math.hypot(dx,dy)<4)return;
-  toma.x=e.clientX;toma.y=e.clientY;const mueve=toma.mueve;await tomar();(mueve?mover:girar)(dx,dy);refrescar();
+  toma.x=e.clientX;toma.y=e.clientY;const mueve=toma.mueve;if(!await tomar())return;(mueve?mover:girar)(dx,dy);refrescar();
 });
 for(const n of ['pointerup','pointercancel'])lienzo.addEventListener(n,()=>toma=null);
 lienzo.addEventListener('wheel',async e=>{
-  e.preventDefault();if(!info)return;await tomar();const k=Math.exp(Math.sign(e.deltaY)*.12);
+  e.preventDefault();if(!await tomar())return;const k=Math.exp(Math.sign(e.deltaY)*.12);
   libre.eye=libre.eye.map((v,i)=>libre.target[i]+(v-libre.target[i])*k);refrescar();
 },{passive:false});
 function refrescar(){if(sonando)return;turno++;for(const b of listos.values())b.close();listos.clear();pendiente=true}
@@ -181,6 +286,8 @@ linea.addEventListener('pointerdown',e=>{if(!info)return;linea.setPointerCapture
 linea.addEventListener('pointermove',e=>{if(jala)punto(e)});
 for(const n of ['pointerup','pointercancel'])linea.addEventListener(n,()=>jala=false);
 addEventListener('keydown',e=>{
+  if(e.key==='Escape'){$('revision').open=false;$('nota').hidden=true;return}
+  if(e.target===$('focal'))return;
   if(!info||e.ctrlKey||e.altKey||e.metaKey)return;const n=info.planos.indexOf(plano(cuadro)),paso=e.shiftKey?info.fps:1;
   const boton=e.target.tagName==='BUTTON'||e.target.tagName==='INPUT';
   if(e.key===' '&&!boton)alternar();
@@ -200,6 +307,14 @@ async function vigilar(){
     if(n.error){er.firstChild.textContent=n.version?'El plan tiene un error. Sigues viendo la última versión buena.':'El plan tiene un error.';er.lastChild.textContent=n.error}
     if(n.version&&(!info||n.version!==info.version)){
       const primera=!info;info=n;document.title=n.nombre+' · en vivo';$('nombre').textContent=n.nombre;
+      if(libre)soltar();
+      controles();ultimoMarcado=-1;
+      mostrarAvisos(n.avisos||[]);
+      $('claves').replaceChildren();
+      for(const f of n.claves||[]){
+        const k=document.createElement('span');k.title='Clave en f'+f;
+        k.style.left=f/Math.max(1,n.fin-1)*100+'%';$('claves').append(k);
+      }
       conAudio=n.audio;if(conAudio){const s=!audio.paused;audio.src='/audio?v='+n.version;audio.currentTime=cuadro/n.fps;if(s)audio.play()}
       linea.querySelectorAll('i').forEach(x=>x.remove());$('planos').replaceChildren();
       for(const p of n.planos){

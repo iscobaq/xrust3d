@@ -1,0 +1,289 @@
+{
+  "version": 1,
+  "name": "editor_demo",
+  "width": 1920,
+  "height": 1080,
+  "portrait": false,
+  "fps": 30,
+  "background": "#0b0d14",
+  "sources": {
+    "bodega": {
+      "kind": "video",
+      "path": "../ps2_bodega2/ps2_bodega2.mp4"
+    },
+    "motor": {
+      "kind": "video",
+      "path": "../motor_vivo/demo.mp4"
+    },
+    "isco": {
+      "kind": "video",
+      "path": "../isco_v4/demo.mp4"
+    },
+    "bg_card": {
+      "kind": "color",
+      "color": "#121a2e",
+      "color_bottom": "#080b14"
+    }
+  },
+  "clips": [
+    {
+      "id": "intro_blur_fill",
+      "source": "bodega",
+      "track": 0,
+      "trim_start": 0.5,
+      "duration": 3.0,
+      "layout": "full",
+      "fit": "blur_fill",
+      "transform": {
+        "scale": [
+          { "t": 0.0, "v": 1.0, "ease": "linear" },
+          { "t": 3.0, "v": 1.08, "ease": "smoothstep" }
+        ]
+      },
+      "audio_volume": 0.85,
+      "audio_bus": "voice",
+      "l_cut": 0.15
+    },
+    {
+      "id": "motor_whip_in",
+      "source": "motor",
+      "track": 0,
+      "trim_start": 1.0,
+      "duration": 3.0,
+      "layout": "full",
+      "fit": "blur_fill",
+      "transform": {
+        "scale": [
+          { "t": 0.0, "v": 1.02, "ease": "linear" },
+          { "t": 3.0, "v": 1.10, "ease": "ease_in_out" }
+        ]
+      },
+      "transition_in": {
+        "kind": "whip_left",
+        "duration": 0.35,
+        "ease": "ease_in_out"
+      },
+      "audio_volume": 0.0
+    },
+    {
+      "id": "split_backdrop",
+      "source": "bg_card",
+      "track": 0,
+      "duration": 3.0,
+      "layout": "full",
+      "transition_in": {
+        "kind": "zoom_push",
+        "duration": 0.35,
+        "ease": "cubic_out"
+      }
+    },
+    {
+      "id": "outro_isco",
+      "source": "isco",
+      "track": 0,
+      "trim_start": 0.5,
+      "duration": 3.0,
+      "layout": "full",
+      "fit": "blur_fill",
+      "transform": {
+        "scale": [
+          { "t": 0.0, "v": 1.0, "ease": "linear" },
+          { "t": 3.0, "v": 1.12, "ease": "smoothstep" }
+        ],
+        "shake": 0.25
+      },
+      "color": {
+        "lut": "cinema_gold.cube",
+        "lut_intensity": 0.85
+      },
+      "transition_in": {
+        "kind": "circle_open",
+        "duration": 0.40,
+        "ease": "expo_out"
+      },
+      "audio_volume": 0.0
+    },
+    {
+      "id": "pip_isco_card",
+      "source": "isco",
+      "track": 1,
+      "at": 3.4,
+      "trim_start": 1.0,
+      "duration": 2.4,
+      "layout": "pip_top_right",
+      "fit": "cover",
+      "transform": {
+        "enter": "pop",
+        "enter_dur": 0.30,
+        "exit": "fade",
+        "exit_dur": 0.25
+      },
+      "frame": {
+        "radius": 26,
+        "border_width": 3.5,
+        "border_color": "#ffd84d",
+        "shadow_blur": 34,
+        "shadow_opacity": 0.65,
+        "shadow_offset": [0, 12]
+      },
+      "audio_volume": 0.0
+    },
+    {
+      "id": "split_left_clip",
+      "source": "bodega",
+      "track": 1,
+      "at": 6.1,
+      "trim_start": 4.0,
+      "duration": 2.8,
+      "layout": { "x": 0.03, "y": 0.08, "w": 0.455, "h": 0.72 },
+      "fit": "cover",
+      "transform": {
+        "enter": "slide_right",
+        "enter_dur": 0.32,
+        "exit": "fade",
+        "exit_dur": 0.20
+      },
+      "frame": {
+        "radius": 22,
+        "border_width": 2.5,
+        "border_color": "#59ffc6",
+        "shadow_blur": 24,
+        "shadow_opacity": 0.55,
+        "shadow_offset": [0, 10]
+      },
+      "color": {
+        "lut": "film_warm",
+        "lut_intensity": 0.85
+      },
+      "audio_volume": 0.75,
+      "audio_bus": "voice",
+      "j_cut": 0.12
+    },
+    {
+      "id": "split_right_clip",
+      "source": "motor",
+      "track": 2,
+      "at": 6.1,
+      "trim_start": 8.0,
+      "duration": 2.8,
+      "layout": { "x": 0.515, "y": 0.08, "w": 0.455, "h": 0.72 },
+      "fit": "cover",
+      "transform": {
+        "enter": "slide_left",
+        "enter_dur": 0.32,
+        "exit": "fade",
+        "exit_dur": 0.20
+      },
+      "frame": {
+        "radius": 22,
+        "border_width": 2.5,
+        "border_color": "#ff9355",
+        "shadow_blur": 24,
+        "shadow_opacity": 0.55,
+        "shadow_offset": [0, 10]
+      },
+      "color": {
+        "lut": "vivid_pop",
+        "lut_intensity": 0.85
+      },
+      "audio_volume": 0.0
+    }
+  ],
+  "color": {
+    "lut": "clean_pro",
+    "lut_intensity": 0.65,
+    "vibrance": 0.10,
+    "vignette": 0.16,
+    "grain": 0.012
+  },
+  "graphics": [
+    {
+      "id": "hero_title",
+      "kind": "title",
+      "start": 0.25,
+      "end": 2.75,
+      "text": "xrust3d NLE",
+      "subtitle": "GPU · LUTs 3D · Transiciones · Audio -14.5 LUFS",
+      "accent": "#59ffc6",
+      "position": [0.5, 0.42]
+    },
+    {
+      "id": "speaker_lt",
+      "kind": "lower_third",
+      "start": 3.3,
+      "end": 5.8,
+      "text": "ISCO Studio",
+      "subtitle": "Picture-in-Picture + Sombra SDF en GPU",
+      "accent": "#ffd84d"
+    },
+    {
+      "id": "chapter_split",
+      "kind": "chapter",
+      "start": 6.15,
+      "end": 8.85,
+      "text": "03 · PANTALLA DIVIDIDA + LUTs",
+      "accent": "#ff9355"
+    },
+    {
+      "id": "callout_speed",
+      "kind": "callout",
+      "start": 9.3,
+      "end": 11.7,
+      "text": "100% RUST + GPU",
+      "subtitle": "Cero Chromium · Cero frames temporales",
+      "accent": "#59ffc6",
+      "position": [0.5, 0.20]
+    },
+    {
+      "id": "custom_svg_badge_left",
+      "kind": "svg",
+      "start": 0.2,
+      "end": 5.95,
+      "position": [0.025, 0.035],
+      "scale": 1.0,
+      "svg": "<g><rect x='0' y='0' width='218' height='46' rx='23' fill='#0a0e18' fill-opacity='0.82' stroke='#59ffc6' stroke-width='2'/><circle cx='24' cy='23' r='6' fill='#ff4253'/><text x='42' y='30' font-family='Segoe UI Black, Arial, sans-serif' font-size='18' font-weight='900' fill='#ffffff'>XRUST3D PRO</text></g>"
+    },
+    {
+      "id": "custom_svg_badge_right",
+      "kind": "svg",
+      "start": 6.1,
+      "end": 11.9,
+      "position": [0.86, 0.035],
+      "scale": 1.0,
+      "svg": "<g><rect x='0' y='0' width='218' height='46' rx='23' fill='#0a0e18' fill-opacity='0.82' stroke='#59ffc6' stroke-width='2'/><circle cx='24' cy='23' r='6' fill='#ff4253'/><text x='42' y='30' font-family='Segoe UI Black, Arial, sans-serif' font-size='18' font-weight='900' fill='#ffffff'>XRUST3D PRO</text></g>"
+    },
+    {
+      "id": "timeline_bar",
+      "kind": "progress_bar",
+      "start": 0.0,
+      "accent": "#59ffc6"
+    }
+  ],
+  "subtitles": {
+    "enabled": true,
+    "style": "karaoke",
+    "file": "subtitulos.srt",
+    "highlight_color": "#ffd84d",
+    "text_color": "#ffffff",
+    "max_words": 5
+  },
+  "audio": {
+    "voice_chain": {
+      "enabled": true,
+      "highpass_hz": 80.0,
+      "presence_db": 2.0,
+      "warmth_db": 1.0,
+      "comp_ratio": 2.6
+    },
+    "sidechain_ducking": true,
+    "auto_transition_sfx": true,
+    "music": [],
+    "sfx": [
+      { "at": 0.25, "sound": "boom", "volume": 0.55 },
+      { "at": 6.1, "sound": "chime", "volume": 0.35 },
+      { "at": 9.3, "sound": "riser", "volume": 0.35, "duration": 0.7 }
+    ],
+    "master_lufs": -14.5,
+    "ceiling_dbtp": -1.0
+  }
+}
