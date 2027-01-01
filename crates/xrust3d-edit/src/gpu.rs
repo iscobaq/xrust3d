@@ -562,7 +562,8 @@ pub struct GpuCompositor {
     /// `false` => current canvas is `canvas_a`, `true` => `canvas_b`.
     flip: bool,
 
-    src_tex: Option<(u32, u32, wgpu::Texture, wgpu::TextureView)>,
+    // Most recently used first, bounded by both allocation count and memory.
+    sources: Vec<(u32, u32, wgpu::Texture, wgpu::TextureView)>,
     readback_buf: wgpu::Buffer,
     padded_bytes_per_row: u32,
 
@@ -705,7 +706,7 @@ impl GpuCompositor {
             blur_a,
             blur_b,
             flip: false,
-            src_tex: None,
+            sources: Vec::new(),
             readback_buf,
             padded_bytes_per_row,
             luts: HashMap::new(),
@@ -773,11 +774,17 @@ impl GpuCompositor {
     }
 
     fn upload_source_rgba(&mut self, frame: &DecodedFrame) {
-        let needs_new = self
-            .src_tex
-            .as_ref()
-            .is_none_or(|(w, h, _, _)| *w != frame.width || *h != frame.height);
-        if needs_new {
+        if let Some(idx) = self.sources.iter().position(|&(w, h, _, _)| (w, h) == (frame.width, frame.height)) {
+            self.sources[..=idx].rotate_right(1);
+        } else {
+            let bytes = |w: u32, h: u32| u64::from(w) * u64::from(h) * 4;
+            let mut used = bytes(frame.width, frame.height);
+            self.sources.truncate(3);
+            self.sources.retain(|&(w, h, _, _)| {
+                let fits = used + bytes(w, h) <= 96 * 1024 * 1024;
+                if fits { used += bytes(w, h); }
+                fits
+            });
             let tex = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("edit_src_frame"),
                 size: wgpu::Extent3d {
@@ -793,9 +800,9 @@ impl GpuCompositor {
                 view_formats: &[],
             });
             let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            self.src_tex = Some((frame.width, frame.height, tex, view));
+            self.sources.insert(0, (frame.width, frame.height, tex, view));
         }
-        let (_, _, tex, _) = self.src_tex.as_ref().unwrap();
+        let (_, _, tex, _) = &self.sources[0];
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: tex,
@@ -1074,7 +1081,7 @@ impl GpuCompositor {
     }
 
     fn run_two_pass_blur(&self) {
-        let (_, _, _, src_view) = self.src_tex.as_ref().unwrap();
+        let (_, _, _, src_view) = &self.sources[0];
         let bw = self.blur_a.width as f32;
         let bh = self.blur_a.height as f32;
 
@@ -1199,7 +1206,7 @@ impl GpuCompositor {
             TargetChoice::ScratchIn => &self.scratch_in.view,
         };
 
-        let (_, _, _, src_view) = self.src_tex.as_ref().unwrap();
+        let (_, _, _, src_view) = &self.sources[0];
         let lut = &self.luts[&lut_key];
         let ubo = build_layer_uniforms(
             self.width,
@@ -1281,78 +1288,83 @@ impl GpuCompositor {
         base_dir: &Path,
         out_rgb: &mut Vec<u8>,
     ) -> Result<()> {
-        let lut_key = resolve_lut_key(self, Some(master_color), base_dir)?;
-        let (src_view, dst_target) = if !self.flip {
-            (&self.canvas_a.view, &self.canvas_b)
-        } else {
-            (&self.canvas_b.view, &self.canvas_a)
-        };
-        let lut = &self.luts[&lut_key];
-        let (grade0, grade1, lift, gamma, gain, dom_min, dom_max) =
-            pack_color_uniforms(Some(master_color), lut);
-
-        let ubo = PostUniforms {
-            grade0,
-            grade1,
-            lift,
-            gamma,
-            gain,
-            dom_min,
-            dom_max,
-            fx: [
-                master_color.vignette as f32,
-                master_color.grain as f32,
-                (frame_idx % 1024) as f32,
-                self.width as f32 / self.height.max(1) as f32,
-            ],
-        };
-        self.queue
-            .write_buffer(&self.post_ubo, 0, bytemuck::bytes_of(&ubo));
-
-        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("post_bg"),
-            layout: &self.post_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(src_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&lut.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: self.post_ubo.as_entire_binding(),
-                },
-            ],
-        });
-
         let mut enc = self.device.create_command_encoder(&Default::default());
-        {
-            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("post_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &dst_target.view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            rp.set_pipeline(&self.post_pipeline);
-            rp.set_bind_group(0, &bg, &[]);
-            rp.draw(0..3, 0..1);
-        }
+        // When the master is neutral the current canvas already contains the output.
+        if !master_color.is_neutral() {
+            let lut_key = resolve_lut_key(self, Some(master_color), base_dir)?;
+            let (src_view, dst_target) = if !self.flip {
+                (&self.canvas_a.view, &self.canvas_b)
+            } else {
+                (&self.canvas_b.view, &self.canvas_a)
+            };
+            let lut = &self.luts[&lut_key];
+            let (grade0, grade1, lift, gamma, gain, dom_min, dom_max) =
+                pack_color_uniforms(Some(master_color), lut);
 
+            let ubo = PostUniforms {
+                grade0,
+                grade1,
+                lift,
+                gamma,
+                gain,
+                dom_min,
+                dom_max,
+                fx: [
+                    master_color.vignette as f32,
+                    master_color.grain as f32,
+                    (frame_idx % 1024) as f32,
+                    self.width as f32 / self.height.max(1) as f32,
+                ],
+            };
+            self.queue
+                .write_buffer(&self.post_ubo, 0, bytemuck::bytes_of(&ubo));
+
+            let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("post_bg"),
+                layout: &self.post_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(src_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&lut.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: self.post_ubo.as_entire_binding(),
+                    },
+                ],
+            });
+
+            {
+                let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("post_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &dst_target.view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                rp.set_pipeline(&self.post_pipeline);
+                rp.set_bind_group(0, &bg, &[]);
+                rp.draw(0..3, 0..1);
+            }
+
+            self.flip = !self.flip;
+        }
+        let dst_target = if self.flip { &self.canvas_b } else { &self.canvas_a };
         enc.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &dst_target.tex,
@@ -1375,7 +1387,6 @@ impl GpuCompositor {
             },
         );
         self.queue.submit(Some(enc.finish()));
-        self.flip = !self.flip;
 
         let slice = self.readback_buf.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1706,6 +1717,10 @@ mod tests {
     fn gpu_compositor_renders_lut_pip_and_transition() {
         let mut gpu = GpuCompositor::new(320, 180).expect("GPU init");
         let base = std::env::temp_dir();
+        for n in [32, 48, 64, 80, 96, 48, 64] {
+            gpu.upload_source_rgba(&build_gradient_frame(n, n, [0; 3], [255; 3]));
+        }
+        assert_eq!(gpu.sources.iter().map(|s| s.0).collect::<Vec<_>>(), [64, 48, 96, 80]);
         let bg_frame = build_gradient_frame(64, 64, [30, 80, 160], [10, 20, 40]);
         let pip_frame = build_gradient_frame(64, 64, [240, 160, 40], [200, 60, 30]);
 

@@ -1,6 +1,7 @@
+use crate::alive::{AccentSpec, Gaze, Hinge, Sway, Watch};
 use crate::motion::{Mood, 
-    check_hex, check_model_ref, resolve_track, validate_models, Action, Aura, Bob, Copies, Critter, Facing, Follow, Grow, Label, Lamp, LightKey, Models,
-    Pattern, Physics, Rain, Shatter, SwarmMode, SwarmPhase, Target, Track, MAX_BODIES, MAX_COPIES,
+    check_hex, check_model_ref, resolve_track, validate_models, Action, Aura, Bob, Cape, Copies, Critter, Facing, Follow, Grow, Label, Lamp, LightKey, Models,
+    Motes, Pattern, Physics, Puff, Rain, Shatter, SwarmMode, SwarmPhase, Target, Track, Trail, MAX_BODIES, MAX_COPIES,
 };
 use crate::drawing::{Drawing, ShotStyle};
 use crate::time::{load_words, FrameRef, TimeResolver};
@@ -21,6 +22,17 @@ pub struct ShotCut {
     pub end: u32,
 }
 
+/// Explicit interpolation curve between pose keyframes (`None` keeps adaptive default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EaseKind {
+    Smooth,
+    Snap,
+    Bounce,
+    Heavy,
+    Linear,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ActorPose {
     #[serde(default)]
@@ -35,6 +47,12 @@ pub struct ActorPose {
     pub arm_l: Option<[f64; 3]>,
     #[serde(rename = "R", default)]
     pub arm_r: Option<[f64; 3]>,
+    /// Left wrist Euler rotation `[rx, ry, rz]` in degrees (orients left palm & hand-held props).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrist_l: Option<[f64; 3]>,
+    /// Right wrist Euler rotation `[rx, ry, rz]` in degrees (orients right palm & hand-held props).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrist_r: Option<[f64; 3]>,
     #[serde(default)]
     pub legs: Option<[f64; 2]>,
     /// V39 Whole-body root pitch/roll `[pitch_x, roll_y]` in degrees (e.g., `[-90, 0]` to lie flat on back!).
@@ -58,6 +76,9 @@ pub struct ActorPose {
     /// Animated multiplier over the actor's `size`, measured from the soles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<f64>,
+    /// Explicit easing curve (`smooth | snap | bounce | heavy | linear`) for transitions into/out of this pose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ease: Option<EaseKind>,
 }
 
 /// Body construction of an actor.
@@ -112,6 +133,8 @@ pub struct ActorSpec {
     pub anchors: HashMap<String, AnchorSpec>,
     #[serde(default)]
     pub faces: Vec<(FrameRef, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech: Option<crate::speech::Speech>,
     #[serde(default)]
     pub poses: Vec<(FrameRef, ActorPose)>,
     #[serde(default)]
@@ -147,6 +170,15 @@ pub struct ActorSpec {
     /// How they feel from each frame on: it changes the posture and the walk.
     #[serde(default)]
     pub mood: Vec<(FrameRef, Mood)>,
+    /// Overrides the `alive` of the plan for this actor.
+    #[serde(default)]
+    pub alive: Option<f64>,
+    /// Size of every gesture: 0.5 = contained, 1 = as written, 1.6 = cartoon.
+    #[serde(default = "default_one")]
+    pub energy: f64,
+    /// Whom or what they look at from each frame on: an actor, a prop, `"camera"`, a point, or `null` = as they please.
+    #[serde(default)]
+    pub watch: Vec<(FrameRef, Option<Watch>)>,
 }
 
 fn default_one() -> f64 {
@@ -180,6 +212,12 @@ pub struct ShotSpec {
     /// The shot as a drawing, a comic, pixels…
     #[serde(default)]
     pub style: Option<ShotStyle<FrameRef>>,
+    /// Cross-section cutaway plane `[nx, ny, nz, d]` in set-local coords; discards non-actor world where `dot(p, n) > d`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutaway: Option<[f64; 4]>,
+    /// Optional per-shot background-only bokeh blur (`0..1`), keeping focused actors crisp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg_blur: Option<f64>,
 }
 
 /// `{"actor": "Isco1", "amount": 0.8, "lag": 5}`: the camera travels `amount` of what the actor
@@ -202,7 +240,7 @@ fn track_lag() -> f64 {
     5.0
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StagePropPose {
     #[serde(default)]
     pub loc: Option<[f64; 3]>,
@@ -210,6 +248,8 @@ pub struct StagePropPose {
     pub rot: Option<[f64; 3]>,
     #[serde(default)]
     pub scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ease: Option<EaseKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,6 +314,42 @@ pub struct StagePropSpec {
     pub erase: Track<FrameRef>,
     #[serde(default)]
     pub lamp: Option<Lamp>,
+    /// A door, a window or a lid that turns about its edge.
+    #[serde(default)]
+    pub hinge: Option<Hinge<FrameRef>>,
+    /// Given way to the wind.
+    #[serde(default)]
+    pub sway: Option<Sway>,
+    /// Degrees per second about its own X, Y and Z: a fan, a wheel, the hand of a clock.
+    #[serde(default)]
+    pub spin: Option<[f64; 3]>,
+    /// A drawn accent, for a prop of kind `accent`.
+    #[serde(default)]
+    pub accent: Option<AccentSpec<FrameRef>>,
+    /// Stylized 3D smoke/dust puffs, for a prop of kind `puff`.
+    #[serde(default)]
+    pub puff: Option<Puff<FrameRef>>,
+    /// Glowing 3D motion trail ribbon, for a prop of kind `trail`.
+    #[serde(default)]
+    pub trail: Option<Trail<FrameRef>>,
+    /// Flowing 3D cloth cape attached to an actor, for a prop of kind `cape`.
+    #[serde(default)]
+    pub cape: Option<Cape>,
+    /// Floating ambient 3D dust/sparks/petals, for a prop of kind `motes`.
+    #[serde(default)]
+    pub motes: Option<Motes<FrameRef>>,
+}
+
+/// The finish is independent of stage lighting, material and authored drawing styles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Finish {
+    #[default]
+    Clean,
+    Cinema,
+    Original,
+    Master,
+    Isco,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -301,23 +377,29 @@ pub struct PlanSpec {
     pub sky_color: Option<String>,
     #[serde(default)]
     pub sky_strength: Option<f64>,
-    /// Crisp picture: 0 = the soft cinema look, 1 = short motion trails, hardly any lens blur and
-    /// nothing left over from earlier frames. Goes well with a render wider than 1920.
+    #[serde(default)]
+    pub finish: Finish,
+    /// Reduce the strength of explicitly enabled temporal and lens effects.
     #[serde(default)]
     pub sharp: f64,
-    #[serde(default = "default_true")]
-    pub motion_blur: bool,
+    #[serde(default)]
+    pub motion_blur: Option<bool>,
     /// Fluid acting: bodies pass through their poses without stopping, with anticipation, weight and
     /// follow-through, and gestures continue over the cuts. 0 = stop at every pose, 1 = natural.
     #[serde(default)]
     pub flow: f64,
-    /// V38 xRust3D Cinema Subsystem toggles (all enabled by default for V38 studio look).
+    /// Life nobody keys: blinking, eyes that follow whoever acts, small habits while waiting. 0 = none, 1 = natural.
+    #[serde(default)]
+    pub alive: f64,
+    /// Lighting and geometry are independent of the final image finish.
     #[serde(default = "default_true")]
     pub gi: bool,
+    #[serde(default)]
+    pub bake: bool,
     #[serde(default = "default_true")]
     pub volumetrics: bool,
-    #[serde(default = "default_true")]
-    pub taa: bool,
+    #[serde(default)]
+    pub taa: Option<bool>,
     #[serde(default = "default_true")]
     pub ssr: bool,
     #[serde(default = "default_true")]
@@ -373,6 +455,8 @@ pub struct ResolvedActor {
     pub opts: HashMap<String, serde_json::Value>,
     pub anchors: HashMap<String, AnchorSpec>,
     pub faces: Vec<(u32, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech: Option<crate::speech::Speech>,
     pub poses: Vec<(u32, ActorPose)>,
     pub props: Vec<ResolvedProp>,
     #[serde(default)]
@@ -399,6 +483,13 @@ pub struct ResolvedActor {
     pub erase: Track<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mood: Vec<(u32, Mood)>,
+    #[serde(default, skip_serializing_if = "crate::motion::is_zero")]
+    pub alive: f64,
+    #[serde(default = "default_one", skip_serializing_if = "crate::alive::is_one")]
+    pub energy: f64,
+    /// Where they look, ten times a second.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaze: Gaze,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -412,6 +503,9 @@ pub struct ResolvedCameraKey {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedShot {
+    /// Only the legacy cinema finish adds unkeyed handheld movement.
+    #[serde(default)]
+    pub camera_drift: bool,
     #[serde(default = "default_fps")]
     pub fps: u32,
     pub name: String,
@@ -428,6 +522,10 @@ pub struct ResolvedShot {
     pub flow: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<ShotStyle<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutaway: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg_blur: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -491,6 +589,29 @@ pub struct ResolvedStageProp {
     pub sketch: Track<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lamp: Option<Lamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hinge: Option<Hinge<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sway: Option<Sway>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spin: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<AccentSpec<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub puff: Option<Puff<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trail: Option<Trail<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cape: Option<Cape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motes: Option<Motes<u32>>,
+}
+
+impl ResolvedActor {
+    /// Name of the person, whatever the appearance is called.
+    pub fn who_or_name(&self) -> &str {
+        if self.who.is_empty() { &self.name } else { &self.who }
+    }
 }
 
 impl ResolvedStageProp {
@@ -526,7 +647,20 @@ impl ResolvedStageProp {
             sketch: Vec::new(),
             erase: Vec::new(),
             lamp: None,
+            hinge: None,
+            sway: None,
+            spin: None,
+            accent: None,
+            puff: None,
+            trail: None,
+            cape: None,
+            motes: None,
         }
+    }
+
+    /// True when this prop generates per-subframe dynamic 3D VFX meshes (`puff`, `trail`, `cape`, `motes`).
+    pub fn is_vfx(&self) -> bool {
+        self.puff.is_some() || self.trail.is_some() || self.cape.is_some() || self.motes.is_some()
     }
 
     /// Uses any procedural motion beyond plain keyframes.
@@ -544,6 +678,10 @@ impl ResolvedStageProp {
             || self.critter.is_some()
             || self.flex > 0.0
             || self.drawing.is_some()
+            || self.hinge.is_some()
+            || self.sway.is_some()
+            || self.spin.is_some()
+            || self.accent.is_some()
     }
 }
 
@@ -561,14 +699,18 @@ pub struct SceneIr {
     pub sky_color: String,
     pub sky_strength: f64,
     #[serde(default)]
+    pub finish: Finish,
+    #[serde(default)]
     pub sharp: f64,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub motion_blur: bool,
     #[serde(default = "default_true")]
     pub gi: bool,
+    #[serde(default)]
+    pub bake: bool,
     #[serde(default = "default_true")]
     pub volumetrics: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub taa: bool,
     #[serde(default = "default_true")]
     pub ssr: bool,
@@ -766,6 +908,17 @@ pub fn compile_plan_spec(
         bail!("El primer plano debe iniciar exactamente en el fotograma 0");
     }
 
+    let finish = match std::env::var("XRUST3D_PROFILE").as_deref() {
+        Ok("isco") => Finish::Isco,
+        Ok("original") => Finish::Original,
+        Ok("master") => Finish::Master,
+        Ok("clean") => Finish::Clean,
+        Ok("cinema") if !crate::clean_output() => Finish::Cinema,
+        _ if crate::clean_output() => Finish::Clean,
+        _ => spec.finish,
+    };
+    let clean = crate::clean_output() || matches!(finish, Finish::Original | Finish::Master | Finish::Isco);
+    let cinema = finish == Finish::Cinema;
     let mut shots = Vec::with_capacity(raw_shots.len());
     for i in 0..raw_shots.len() {
         let (ref name, ref set, ref transition, ref keys, ref shake) = raw_shots[i];
@@ -784,6 +937,7 @@ pub fn compile_plan_spec(
             );
         }
         shots.push(ResolvedShot {
+            camera_drift: cinema,
             fps: spec.fps,
             name: name.clone(),
             set: set.clone(),
@@ -794,6 +948,8 @@ pub fn compile_plan_spec(
             shake: shake.clone(),
             flow: spec.flow > 0.0,
             style: spec.shots[i].style.as_ref().map(|s| s.resolve(&resolver, name)).transpose()?,
+            cutaway: spec.shots[i].cutaway,
+            bg_blur: spec.shots[i].bg_blur,
         });
     }
 
@@ -806,6 +962,7 @@ pub fn compile_plan_spec(
 
     // Resolve actors and enforce studio guardrails (zero star-eyes!)
     let mut actors = Vec::with_capacity(spec.actors.len());
+    let mut watch = Vec::with_capacity(spec.actors.len());
     for a in &spec.actors {
         if !spec.sets.contains_key(&a.set) {
             bail!("Actor '{}' apunta a set desconocido '{}'", a.name, a.set);
@@ -848,6 +1005,19 @@ pub fn compile_plan_spec(
         if !a.mood.is_empty() && (flow == 0.0 || a.rig == Rig::R6) {
             bail!("'{}' usa `mood`: añade \"rig\": \"articulated\" al actor y \"flow\": 1 al plan", a.name);
         }
+        let alive = a.alive.unwrap_or(spec.alive);
+        if !(0.0..=2.0).contains(&alive) || !(0.3..=2.0).contains(&a.energy) {
+            bail!("'{}': `alive` va de 0 a 2 y `energy` de 0.3 a 2", a.name);
+        }
+        if flow == 0.0 && (alive > 0.0 || !a.watch.is_empty() || a.energy != 1.0) {
+            bail!("'{}' usa `alive`, `watch` o `energy`: añade \"flow\": 1 al plan", a.name);
+        }
+        if alive == 0.0 && !a.watch.is_empty() {
+            bail!("'{}' usa `watch`: añade \"alive\": 1 al plan", a.name);
+        }
+        let mut looks = a.watch.iter().map(|(f, w)| Ok((resolver.resolve(f)?.max(0) as u32, w.clone()))).collect::<Result<Vec<_>>>()?;
+        looks.sort_by_key(|w| w.0);
+        watch.push(looks);
         let mut mood = a.mood.iter().map(|(f, m)| Ok((resolver.resolve(f)?.max(0) as u32, *m))).collect::<Result<Vec<_>>>()?;
         mood.sort_by_key(|m| m.0);
         let actions = a
@@ -903,7 +1073,10 @@ pub fn compile_plan_spec(
             None
         };
 
+        let mut speech=a.speech.clone();
+        if let Some(voice)=&mut speech {voice.resolve(&a.name,spec.fps,end)?;}
         actors.push(ResolvedActor {
+            speech,
             fps: spec.fps,
             name: a.name.clone(),
             kind: a.kind.clone(),
@@ -929,6 +1102,9 @@ pub fn compile_plan_spec(
             flat: sketch_track(&resolver, &a.flat, &a.name, "flat")?,
             hat: resolve_track(&resolver, &a.hat)?,
             mood,
+            alive,
+            energy: a.energy,
+            gaze: Vec::new(),
         });
     }
     crate::flow::carry_over_cuts(&mut actors);
@@ -1002,6 +1178,35 @@ pub fn compile_plan_spec(
         if let Some(l) = &sp.lamp {
             l.check(&sp.name)?;
         }
+        if (sp.kind == "accent") != sp.accent.is_some() {
+            bail!("'{}': `accent` y \"kind\": \"accent\" van siempre juntos", sp.name);
+        }
+        if (sp.kind == "puff") != sp.puff.is_some() {
+            bail!("'{}': `puff` y \"kind\": \"puff\" van siempre juntos", sp.name);
+        }
+        if (sp.kind == "trail") != sp.trail.is_some() {
+            bail!("'{}': `trail` y \"kind\": \"trail\" van siempre juntos", sp.name);
+        }
+        if (sp.kind == "cape") != sp.cape.is_some() {
+            bail!("'{}': `cape` y \"kind\": \"cape\" van siempre juntos", sp.name);
+        }
+        if (sp.kind == "motes") != sp.motes.is_some() {
+            bail!("'{}': `motes` y \"kind\": \"motes\" van siempre juntos", sp.name);
+        }
+        if let Some(c) = &sp.cape {
+            c.check(&actor_names, &sp.name)?;
+        }
+        if (sp.accent.is_some() || sp.hinge.is_some() || sp.puff.is_some() || sp.trail.is_some() || sp.cape.is_some() || sp.motes.is_some())
+            && (sp.copies.is_some() || sp.physics.is_some() || sp.shatter.is_some() || !sp.swarm.is_empty())
+        {
+            bail!("'{}': una puerta, acento o efecto VFX no admiten `copies`, `physics`, `shatter` ni `swarm`", sp.name);
+        }
+        if sp.sway.as_ref().and_then(|s| s.pendulum).is_some_and(|len| !(0.05..=30.0).contains(&len)) {
+            bail!("'{}': sway.pendulum debe medir entre 0.05 y 30 metros", sp.name);
+        }
+        if sp.sway.as_ref().is_some_and(|s| !(0.0..=6.0).contains(&s.amount) || s.period < 0.2) || (sp.sway.is_some() && (sp.physics.is_some() || sp.shatter.is_some() || sp.flex > 0.0)) {
+            bail!("'{}': en `sway`, `amount` va de 0 a 6 y `period` es al menos 0.2; no se junta con `physics`, `shatter` ni `flex`", sp.name);
+        }
         let mut tint = Vec::with_capacity(sp.tint.len());
         for (fref, hex) in &sp.tint {
             check_hex(hex, &sp.name)?;
@@ -1024,6 +1229,8 @@ pub fn compile_plan_spec(
         } else {
             None
         };
+        let accent = sp.accent.as_ref().map(|a| a.resolve(&resolver, &sp.name)).transpose()?;
+        let window = window.or(accent.as_ref().map(|a| [a.at, a.at + a.lasts(spec.fps)]));
         stage_props.push(ResolvedStageProp {
             name: sp.name.clone(),
             kind: sp.kind.clone(),
@@ -1054,6 +1261,14 @@ pub fn compile_plan_spec(
             sketch: sketch_track(&resolver, &sp.sketch, &sp.name, "sketch")?,
             erase: resolve_track(&resolver, &sp.erase)?,
             lamp: sp.lamp.clone(),
+            hinge: sp.hinge.as_ref().map(|h| h.resolve(&resolver, &sp.name)).transpose()?,
+            sway: sp.sway.clone(),
+            spin: sp.spin,
+            accent,
+            puff: sp.puff.as_ref().map(|p| p.resolve(&resolver, &sp.name)).transpose()?,
+            trail: sp.trail.as_ref().map(|t| t.resolve(&resolver, &actor_names, &sp.name)).transpose()?,
+            cape: sp.cape.clone(),
+            motes: sp.motes.as_ref().map(|m| m.resolve(&resolver, &sp.name)).transpose()?,
         });
     }
 
@@ -1091,6 +1306,8 @@ pub fn compile_plan_spec(
         stage_props.push(sparks);
     }
 
+    crate::alive::enliven(&mut actors, &watch, &shots, &stage_props, end)?;
+
     let mut lights = HashMap::new();
     for (set, keys) in &spec.lights {
         if !spec.sets.contains_key(set) {
@@ -1105,6 +1322,18 @@ pub fn compile_plan_spec(
         lights.insert(set.clone(), v);
     }
 
+    for drawing in stage_props.iter_mut().filter_map(|p| p.drawing.as_mut()) {
+        use crate::drawing::Hand;
+        if (clean && finish != Finish::Isco) || drawing.hand == Hand::Auto {
+            drawing.hand = if cinema { Hand::Crayon } else { Hand::Clean };
+        }
+    }
+    if clean {
+        for shot in &mut shots {
+            shot.style = None;
+            shot.transition = None;
+        }
+    }
     Ok(SceneIr {
         source: spec.source.clone(),
         output,
@@ -1119,10 +1348,12 @@ pub fn compile_plan_spec(
             .unwrap_or_else(|| "c3d6ff".to_string()),
         sky_strength: spec.sky_strength.unwrap_or(0.55),
         sharp: spec.sharp.clamp(0.0, 1.0),
-        motion_blur: spec.motion_blur,
+        finish,
+        motion_blur: !clean && spec.motion_blur.unwrap_or(cinema),
         gi: spec.gi,
+        bake: spec.bake,
         volumetrics: spec.volumetrics,
-        taa: spec.taa,
+        taa: !clean && spec.taa.unwrap_or(cinema),
         ssr: spec.ssr,
         secondary_physics: spec.secondary_physics,
         ik: spec.ik,
@@ -1256,7 +1487,41 @@ mod tests {
     }
 
     #[test]
-    fn the_crisp_picture_is_only_for_plans_that_ask() {
+    fn clean_finish_keeps_lighting_and_disables_implicit_temporal_filters() {
+        let ir = compile(serde_json::json!({})).unwrap();
+        assert_eq!(ir.finish, Finish::Clean);
+        assert!(!ir.shots[0].camera_drift);
+        assert!(!ir.taa && !ir.motion_blur && ir.gi && ir.ssr);
+        let cinema = compile(serde_json::json!({"finish":"cinema"})).unwrap();
+        assert!(cinema.shots[0].camera_drift);
+        assert!(cinema.taa && cinema.motion_blur && cinema.finish == Finish::Cinema);
+        let custom = compile(serde_json::json!({"taa":true})).unwrap();
+        assert!(custom.taa && !custom.motion_blur);
+        let custom = compile(serde_json::json!({"finish":"cinema","motion_blur":false})).unwrap();
+        assert!(custom.taa && !custom.motion_blur);
+        assert!(compile(serde_json::json!({"finish":"invalid"})).is_err());
+    }
+
+    #[test]
+    fn drawings_follow_the_finish_unless_an_artist_chooses_a_hand() {
+        use crate::drawing::Hand;
+        let hand = |finish: &str, drawing: serde_json::Value| {
+            let ir = compile(serde_json::json!({"finish": finish,
+                "stage_props":[{"kind":"drawing","name":"d","set":"A","drawing":drawing}]
+            })).unwrap();
+            ir.stage_props[0].drawing.as_ref().unwrap().hand
+        };
+        assert_eq!(hand("clean",serde_json::json!({"show":"corazon"})), Hand::Clean);
+        assert_eq!(hand("cinema",serde_json::json!({"show":"corazon"})), Hand::Crayon);
+        assert_eq!(hand("isco",serde_json::json!({"show":"corazon","hand":"anime"})), Hand::Anime);
+        let ir = compile(serde_json::json!({"finish":"isco","taa":true,"motion_blur":true})).unwrap();
+        assert!(!ir.taa && !ir.motion_blur);
+        assert_eq!(ir.finish, Finish::Isco);
+        assert_eq!(hand("clean",serde_json::json!({"show":"corazon","hand":"anime"})), Hand::Anime);
+    }
+
+    #[test]
+    fn sharp_still_controls_the_strength_of_optional_filters() {
         assert_eq!(compile(serde_json::json!({})).unwrap().sharp, 0.0);
         assert_eq!(compile(serde_json::json!({"sharp":1})).unwrap().sharp, 1.0);
         assert_eq!(compile(serde_json::json!({"sharp":7})).unwrap().sharp, 1.0);

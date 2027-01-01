@@ -1188,15 +1188,20 @@ pub fn compute_bones(stage_origin: Vec3, pose: &EvalActorPose, sec: SecondaryPos
     };
     let forearm_l = bend(arm_l, UPPER_ARM * k.arm, -pose.elbows[0]);
     let forearm_r = bend(arm_r, UPPER_ARM * k.arm, -pose.elbows[1]);
-    let palm = |arm: Mat4, forearm: Mat4, elbow: f32| {
-        if elbow == 0.0 {
+    let palm = |arm: Mat4, forearm: Mat4, elbow: f32, wrist: [f32; 3]| {
+        let base = if elbow == 0.0 {
             arm * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.753 * k.arm))
         } else {
             forearm * Mat4::from_translation(Vec3::new(0.0, 0.0, -FOREARM * k.arm))
+        };
+        if wrist == [0.0; 3] {
+            base
+        } else {
+            base * euler_xyz_deg(wrist)
         }
     };
-    let palm_l = palm(arm_l, forearm_l, pose.elbows[0]);
-    let palm_r = palm(arm_r, forearm_r, pose.elbows[1]);
+    let palm_l = palm(arm_l, forearm_l, pose.elbows[0], pose.wrist_l);
+    let palm_r = palm(arm_r, forearm_r, pose.elbows[1], pose.wrist_r);
     let leg = |side: f32, i: usize| {
         root * Mat4::from_translation(Vec3::new(side * k.hip_x(), 0.0, k.hip() + foot_lift[i]))
             * Mat4::from_rotation_x(legs_rot[i].to_radians())

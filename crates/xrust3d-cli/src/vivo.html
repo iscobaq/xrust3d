@@ -40,6 +40,12 @@ footer{grid-column:1/-1;border-top:1px solid var(--raya);padding:10px 16px 14px;
 #claves::before{content:"";position:absolute;left:0;right:0;top:5px;height:1px;background:var(--raya)}
 #claves span{position:absolute;top:2px;width:7px;height:7px;transform:translateX(-50%) rotate(45deg);background:#8da2be;outline:1px solid var(--fondo)}
 #claves span.activa{background:var(--verde);outline:2px solid var(--verde);z-index:1}
+#inspector{font-size:13px;color:var(--suave)}
+#inspector select,#inspector input[type=number]{background:var(--panel);color:var(--texto);border:1px solid var(--raya);border-radius:5px;padding:5px}
+#inspector input[type=number]{width:76px;font-variant-numeric:tabular-nums}
+#objetos{max-width:235px}
+#posiciones{display:flex;gap:4px;overflow:auto;max-width:260px}
+#posiciones button{padding:4px 7px}
 #edicion{font-size:13px;color:var(--suave)}
 #edicion button{color:var(--texto)}
 #edicion #guardar{background:var(--verde);color:#0d1a10;font-weight:600}
@@ -68,6 +74,15 @@ input{accent-color:var(--verde)}
 <footer>
   <div id="linea" tabindex="0" role="slider" aria-label="Momento del video" aria-valuemin="0"><div id="aguja"></div></div>
   <div id="claves" aria-hidden="true" hidden></div>
+  <div class="fila" id="inspector" hidden>
+    <label>Escena <select id="objetos"></select></label>
+    <label>X <input type="number" step="0.05" id="px"></label>
+    <label>Y <input type="number" step="0.05" id="py"></label>
+    <label>Z <input type="number" step="0.05" id="pz"></label>
+    <label><input id="base" type="checkbox" checked> Posición base</label>
+    <button id="mover">Guardar posición</button>
+    <span id="posiciones" aria-label="Claves de posición"></span>
+  </div>
   <div id="edicion" class="fila" hidden>
     <button id="anterior" aria-label="Clave anterior">‹</button><span id="claveActual">Cámara</span><button id="proxima" aria-label="Clave siguiente">›</button>
     <button id="encuadrar">Ajustar cámara</button>
@@ -97,6 +112,7 @@ const reloj=()=>conAudio&&!audio.paused&&!audio.ended?audio.currentTime*info.fps
 async function pedir(f){
   const mio=turno,t=performance.now();enVuelo++;
   let u=`/cuadro?f=${f}&g=${$('graficos').checked?1:0}`;
+  if(!sonando)u+="&png=1";
   if(libre)u+='&c='+[...libre.eye,...libre.target,libre.lens].map(v=>v.toFixed(4));
   try{
     const r=await fetch(u);if(!r.ok)throw new Error(await r.text());
@@ -158,6 +174,7 @@ function ir(f){
   const antes=plano(cuadro);
   cuadro=Math.max(0,Math.min(info.fin-1,Math.round(f)));
   if(libre&&plano(cuadro)!==antes)soltar();
+  if(!$('base').checked)posicion();
   relojBase=cuadro;relojInicio=performance.now();
   if(conAudio)audio.currentTime=cuadro/info.fps;
   vaciar();
@@ -179,7 +196,7 @@ function controles(){
   $('edicion').hidden=$('claves').hidden=!camara;
   $('guardar').hidden=$('lente').hidden=!libre;
   $('encuadrar').hidden=!!libre;
-  $('guardar').disabled=guardando;
+  $('guardar').disabled=$('mover').disabled=guardando;
   $('deshacer').disabled=guardando||!info?.deshacer;
   $('rehacer').disabled=guardando||!info?.rehacer;
   if(libre){$('focal').value=libre.lens;$('mm').textContent=libre.lens.toFixed(1)+' mm'}
@@ -195,10 +212,45 @@ async function tomar(){
   $('mensaje').textContent='';controles();refrescar();return libre;
 }
 function soltar(){libre=null;$('libre').hidden=true;$('ayuda').hidden=false;controles();vaciar()}
+function posicion(){
+  const o=info?.objetos?.[$('objetos').selectedIndex];
+  $('posiciones').replaceChildren();
+  if(!o)return;
+  const p=$('base').checked?o.loc:(o.poses.findLast(k=>k[0]<=cuadro)?.[1]||o.loc);
+  ['px','py','pz'].forEach((id,i)=>$(id).value=p[i]);
+  $('mover').textContent=$('base').checked?'Guardar posición':'Guardar clave en f'+cuadro;
+  for(const [f] of o.poses){
+    const b=document.createElement('button');b.textContent='f'+f;
+    b.onclick=()=>{$('base').checked=false;saltar(f);posicion()};
+    $('posiciones').append(b);
+  }
+}
+function inspector(){
+  const sel=$('objetos'), was=sel.value;
+  sel.replaceChildren();
+  $('inspector').hidden=!info.objetos?.length;
+  for(const o of info.objetos||[]){
+    const opt=new Option(o.set+' · '+o.nombre,(o.actor?'a':'p')+o.id);
+    sel.add(opt);if(opt.value===was)opt.selected=true;
+  }
+  posicion();
+}
+$('objetos').onchange=$('base').onchange=posicion;
+$('mover').onclick=()=>editar('mover');
 async function editar(accion){
   if(guardando||!info?.camara)return;
   parar();
   const q=new URLSearchParams({v:info.version,accion,f:cuadro});
+  if(accion==='mover'){
+    const o=info.objetos[$('objetos').selectedIndex];
+    if(!o)return;
+    q.set('id',o.id);q.set('tipo',o.actor?'actor':'objeto');q.set('base',$('base').checked?'1':'0');
+    for(const axis of ['x','y','z']){
+      const v=$('p'+axis).valueAsNumber;
+      if(!Number.isFinite(v)){$('mensaje').textContent='Falta la coordenada '+axis;return}
+      q.set(axis,v);
+    }
+  }
   if(accion==='guardar'){
     if(!libre)return;
     q.set('c',[...libre.eye,...libre.target,libre.lens].map(v=>v.toFixed(5)).join(','));
@@ -208,7 +260,7 @@ async function editar(accion){
     const r=await fetch('/clave?'+q,{method:'POST',headers:{'X-Xrust3d-Edit':'1'}});
     if(!r.ok)throw new Error(await r.text());
     soltar();
-    $('mensaje').textContent=accion==='guardar'?'Clave guardada en el plan':accion==='deshacer'?'Cambio deshecho':'Cambio rehecho';
+    $('mensaje').textContent=accion==='mover'?'Posición guardada':accion==='guardar'?'Clave guardada en el plan':accion==='deshacer'?'Cambio deshecho':'Cambio rehecho';
   }catch(e){$('mensaje').textContent=e.message}
   finally{guardando=false;controles()}
 }
@@ -287,7 +339,7 @@ linea.addEventListener('pointermove',e=>{if(jala)punto(e)});
 for(const n of ['pointerup','pointercancel'])linea.addEventListener(n,()=>jala=false);
 addEventListener('keydown',e=>{
   if(e.key==='Escape'){$('revision').open=false;$('nota').hidden=true;return}
-  if(e.target===$('focal'))return;
+  if(e.target.matches('input,select'))return;
   if(!info||e.ctrlKey||e.altKey||e.metaKey)return;const n=info.planos.indexOf(plano(cuadro)),paso=e.shiftKey?info.fps:1;
   const boton=e.target.tagName==='BUTTON'||e.target.tagName==='INPUT';
   if(e.key===' '&&!boton)alternar();
@@ -308,7 +360,7 @@ async function vigilar(){
     if(n.version&&(!info||n.version!==info.version)){
       const primera=!info;info=n;document.title=n.nombre+' · en vivo';$('nombre').textContent=n.nombre;
       if(libre)soltar();
-      controles();ultimoMarcado=-1;
+      controles();inspector();ultimoMarcado=-1;
       mostrarAvisos(n.avisos||[]);
       $('claves').replaceChildren();
       for(const f of n.claves||[]){

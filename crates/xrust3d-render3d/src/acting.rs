@@ -210,6 +210,53 @@ pub(crate) fn act(a: &Action<u32>, t: f32, total: f32, k: &Ctx) -> Gesture {
             g.shake = 1.0 * e;
             g.legs.sag = 36.0 * e;
         }
+        // ----- Habits of someone who waits -----
+        K::ShiftWeight => {
+            let e = io(13.0, 15.0);
+            // The free knee gives; the hips and the shoulders tilt opposite ways.
+            (g.legs.hips[other], g.legs.knees[other]) = (-13.0, 25.0);
+            (g.legs.weight, g.legs.stance) = (e, true);
+            g.torso = [1.5 * e, 5.0 * s * e, 4.0 * s * e];
+            g.head = [0.0, -5.5 * s * e, -3.0 * s * e];
+        }
+        K::HandHip => {
+            let e = io(10.0, 12.0);
+            g.put(main, e, at(0.50, 0.10, 0.16));
+            (g.legs.hips[other], g.legs.knees[other]) = (-9.0, 18.0);
+            (g.legs.weight, g.legs.stance) = (e, true);
+            g.torso = [-2.0 * e, 3.5 * s * e, 5.0 * s * e];
+            g.head = [-2.0 * e, -4.0 * s * e, 0.0];
+        }
+        K::Scratch => {
+            let e = io(9.0, 11.0);
+            let rub = (beat * 2.0).sin();
+            g.put(main, e, at(0.40, 0.06, 1.44 + 0.035 * rub));
+            g.torso = [2.0 * e, -2.5 * s * e, 0.0];
+            g.head = [(9.0 + 1.2 * rub) * e, 7.0 * s * e, 6.0 * s * e];
+        }
+        K::Straps => {
+            let e = io(9.0, 11.0);
+            let pull = 0.5 - 0.5 * (beat * 0.5).cos();
+            g.both(e, at(0.23, 0.40 + 0.07 * pull, 0.56));
+            g.torso[0] = (-3.0 - 4.0 * pull) * e;
+            g.head[0] = -3.0 * pull * e;
+            g.hop = 0.012 * pull * e;
+        }
+        K::FootTap => {
+            let e = io(8.0, 9.0);
+            let tap = (beat * 2.0).sin().max(0.0).powf(0.8);
+            (g.legs.hips[main], g.legs.knees[main]) = (-9.0 - 9.0 * tap, 7.0 + 8.0 * tap);
+            (g.legs.weight, g.legs.stance) = (e, true);
+            g.torso = [1.0 * e, 3.0 * s * e, 0.0];
+            g.head = [2.5 * tap * e, 0.0, 5.0 * s * e];
+        }
+        K::RollShoulders => {
+            let e = io(9.0, 11.0);
+            let (sin, cos) = beat.sin_cos();
+            g.both(e, ([8.0 * sin, -9.0 - 5.0 * cos, 0.0], 14.0 + 6.0 * sin));
+            g.torso = [-3.5 * sin * e, 2.0 * cos * e, 0.0];
+            g.head = [3.0 * sin * e, 9.0 * (beat * 0.5).sin() * e, 0.0];
+        }
         K::Stretch => {
             let up = ramp(t / (total * 0.36)) * ramp((total - t) / (total * 0.34));
             g.both(up, ([-174.0, 9.0 + 5.0 * beat.sin(), 0.0], 8.0));

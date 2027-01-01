@@ -11,6 +11,7 @@ use xrust3d_render3d::live::View;
 
 pub enum Action {
     Key(u32, View),
+    Move(bool, usize, Option<u32>, [f64;3]),
     Undo,
     Redo,
 }
@@ -26,6 +27,46 @@ struct RawShot<'a> {
     #[serde(borrow)]
     camera: Vec<&'a RawValue>,
     track: Option<Value>,
+}
+
+// Mutate only one object. Keep symbolic frame references and the rest of the document.
+fn moved(text:&str, scene:&SceneIr, actor:bool, idx:usize, at:Option<u32>, xyz:[f64;3])->Result<String>{
+    ensure!(xyz.iter().all(|n| n.is_finite() && n.abs()<1e6), "Coordenadas fuera de rango");
+    #[derive(Deserialize)]
+    struct Objects<'a>{
+        #[serde(default,borrow)]
+        actors:Vec<&'a RawValue>,
+        #[serde(default,borrow)]
+        stage_props:Vec<&'a RawValue>,
+    }
+    let raw:Objects=serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+    let item=if actor{raw.actors}else{raw.stage_props};
+    let old=item.get(idx).context("El objeto pertenece a una plantilla")?.get();
+    let mut object:Value=serde_json::from_str(old)?;
+    let (name,frames):(&str,Vec<u32>)=if actor{
+        let a=scene.actors.get(idx).context("Actor desconocido")?;
+        (&a.name,a.poses.iter().map(|p|p.0).collect())
+    }else{
+        let p=scene.stage_props.get(idx).context("Objeto desconocido")?;
+        (&p.name,p.poses.iter().map(|p|p.0).collect())
+    };
+    ensure!(object["name"]==name,"El objeto procede de una plantilla");
+    if let Some(frame)=at{
+        ensure!(frame<scene.end,"Fotograma fuera de rango");
+        if object.get("poses").is_none(){object["poses"]=json!([]);}
+        let poses=object["poses"].as_array_mut().context("Poses no editables")?;
+        ensure!(poses.len()==frames.len(),"Las poses proceden de una plantilla");
+        let i=frames.partition_point(|&f|f<frame);
+        if frames.get(i)==Some(&frame) {
+            poses[i][1]["loc"]=json!(xyz);
+        } else {
+            poses.insert(i,json!([frame,{"loc":xyz}]));
+        }
+    }else{object["loc"]=json!(xyz);}
+    let offset=old.as_ptr() as usize-text.as_ptr() as usize;
+    let mut next=text.to_owned();
+    next.replace_range(offset..offset+old.len(),&object.to_string());
+    Ok(next)
 }
 
 fn changed(text: &str, scene: &SceneIr, frame: u32, view: View) -> Result<String> {
@@ -112,6 +153,7 @@ impl History {
         action: Action,
     ) -> Result<()> {
         let next = match action {
+            Action::Move(actor,idx,at,xyz) => moved(&self.current,scene,actor,idx,at,xyz)?,
             Action::Key(frame, view) => changed(&self.current, scene, frame, view)?,
             Action::Undo => self.past.back().context("Nada que deshacer")?.clone(),
             Action::Redo => self.future.last().context("Nada que rehacer")?.clone(),
@@ -152,7 +194,7 @@ impl History {
                 self.future.pop();
                 self.past.push_back(before);
             }
-            Action::Key(..) => {
+            Action::Key(..) | Action::Move(..) => {
                 self.future.clear();
                 if self.past.len() == 24 {
                     self.past.pop_front();

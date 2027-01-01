@@ -269,6 +269,46 @@ pub fn audit_scene_coherence(ir: &SceneIr) -> CoherenceReport {
                     ),
                 });
             }
+            // Catch accidental moonwalking / walking backwards unless explicitly tumbling/dodging.
+            if horiz > 0.70 && !airborne && visible {
+                let mid = (f0 + f1) / 2;
+                let yaw_deg = actor
+                    .poses
+                    .iter()
+                    .rev()
+                    .find(|(kf, p)| *kf <= mid && p.yaw.is_some())
+                    .and_then(|(_, p)| p.yaw)
+                    .unwrap_or(actor.yaw);
+                let tilted = pose0.root_rot.is_some_and(|r| r[0].abs() > 20.0 || r[1].abs() > 20.0)
+                    || pose1.root_rot.is_some_and(|r| r[0].abs() > 20.0 || r[1].abs() > 20.0);
+                let recoil_act = actor.actions.iter().any(|a| {
+                    a.at <= f1
+                        && a.end() >= f0
+                        && matches!(
+                            a.kind,
+                            crate::motion::ActionKind::FallBack
+                                | crate::motion::ActionKind::Backflip
+                                | crate::motion::ActionKind::Dodge
+                                | crate::motion::ActionKind::Pull
+                        )
+                });
+                let dx = p1[0] - p0[0];
+                let dy = p1[1] - p0[1];
+                let rad = yaw_deg.to_radians();
+                let along = (dx * rad.sin() + dy * (-rad.cos())) / horiz;
+                if !tilted && !recoil_act && along < -0.45 {
+                    let ideal = dx.atan2(-dy).to_degrees();
+                    rep.issues.push(CoherenceIssue {
+                        gate: "C2_WALKING_BACKWARDS".into(),
+                        severity: "ERROR".into(),
+                        frame: f0,
+                        message: format!(
+                            "'{}' camina hacia atrás {:.2}m (f{f0}..f{f1}, yaw={:.0}°, frente natural ~{:.0}°)",
+                            actor.name, horiz, yaw_deg, ideal
+                        ),
+                    });
+                }
+            }
         }
     }
 

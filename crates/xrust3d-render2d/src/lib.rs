@@ -306,16 +306,9 @@ impl Compositor {
             "1:a:0",
             "-t",
             &format!("{dur_sec:.6}"),
-            "-vf",
-            "scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p",
-            "-colorspace",
-            "bt709",
-            "-color_trc",
-            "bt709",
-            "-color_primaries",
-            "bt709",
         ]);
 
+        anyhow::ensure!(!matches!(cfg.encoder,VideoEncoder::Alpha|VideoEncoder::Graphics),"Usa produce para exportar capas MOV");
         cfg.encoder.configure(&mut cmd, cfg.width, cfg.height, cfg.fps)?;
 
         cmd.args([
@@ -589,13 +582,35 @@ pub fn overlay_rgb_frame_in_place(
     show_subs: bool,
     grade: &GradeParams,
 ) -> Result<bool> {
+    overlay_rgb_sample(renderer,rgb,width,height,frame_idx,frame_idx as f64,track,words,show_subs,grade)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn overlay_rgb_sample(
+    renderer: &OverlayRenderer,
+    rgb: &mut [u8],
+    width: u32,
+    height: u32,
+    frame_idx: u32,
+    sample: f64,
+    track: Option<&CompiledTrack>,
+    words: &[WordTiming],
+    show_subs: bool,
+    grade: &GradeParams,
+) -> Result<bool> {
     let canvas = track
         .map(|t| t.canvas)
         .unwrap_or_else(|| if height > width { [1080, 1920] } else { [1920, 1080] });
-    grade.grade.apply_rgb24(rgb);
+    let stride = rgb.len() / (width as usize * height as usize);
+    match stride {
+        6 => grade.grade.apply_wide(rgb),
+        4 => {},
+        3 => grade.grade.apply_rgb24(rgb),
+        _ => anyhow::bail!("Formato de composición desconocido"),
+    }
 
     let said = on_screen(words, frame_idx, track);
-    let svg_opt = svg_scene::build_frame_svg(frame_idx, canvas, track, said, show_subs);
+    let svg_opt = svg_scene::build_sample_svg(frame_idx, sample, canvas, track, said, show_subs);
     let had_overlay = svg_opt.is_some();
     if let Some(svg_str) = svg_opt {
         let usvg_opts = usvg::Options {
@@ -614,7 +629,29 @@ pub fn overlay_rgb_frame_in_place(
         let sx = width as f32 / canvas[0] as f32;
         let sy = height as f32 / canvas[1] as f32;
         resvg::render(&tree, tiny_skia::Transform::from_scale(sx, sy), &mut pixmap.as_mut());
-        composite_premul_rgba_over_rgb24(rgb, pixmap.data());
+        if stride == 3 {
+            composite_premul_rgba_over_rgb24(rgb, pixmap.data());
+        } else {
+            for (dst,src) in rgb.chunks_exact_mut(stride).zip(pixmap.data().chunks_exact(4)) {
+                if src[3] == 0 { continue; }
+                let inv = 255 - src[3] as u32;
+                if stride == 6 {
+                    for (ch,&s) in dst.chunks_exact_mut(2).zip(src) {
+                        let old = u16::from_le_bytes([ch[0],ch[1]]) as u32;
+                        let val = 257*s as u32 + (old*inv + 127)/255;
+                        ch.copy_from_slice(&(val.min(65535) as u16).to_le_bytes());
+                    }
+                } else {
+                    // resvg gives premultiplied samples. QTRLE stores straight alpha.
+                    let back = dst[3] as u32 * inv;
+                    let a = src[3] as u32 * 255 + back;
+                    for c in 0..3 {
+                        dst[c] = ((src[c] as u32*65025 + dst[c] as u32*back + a/2)/a).min(255) as u8;
+                    }
+                    dst[3] = ((a+127)/255) as u8;
+                }
+            }
+        }
     }
     Ok(had_overlay)
 }
@@ -635,6 +672,9 @@ pub fn apply_transition_fx_rgb24(
     let w = width as usize;
     let h = height as usize;
     let src = rgb.to_vec();
+    let wide = rgb.len() == w*h*6;
+    let read = |i: usize| if wide { u16::from_le_bytes([src[i*2],src[i*2+1]]) as f32 } else { src[i] as f32 };
+    let mut write = |i:usize,v:f32| if wide { rgb[i*2..i*2+2].copy_from_slice(&(v.round() as u16).to_le_bytes()); } else { rgb[i] = v as u8; };
     let taps: i32 = 12; // 25-tap dense directional streak (~2px step -> zero comb ghosting!)
 
     match kind {
@@ -650,15 +690,15 @@ pub fn apply_transition_fx_rgb24(
                         let wt = 1.0 - 0.62 * frac.abs();
                         let sx = ((x as f32 + dir * frac * span).round() as i32).clamp(0, w as i32 - 1) as usize;
                         let p = row_off + sx * 3;
-                        r += src[p] as f32 * wt;
-                        g += src[p + 1] as f32 * wt;
-                        b += src[p + 2] as f32 * wt;
+                        r += read(p) * wt;
+                        g += read(p + 1) * wt;
+                        b += read(p + 2) * wt;
                         wsum += wt;
                     }
                     let dst = row_off + x * 3;
-                    rgb[dst] = (r / wsum).clamp(0.0, 255.0) as u8;
-                    rgb[dst + 1] = (g / wsum).clamp(0.0, 255.0) as u8;
-                    rgb[dst + 2] = (b / wsum).clamp(0.0, 255.0) as u8;
+                    write(dst, r/wsum);
+                    write(dst + 1, g/wsum);
+                    write(dst + 2, b/wsum);
                 }
             }
         }
@@ -673,15 +713,15 @@ pub fn apply_transition_fx_rgb24(
                         let wt = 1.0 - 0.62 * frac.abs();
                         let sy = ((y as f32 + dir * frac * span).round() as i32).clamp(0, h as i32 - 1) as usize;
                         let p = (sy * w + x) * 3;
-                        r += src[p] as f32 * wt;
-                        g += src[p + 1] as f32 * wt;
-                        b += src[p + 2] as f32 * wt;
+                        r += read(p) * wt;
+                        g += read(p + 1) * wt;
+                        b += read(p + 2) * wt;
                         wsum += wt;
                     }
                     let dst = (y * w + x) * 3;
-                    rgb[dst] = (r / wsum).clamp(0.0, 255.0) as u8;
-                    rgb[dst + 1] = (g / wsum).clamp(0.0, 255.0) as u8;
-                    rgb[dst + 2] = (b / wsum).clamp(0.0, 255.0) as u8;
+                    write(dst, r/wsum);
+                    write(dst + 1, g/wsum);
+                    write(dst + 2, b/wsum);
                 }
             }
         }
@@ -701,15 +741,15 @@ pub fn apply_transition_fx_rgb24(
                         let sx = ((cx + dx * scale).round() as i32).clamp(0, w as i32 - 1) as usize;
                         let sy = ((cy + dy * scale).round() as i32).clamp(0, h as i32 - 1) as usize;
                         let p = (sy * w + sx) * 3;
-                        r += src[p] as f32 * wt;
-                        g += src[p + 1] as f32 * wt;
-                        b += src[p + 2] as f32 * wt;
+                        r += read(p) * wt;
+                        g += read(p + 1) * wt;
+                        b += read(p + 2) * wt;
                         wsum += wt;
                     }
                     let dst = (y * w + x) * 3;
-                    rgb[dst] = (r / wsum).clamp(0.0, 255.0) as u8;
-                    rgb[dst + 1] = (g / wsum).clamp(0.0, 255.0) as u8;
-                    rgb[dst + 2] = (b / wsum).clamp(0.0, 255.0) as u8;
+                    write(dst, r/wsum);
+                    write(dst + 1, g/wsum);
+                    write(dst + 2, b/wsum);
                 }
             }
         }
@@ -732,15 +772,37 @@ pub fn encode_video_frames_from_callback<F>(
     audio_wav: Option<&Path>,
     output_mp4: &Path,
     encoder: VideoEncoder,
+    produce_frame: F,
+) -> Result<StreamEncodeStats>
+where
+    F: FnMut(u32, &mut Vec<u8>) -> Result<()>,
+{
+    encode_video_frames_from_callback_depth(width,height,fps,length,audio_wav,output_mp4,encoder,false,produce_frame)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encode_video_frames_from_callback_depth<F>(
+    width: u32,
+    height: u32,
+    fps: u32,
+    length: u32,
+    audio_wav: Option<&Path>,
+    output_mp4: &Path,
+    encoder: VideoEncoder,
+    wide: bool,
     mut produce_frame: F,
 ) -> Result<StreamEncodeStats>
 where
     F: FnMut(u32, &mut Vec<u8>) -> Result<()>,
 {
+    let alpha = matches!(encoder, VideoEncoder::Alpha | VideoEncoder::Graphics);
+    anyhow::ensure!(!alpha || output_mp4.extension().is_some_and(|s|s.eq_ignore_ascii_case("mov")), "Usa un archivo .mov para alfa");
+    let stride = if wide { 6 } else if alpha { 4 } else { 3 };
+    let bytes = width as usize * height as usize * stride;
     if let Some(parent) = output_mp4.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let draft = output_mp4.with_extension("partial.mp4");
+    let draft = output_mp4.with_extension(if alpha {"partial.mov"} else {"partial.mp4"});
     let dur_sec = length as f64 / fps as f64;
     let fade_start = (dur_sec - 0.05).max(0.0);
 
@@ -753,7 +815,7 @@ where
         "-f",
         "rawvideo",
         "-pix_fmt",
-        "rgb24",
+        if wide {"rgb48le"} else if alpha {"rgba"} else {"rgb24"},
         "-s",
         &format!("{width}x{height}"),
         "-framerate",
@@ -774,14 +836,6 @@ where
     cmd.args([
         "-t",
         &format!("{dur_sec:.6}"),
-        "-vf",
-        "scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p",
-        "-colorspace",
-        "bt709",
-        "-color_trc",
-        "bt709",
-        "-color_primaries",
-        "bt709",
     ]);
 
     encoder.configure(&mut cmd, width, height, fps)?;
@@ -804,12 +858,13 @@ where
     let mut child = cmd.spawn().context("No se pudo iniciar FFmpeg")?;
     {
         let mut stdin = BufWriter::with_capacity(
-            (width as usize) * (height as usize) * 3,
+            bytes,
             child.stdin.take().unwrap(),
         );
-        let mut frame_buf = vec![0u8; (width as usize) * (height as usize) * 3];
+        let mut frame_buf = vec![0u8; bytes];
         for f in 0..length {
             produce_frame(f, &mut frame_buf)?;
+            anyhow::ensure!(frame_buf.len() == bytes, "Tamaño de fotograma incorrecto en {f}");
             stdin.write_all(&frame_buf)?;
         }
         stdin.flush()?;

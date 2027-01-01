@@ -1,9 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.42.0
+
+### ISCO production
+
+- The ISCO finish keeps studio lighting, face drawings and costume choices. Added native rock, suits, hats, local bone rotation, floor seating fixes and a numbered camera board.
+- Reused static mesh buffers across instances and skipped actors outside the requested shots. Added resumable shot rendering and 10-bit SDR and transparent layer exports.
+- Added a local HTML review tool and live position editing with undo. The GPU suite covers the ISCO mouth, rock detail and camera board labels.
 
 ### Rendering and direction
 
+- Added optional lossless RGB video export. GPU tests compare a decoded MP4 against an RGB chart and verify color tags on both delivery and master files.
+- Generated full texture pyramids in linear light with alpha weighting. Improved contact shadow falloff, reflection edges and temporal history rejection.
+- Reused animated GLB and flame buffers, cached editor textures by resolution and skipped neutral master grading.
+- Added WAV-driven jaw motion, manual visemes, cached 60 Hz secondary animation and length-dependent hanging props. Added the optional `plata` and `duotono` shot styles.
+- QA now locates cuts from local RGB changes and reports one-frame flashes separately.
+
+- **Clean output by default.** Plans now keep 4× MSAA and use a neutral display transform, with a steady camera and solid SVG fills. Set `"finish": "cinema"` to recover the previous finish. Use `--limpio` to bypass stored grading and 3D post effects during a render.
+- New 2D templates and automatic edits start with neutral color. Explicit per-clip and master grading remain available.
 - Check GPU formats, FFmpeg, FFprobe, NVENC and x264 with `doctor` in the CLI and MCP. Automatic encoder selection tests the target output size.
 - Include a local v1 JSON schema with new plans. Jump from a coherence or continuity warning to its frame in `vivo`.
 - Save camera keys, adjust focal length and undo or redo edits from `vivo`. Changes preserve the surrounding plan text and reject stale edits.
@@ -17,6 +31,11 @@
 
 ### Added
 
+- **Life of their own.** `"alive": 1` in a plan: everybody blinks, faces change behind a blink, eyes and heads follow whoever is doing something, and people who wait pick up small habits. `watch` says whom to look at, `energy` how big the gestures are.
+- **Hinges, wind and spin.** `hinge` turns doors, windows and lids about their edge, with weight and rebound. `sway` bends plants and curtains and swings lamps and signs. `spin` keeps fans and wheels turning.
+- **Anime accents.** Props of kind `accent`: focus and speed lines, impacts, slashes, dust, wind, sparkles and marks beside a head, as flat ink inside the scene.
+- **Anime hand for drawings.** `"hand": "anime"` on a drawing: a brush line that swells and thins, flat colour and one hard shadow, without wax or trembling.
+- **Check of the surroundings.** `fluidez` and `check_flow` find people who cross a closed door or a wall, leaves that hit somebody or the wall, doors loose from their frame, cameras inside a wall, places where nothing breathes and too many drawings.
 - **Soft light.** `soft` in `lights`: warm light with visible shadows whose edges widen away from the object, and clean colours that do not burn out.
 - **Sheets that bend.** Model shape `sheet` prints an SVG or PNG on both sides; `flex` on a prop makes it bend and ripple as it moves. Swarm mode `flutter` drops them one by one into a pile.
 - **Animals.** Props of kind `critter`: a dog or a cat that walks, gallops, looks at people and plays twelve moods, with ears, tail and tongue that follow by inertia.

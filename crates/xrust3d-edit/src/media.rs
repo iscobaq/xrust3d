@@ -761,13 +761,6 @@ pub fn generate_auto_edit(opts: &AutoEditOptions, base_dir: &Path) -> Result<Edi
 
     let is_shorts = opts.style == "shorts" || opts.portrait;
     let is_doc = opts.style == "documentary";
-    let lut_name = if is_doc {
-        "film_warm"
-    } else if is_shorts {
-        "vivid_pop"
-    } else {
-        "clean_pro"
-    };
 
     // Build A-roll track 0 clips with subtle Premiere punch-in rhythm
     let mut clips = Vec::new();
@@ -989,13 +982,7 @@ pub fn generate_auto_edit(opts: &AutoEditOptions, base_dir: &Path) -> Result<Edi
         background: "#0b0d12".to_string(),
         sources,
         clips,
-        color: ColorGradeSpec {
-            lut: Some(lut_name.to_string()),
-            lut_intensity: Some(0.85),
-            vignette: if is_doc { 0.25 } else { 0.12 },
-            grain: if is_doc { 0.025 } else { 0.0 },
-            ..ColorGradeSpec::default()
-        },
+        color: ColorGradeSpec::default(),
         graphics,
         ayudas: None,
         subtitles,

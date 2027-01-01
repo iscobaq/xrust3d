@@ -29,10 +29,17 @@
     "exposure": {"type":"number"},
     "sky_color": {"type":"string"},
     "sky_strength": {"type":"number"},
+    "finish": {
+      "enum": ["clean", "cinema", "original", "master", "isco"],
+      "default": "clean",
+      "description": "Imagen limpia por defecto. Cinema recupera el acabado anterior con lente, halos, viñeta y color."
+    },
     "sharp": {"type":"number","minimum":0,"maximum":1},
     "motion_blur": {"type":"boolean"},
     "flow": {"type":"number","minimum":0,"maximum":1},
+    "alive": {"type":"number","minimum":0,"maximum":2,"description":"Vida automática: parpadeo, miradas y costumbres al esperar. Necesita flow."},
     "gi": {"type":"boolean"},
+    "bake": {"type":"boolean"},
     "volumetrics": {"type":"boolean"},
     "taa": {"type":"boolean"},
     "ssr": {"type":"boolean"},
@@ -128,7 +135,9 @@
           "required": ["actor"],
           "additionalProperties": false
         },
-        "style": {}
+        "style": {},
+        "cutaway": {"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4,"description":"Plano de corte [nx,ny,nz,d] en coords del set; descarta mundo fuera del semiespacio."},
+        "bg_blur": {"type":"number","minimum":0,"maximum":1,"description":"Bokeh selectivo solo en el fondo (0..1), manteniendo nítidos a los personajes."}
       },
       "required": ["name","set","camera"]
     },
@@ -145,7 +154,15 @@
           "minItems": 2,
           "maxItems": 2
         },
-        "opts": {"type":"object"},
+        "opts": {
+          "type": "object",
+          "properties": {
+            "body": {"enum": ["unido", "bloque", "bloque_mujer", "unido_mujer", "mujer", "girl", "woman"]},
+            "fem": {"type": "boolean", "description": "Activa la silueta femenina Roblox (torso y cintura más delgados, cadera más ancha y estilizada)."},
+            "wardrobe": {"$ref": "#/definitions/wardrobe"}
+          },
+          "additionalProperties": true
+        },
         "anchors": {"type":"object"},
         "sketch": {"$ref":"#/definitions/track"},
         "erase": {"$ref":"#/definitions/track"},
@@ -161,6 +178,23 @@
         },
         "yaw": {"type":"number"},
         "size": {"type":"number"},
+        "speech": {
+          "type": "object",
+          "additionalProperties": false,
+          "anyOf": [{"required":["text"]},{"required":["wav"]},{"required":["visemes"]}],
+          "properties": {
+            "text": {"type":"string","minLength":1},
+            "frames": {"type":"integer","minimum":2},
+            "expression": {"type":"boolean"},
+            "wav": {"type":"string","minLength":1},
+            "start": {"type":"integer","minimum":0},
+            "mouth": {"$ref":"#/definitions/vec3"},
+            "visemes": {"type":"array","minItems":1,"items":{
+              "type":"array","minItems":2,"maxItems":2,
+              "items":[{"type":"integer","minimum":0},{"enum":["rest","m","a","e","i","o","u","f"]}]
+            }}
+          }
+        },
         "faces": {
           "type": "array",
           "items": {
@@ -185,6 +219,18 @@
         "solid": {"type":"boolean"},
         "auras": {"type":"array","items":{"type":"object"}},
         "flow": {"type":"number","minimum":0,"maximum":1},
+        "alive": {"type":"number","minimum":0,"maximum":2},
+        "energy": {"type":"number","minimum":0.3,"maximum":2,"description":"Tamaño de los gestos."},
+        "watch": {
+          "type": "array",
+          "description": "A quién mira desde cada fotograma: personaje, objeto, camera, un punto o null.",
+          "items": {
+            "type": "array",
+            "items": [{"$ref":"#/definitions/frame"},{"oneOf":[{"type":"string"},{"$ref":"#/definitions/vec3"},{"type":"null"}]}],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
         "who": {"type":"string","description":"Identidad para continuar un gesto entre planos."},
         "flat": {"$ref":"#/definitions/track"}
       },
@@ -199,6 +245,8 @@
         "head": {"$ref":"#/definitions/vec3"},
         "L": {"$ref":"#/definitions/vec3"},
         "R": {"$ref":"#/definitions/vec3"},
+        "wrist_l": {"$ref":"#/definitions/vec3"},
+        "wrist_r": {"$ref":"#/definitions/vec3"},
         "legs": {"$ref":"#/definitions/vec2"},
         "root_rot": {"$ref":"#/definitions/vec2"},
         "look_at": {"$ref":"#/definitions/vec3"},
@@ -206,7 +254,8 @@
         "hand_r_target": {"$ref":"#/definitions/vec3"},
         "elbows": {"$ref":"#/definitions/vec2"},
         "knees": {"$ref":"#/definitions/vec2"},
-        "scale": {"type":"number"}
+        "scale": {"type":"number"},
+        "ease": {"enum":["smooth","snap","bounce","heavy","linear"]}
       }
     },
     "action": {
@@ -265,7 +314,13 @@
             "spin",
             "backflip",
             "float",
-            "fly"
+            "fly",
+            "shift_weight",
+            "hand_hip",
+            "scratch",
+            "straps",
+            "foot_tap",
+            "roll_shoulders"
           ]
         },
         "at": {"$ref":"#/definitions/frame"},
@@ -291,7 +346,15 @@
           "minItems": 2,
           "maxItems": 2
         },
-        "opts": {"type":"object"},
+        "opts": {
+          "type": "object",
+          "properties": {
+            "body": {"enum": ["unido", "bloque", "bloque_mujer", "unido_mujer", "mujer", "girl", "woman"]},
+            "fem": {"type": "boolean", "description": "Activa la silueta femenina Roblox (torso y cintura más delgados, cadera más ancha y estilizada)."},
+            "wardrobe": {"$ref": "#/definitions/wardrobe"}
+          },
+          "additionalProperties": true
+        },
         "anchors": {"type":"object"},
         "sketch": {"$ref":"#/definitions/track"},
         "erase": {"$ref":"#/definitions/track"},
@@ -308,7 +371,8 @@
                 "properties": {
                   "loc": {"$ref":"#/definitions/vec3"},
                   "rot": {"$ref":"#/definitions/vec3"},
-                  "scale": {"type":"number"}
+                  "scale": {"type":"number"},
+                  "ease": {"enum":["smooth","snap","bounce","heavy","linear"]}
                 }
               }
             ],
@@ -323,7 +387,16 @@
         "physics": {"type":"object"},
         "shatter": {"type":"object"},
         "bob": {"type":"object"},
-        "follow": {"type":"object"},
+        "follow": {
+          "type":"object", "required":["to"],
+          "properties":{
+            "to":{"type":"string","minLength":3},
+            "lag":{"type":"number","minimum":0},
+            "rotate":{"type":"boolean","description":"Copia el giro del hueso y aplica loc en coordenadas locales."}
+          },
+          "if":{"required":["rotate"],"properties":{"rotate":{"const":true}}},
+          "then":{"properties":{"lag":{"const":0}}}
+        },
         "tint": {
           "type": "array",
           "items": {
@@ -336,8 +409,57 @@
         "glow": {"$ref":"#/definitions/track"},
         "rain": {"type":"object"},
         "label": {"type":"object"},
-        "drawing": {"type":"object"},
+        "drawing": {
+          "type": "object",
+          "properties": {
+            "hand": {"enum":["auto","clean","crayon","anime"], "default":"auto"},
+            "boil": {"type":"number", "minimum":0, "maximum":4},
+            "light": {"type":"number", "minimum":0, "maximum":2}
+          }
+        },
         "lamp": {"type":"object"},
+        "hinge": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "side": {"enum":["left","right","top","bottom"]},
+            "open": {"$ref":"#/definitions/track"},
+            "frames": {"type":"integer","minimum":3},
+            "from": {"type":"number"},
+            "force": {"type":"number","minimum":0,"maximum":1}
+          },
+          "required": ["open"]
+        },
+        "sway": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "amount": {"type":"number","minimum":0,"maximum":6},
+            "hangs": {"type":"boolean"},
+            "stiff": {"type":"boolean"},
+            "pendulum": {"type":"number","minimum":0.05,"maximum":30},
+            "period": {"type":"number","minimum":0.2},
+            "to": {"type":"number"}
+          }
+        },
+        "spin": {"$ref":"#/definitions/vec3"},
+        "accent": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "do": {"enum":["focus","speed","impact","slash","dust","wind","sparkle","sweat","anger","surprise","doubt","gloom"]},
+            "at": {"$ref":"#/definitions/frame"},
+            "frames": {"type":"integer","minimum":3},
+            "color": {"type":"string"},
+            "amount": {"type":"number","minimum":0.1,"maximum":4},
+            "angle": {"type":"number"}
+          },
+          "required": ["do","at"]
+        },
+        "puff": {"type":"object","description":"Nubes 3D de humo/polvo estilizado (burst|stream|ring)."},
+        "trail": {"type":"object","description":"Estela 3D luminosa siguiendo un hueso de actor (Actor.palmR)."},
+        "cape": {"type":"object","description":"Capa 3D de tela fluida con viento e inercia sobre un actor."},
+        "motes": {"type":"object","description":"Partículas flotantes 3D ambientales (dust|sparks|petals)."},
         "flex": {"type":"number","minimum":0,"maximum":3,"description":"Cuánto se dobla al moverse; pensado para hojas (sheet)."},
         "critter": {
           "type": "object",
@@ -389,6 +511,7 @@
             "metal",
             "wood",
             "stone",
+            "rock",
             "cobble",
             "stucco",
             "shingles",
@@ -433,6 +556,84 @@
         "loop": {"type":"boolean"}
       },
       "required": ["clip"],
+      "additionalProperties": false
+    },
+    "wardrobe": {
+      "type": "object",
+      "description": "Vestuario clásico Roblox R6 (PNG 585x559, camiseta cuadrada, body_colors y accesorios 3D en Attachments). Requiere rig articulated y body bloque para ropa clásica/body_colors.",
+      "properties": {
+        "shirt": {"type": "string", "description": "PNG clásico de camisa Roblox 585x559 dentro de assets/."},
+        "pants": {"type": "string", "description": "PNG clásico de pantalón Roblox 585x559 dentro de assets/."},
+        "tshirt": {"type": "string", "description": "PNG cuadrado (hasta 4096x4096) de camiseta/emblema frontal dentro de assets/."},
+        "shirt_fit": {
+          "enum": ["pegada", "holgada", "suelta", "loose", "oversize", "fitted", "tight"],
+          "description": "Ajuste de la camisa en cuerpo femenino (bloque_mujer): pegada sigue la cintura; holgada cae suelta sobre la piel curvada de la cintura."
+        },
+        "body_colors": {
+          "type": "object",
+          "description": "Colores hex de 6 dígitos por parte del cuerpo (estilo BodyColors de Roblox).",
+          "properties": {
+            "head": {"type": "string"},
+            "torso": {"type": "string"},
+            "armL": {"type": "string"},
+            "armR": {"type": "string"},
+            "legL": {"type": "string"},
+            "legR": {"type": "string"},
+            "right_arm": {"type": "string"},
+            "left_arm": {"type": "string"},
+            "right_leg": {"type": "string"},
+            "left_leg": {"type": "string"}
+          },
+          "additionalProperties": false
+        },
+        "hide_hair": {"type": "boolean", "description": "Oculta el cabello incorporado del actor."},
+        "hide_hat": {"type": "boolean", "description": "Oculta el sombrero/gorro incorporado del actor."},
+        "keep_hair": {"type": "boolean", "description": "Conserva el cabello incorporado aunque se monte un accesorio en HairAttachment."},
+        "keep_hat": {"type": "boolean", "description": "Conserva el gorro incorporado aunque se monte un accesorio en HatAttachment."},
+        "accessories": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/wardrobeAccessory"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "wardrobeAccessory": {
+      "type": "object",
+      "description": "Accesorio 3D rígido montado en un Attachment oficial de Roblox.",
+      "properties": {
+        "file": {"type": "string", "description": "Ruta directa a un .glb dentro de assets/ (alternativa a model)."},
+        "model": {"type": "string", "description": "Nombre de un modelo declarado en plan.models (alternativa a file)."},
+        "slot": {
+          "enum": [
+            "HairAttachment", "hair",
+            "HatAttachment", "hat",
+            "FaceCenterAttachment", "head",
+            "FaceFrontAttachment", "face",
+            "NeckAttachment", "neck",
+            "BodyBackAttachment", "back",
+            "BodyFrontAttachment", "front",
+            "WaistCenterAttachment", "waist",
+            "RightShoulderAttachment", "shoulderL",
+            "LeftShoulderAttachment", "shoulderR",
+            "RightGripAttachment", "palmL",
+            "LeftGripAttachment", "palmR",
+            "torso", "armL", "armR", "legL", "legR", "forearmL", "forearmR", "shinL", "shinR"
+          ]
+        },
+        "pivot": {"enum": ["origin", "center", "bottom"], "description": "Punto de apoyo local (origin por defecto, center si se fija width)."},
+        "offset": {"$ref": "#/definitions/vec3"},
+        "rotation": {"$ref": "#/definitions/vec3"},
+        "scale": {"type": "number", "exclusiveMinimum": 0},
+        "width": {"type": "number", "exclusiveMinimum": 0},
+        "tint": {"type": "string", "description": "Color hex de 6 dígitos que tiñe el accesorio (p.ej. color de cabello)."},
+        "window": {
+          "type": "array",
+          "items": [{"type": "integer", "minimum": 0}, {"type": "integer", "minimum": 1}],
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "required": ["slot"],
       "additionalProperties": false
     }
   }

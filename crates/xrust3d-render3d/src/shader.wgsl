@@ -32,6 +32,9 @@ struct CameraUniform {
     style: vec4<f32>,          // x = clear daytime sky, y = storm, z = clear air (1 - haze), w = cinema night (0..1)
     air: vec4<f32>,            // x = puffy clouds (0..1), y = height of the sea of clouds, z = there is a sea, w = height of the picture in pixels
     bank: vec4<f32>,           // wall of fog: x = y where it starts, y = height of its top, z = thickness (0 = none); w = soft light (0..1)
+    rim_cfg: vec4<f32>,        // xyz = linear rim light tint, w = rim intensity (0 = off)
+    polish: vec4<f32>,         // x = face_fill, y = cavity (bevel + crevice), z = ink_edge, w = bg_blur
+    cutaway: vec4<f32>,        // xyz = clip-plane normal (kept half-space), w = world offset (len > 0.5 active)
 };
 
 struct PointLight {
@@ -57,6 +60,10 @@ struct DrawUniform {
     pbr2: vec4<f32>,           // x = use_normal_tex, y = normal_scale, z = use_orm_tex, w = alpha_cutoff
     look: vec4<f32>,           // x = realistic material (brings its own PBR maps), y = celestial body, z = share turned into crayon,
                                // w = share already drawn (crayon) or belongs to a character
+    live0: vec4<f32>,          // face: box of one eye (centre, half size); else wind: push x, push y, fixed height, 1 / height
+    live1: vec4<f32>,          // face: the other eye; else x = flutter, y = its phase
+    live2: vec4<f32>,          // x = lids shut, yz = gaze, w = ink mode or 1 + jaw on a face
+    mouth: vec4<f32>,          // centre, half width, rounding
 };
 
 @group(0) @binding(0) var<uniform> cam: CameraUniform;
@@ -114,6 +121,18 @@ fn can_bend() -> bool {
     return dot(abs(draw_u.normal_mat[3].xyz), vec3<f32>(1.0)) > 0.0;
 }
 
+// The wind pushes the free end most; the end that is held does not move. Never for faces, which keep their eyes here.
+fn blown(p: vec3<f32>) -> vec3<f32> {
+    if draw_u.live0.w == 0.0 || (draw_u.pbr.w > 0.5 && draw_u.pbr.w < 1.5) {
+        return p;
+    }
+    let h = clamp((p.z - draw_u.live0.z) * draw_u.live0.w, 0.0, 1.3);
+    let wave = sin(draw_u.live1.y + p.x * 3.1 + p.y * 2.3 + p.z * 2.7) * draw_u.live1.x * h;
+    let push = draw_u.live0.xy * h * h;
+    // Leaning lowers the tip a little: it does not stretch.
+    return p + vec3<f32>(push + vec2<f32>(wave, wave * 0.6), -dot(push, push) * abs(draw_u.live0.w) * 0.5 * sign(draw_u.live0.w));
+}
+
 fn arc(s: f32, k: f32) -> vec2<f32> {
     if abs(k) < 1e-3 {
         return vec2<f32>(s, 0.5 * k * s * s);
@@ -134,7 +153,7 @@ fn shadow_pos(p: vec3<f32>) -> vec4<f32> {
     if can_bend() {
         q0 = bent(p);
     }
-    let world_p = draw_u.model * vec4<f32>(q0, 1.0);
+    let world_p = vec4<f32>(blown((draw_u.model * vec4<f32>(q0, 1.0)).xyz), 1.0);
     var q = shadow_view.view_proj * world_p;
     if shadow_view.opts.x > 0.5 {
         q.z = max(q.z, 0.0);
@@ -597,7 +616,8 @@ fn fog_wall(col: vec3<f32>, far_p: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
     // Beyond this much fog nothing is seen anyway.
     let reach = min(b - a, 95.0);
     let steps = 18;
-    let jit = ign(px + vec2<f32>(5.588238 * floor(cam.eye_pos.w * 60.0 % 8.0), 0.0));
+    // A fixed ray offset keeps a stationary fog bank stable without frame blending.
+    let jit = ign(px);
     let sun_l = safe_norm(cam.sun_dir.xyz, vec3<f32>(0.0, 0.0, 1.0));
     let base = cam.sky_color.rgb * max(cam.sky_color.w, 0.25);
     let grey = vec3<f32>(dot(base, vec3<f32>(0.30, 0.52, 0.18)));
@@ -789,7 +809,10 @@ fn vs_main(v: VertexIn) -> MainOut {
     if abs(draw_u.surface_fx.x - 20.0) < 0.5 {
         world_p = world_p + vec4<f32>(blade_wind(world_p.xyz, v.uv), 0.0);
     }
-    if draw_u.surface_fx.x > 21.5 {
+    if draw_u.live0.w != 0.0 {
+        world_p = vec4<f32>(blown(world_p.xyz), 1.0);
+    }
+    if draw_u.surface_fx.x > 21.5 && draw_u.surface_fx.x < 23.5 {
         world_p = draw_u.model * vec4<f32>(v.pos + boil(v.pos, draw_u.surface_fx.y, draw_u.surface_fx.z), 1.0);
     }
     let n = safe_norm((draw_u.normal_mat * vec4<f32>(facing, 0.0)).xyz, vec3<f32>(0.0, 0.0, 1.0));
@@ -1021,8 +1044,8 @@ fn compute_contact_ao(world_p: vec3<f32>, n: vec3<f32>) -> f32 {
             let dxy = length(world_p.xy - disc.xy);
             let r = max(disc.w, 0.25);
             if dxy < r {
-                let radial = smoothstep(r, 0.0, dxy);
-                let h_fade = 1.0 - clamp(abs(dz) / 0.65, 0.0, 1.0);
+                let radial = 1.0 - smoothstep(0.0, r, dxy);
+                let h_fade = (1.0 - smoothstep(0.0, 0.65, abs(dz))) * smoothstep(-0.18, 0.0, dz) * smoothstep(0.35, 0.70, n.z);
                 ao = min(ao, 1.0 - 0.54 * radial * radial * h_fade);
             }
         }
@@ -1130,7 +1153,8 @@ fn eval_surface(
         let hy = smoothstep(0.03, 0.17, vy);
         let grain = fbm2(p * 3.8) - 0.5;
         let stone_tint = mix(vec3<f32>(0.84, 0.80, 0.92), vec3<f32>(1.14, 1.05, 0.96), v0.y);
-        let mortar = base_alb * vec3<f32>(0.22, 0.20, 0.28);
+        // Softer warm storybook mortar when `soft` lighting is active so streets never steal focus from characters.
+        let mortar = base_alb * mix(vec3<f32>(0.22, 0.20, 0.28), vec3<f32>(0.56, 0.54, 0.56), cam.bank.w);
         var alb = mix(mortar, base_alb * stone_tint * (0.92 + grain * 0.18), h0);
         var bump_xy = vec2<f32>((h0 - hx) * 2.2, (h0 - hy) * 2.2) + vec2<f32>(grain * 0.12);
         var r = mix(0.86, base_rough * (0.85 + 0.30 * v0.y), h0);
@@ -1222,7 +1246,20 @@ fn eval_surface(
         let w2 = fbm2(p2);
         let wx = fbm2(p1 + vec2<f32>(0.18, 0.0)) + fbm2(p2 + vec2<f32>(0.18, 0.0));
         let wy = fbm2(p1 + vec2<f32>(0.0, 0.18)) + fbm2(p2 + vec2<f32>(0.0, 0.18));
-        let wn = normalize(vec3<f32>((w1 + w2 - wx) * 0.44, (w1 + w2 - wy) * 0.44, 1.0));
+        var slope = vec2<f32>(w1 + w2 - wx, w1 + w2 - wy) * 0.44;
+        // Wave packet with gravity dispersion, spreading and viscous attenuation.
+        let impact = draw_u.mouth;
+        let elapsed = t_sec - impact.z;
+        if impact.w > 0.0 && elapsed >= 0.0 {
+            let offset = wp.xy - impact.xy;
+            let r = max(0.001,length(offset));
+            let k = 17.0;
+            let omega = sqrt(9.81*k);
+            let d = r - elapsed*omega/(2.0*k);
+            let envelope = exp(-d*d*5.0 - elapsed*0.85) * smoothstep(0.0,0.09,elapsed) / sqrt(1.0+r*3.0);
+            slope += offset/r * (impact.w*0.54*envelope*cos(k*r-omega*elapsed));
+        }
+        let wn = normalize(vec3<f32>(slope, 1.0));
         out.normal = wn;
         let fres = safe_pow(clamp(1.0 - dot(wn, v), 0.0, 1.0), 3.4);
         let sky_refl = mix(cam.sky_color.rgb * 0.56, cam.sun_color.rgb * 0.76, 0.22) * max(cam.sky_color.w, 0.26);
@@ -1373,6 +1410,52 @@ fn eval_surface(
         out.rough = 0.92;
         out.wrap_rgb = vec3<f32>(0.26);
         out.cloth_sheen = 0.9;
+    } else if sid == 26 {
+        // 26: HAND-PAINTED STORYBOOK STRIPED FABRIC (horizontal crisp painted bands + soft cotton weave)
+        let accent = select(vec3<f32>(0.96, 0.94, 0.90), draw_u.mouth.rgb, draw_u.mouth.w > 0.5);
+        let band = fract(wp.z * 7.8 * scale + (vnoise2(uv * 5.0) - 0.5) * 0.04);
+        let mask = smoothstep(0.42, 0.48, band) * (1.0 - smoothstep(0.92, 0.98, band));
+        let brush = 0.96 + (vnoise2(uv * 8.0) - 0.5) * 0.08;
+        let graze = safe_pow(clamp(1.0 - dot(base_n, v), 0.0, 1.0), 2.6);
+        out.albedo = mix(base_alb, accent, mask) * brush;
+        out.extra_spec = mix(out.albedo, vec3<f32>(1.0), 0.22) * graze * 0.12;
+        out.rough = 0.80;
+        out.wrap_rgb = vec3<f32>(0.24);
+        out.cloth_sheen = 0.80;
+    } else if sid == 27 {
+        // 27: GINGHAM / PLAID CHECKERED CLOTH (classic chef trousers & cozy flannel shirts!)
+        let accent = select(base_alb * 0.55, draw_u.mouth.rgb, draw_u.mouth.w > 0.5);
+        let q = uv * 5.6;
+        let sx = smoothstep(0.45, 0.52, fract(q.x));
+        let sy = smoothstep(0.45, 0.52, fract(q.y));
+        let c_mid = mix(base_alb, accent, 0.52);
+        let c_dark = mix(base_alb, accent, 0.92) * 0.86;
+        let pat = mix(mix(base_alb, c_mid, sx), mix(c_mid, c_dark, sx), sy);
+        let weave = 0.97 + (vnoise2(uv * 18.0) - 0.5) * 0.06;
+        let graze = safe_pow(clamp(1.0 - dot(base_n, v), 0.0, 1.0), 2.6);
+        out.albedo = pat * weave;
+        out.extra_spec = mix(out.albedo, vec3<f32>(1.0), 0.20) * graze * 0.11;
+        out.rough = 0.82;
+        out.wrap_rgb = vec3<f32>(0.24);
+        out.cloth_sheen = 0.78;
+    } else if sid == 28 {
+        // 28: STORYBOOK FLORAL / DAISY PRINT FABRIC (like SoyGelo village dresses!)
+        let accent = select(vec3<f32>(0.96, 0.95, 0.92), draw_u.mouth.rgb, draw_u.mouth.w > 0.5);
+        let q = uv * 4.4;
+        let cell = floor(q);
+        let jitter = (hash22(cell) - 0.5) * 0.30;
+        let d = fract(q) - 0.5 - jitter;
+        let r = length(d);
+        let ang = atan2(d.y, d.x);
+        let petal_r = 0.14 + 0.055 * cos(ang * 5.0 + hash21(cell) * 6.28);
+        let petals = 1.0 - smoothstep(petal_r - 0.025, petal_r + 0.025, r);
+        let center = 1.0 - smoothstep(0.055, 0.075, r);
+        let flower = mix(accent, vec3<f32>(0.98, 0.84, 0.30), center);
+        let brush = 0.96 + (vnoise2(uv * 7.5) - 0.5) * 0.07;
+        out.albedo = mix(base_alb, flower, petals) * brush;
+        out.rough = 0.80;
+        out.wrap_rgb = vec3<f32>(0.24);
+        out.cloth_sheen = 0.80;
     } else if sid == 19 {
         // 19: CROWN OF A BLOCK TREE, leaf by leaf
         let a = voronoi_cobble(uv * 5.5 + (vec2<f32>(vnoise2(uv * 9.0), vnoise2(uv * 9.0 + 5.0)) - 0.5) * 0.5);
@@ -1390,6 +1473,26 @@ fn eval_surface(
         out.albedo = base_alb * own * mix(0.42, 1.30, mesh_uv.y);
         out.rough = 0.74;
         out.wrap_rgb = vec3<f32>(0.42, 0.50, 0.26);
+    } else if sid == 25 {
+        // Uncoursed natural rock. Object-space noise stays glued to a moving boulder.
+        let p = wp * scale;
+        let grain = vnoise3(p*8.0);
+        let vein = vnoise3(p*vec3<f32>(2.7,2.7,12.0)+vec3<f32>(grain*0.52));
+        let seam = 1.0-smoothstep(0.01,0.07,abs(vein-0.42));
+        let fine = vnoise3(p*31.0);
+        let detail = 1.0-smoothstep(0.008,0.06,length(fwidth(p)));
+        let stratum = vnoise3(p*1.6);
+        out.albedo = base_alb * (0.68+0.38*stratum+0.22*grain-0.22*seam+(fine-0.5)*0.20*detail);
+        let bump = 0.018*grain+0.013*vein+detail*(0.003*fine-0.003*seam);
+        let a = normalize(base_n);
+        let dx = dpdx(wp);
+        let dy = dpdy(wp);
+        let cross_y = cross(dy,a);
+        let cross_x = cross(a,dx);
+        let det = dot(dx,cross_y);
+        let grad = sign(det)*(dpdx(bump)*cross_y+dpdy(bump)*cross_x);
+        out.normal = safe_norm(max(abs(det),0.00000001)*a-grad,a);
+        out.rough = 0.80+0.14*grain;
     } else if sid == 21 {
         // 21: BARK: long ridges that split and join
         let q = vec2<f32>(uv.x * 7.0 + (vnoise2(uv * vec2<f32>(3.0, 1.1)) - 0.5) * 1.6, uv.y * 0.85);
@@ -1414,7 +1517,14 @@ fn wax(in: MainOut) -> MainFragOut {
     let paint = draw_u.base_color.rgb;
     let dist = length(cam.eye_pos.xyz - in.world_pos);
     var c = paint;
-    if draw_u.surface_fx.x > 22.5 {
+    if draw_u.live2.w > 1.5 {
+        // Uniform vector strokes and unmodified fill, still honoring the reveal track.
+        c = paint;
+    } else if draw_u.live2.w > 0.5 {
+        // One hard shadow away from the light, with a soft bend in its border.
+        let bend = 0.035 * sin(in.object_pos.x / max(draw_u.surface_fx.y, 0.01) * 9.0);
+        c = paint * mix(vec3<f32>(1.0), vec3<f32>(0.80, 0.70, 0.82), step(0.60 + bend, in.uv.y) * step(22.5, draw_u.surface_fx.x));
+    } else if draw_u.surface_fx.x > 22.5 {
         let luma = dot(paint, vec3<f32>(0.2126, 0.7152, 0.0722));
         let cover = max(hatch(in.clip_pos.xy, 0.35), step(0.90, luma));
         c = mix(PAPER, paint, cover);
@@ -1429,10 +1539,48 @@ fn wax(in: MainOut) -> MainFragOut {
     return out;
 }
 
+// Flat ink: no light, no haze, no grain, and as sharp as whatever the lens looks at.
+fn ink(in: MainOut) -> MainFragOut {
+    let dist = length(cam.eye_pos.xyz - in.world_pos);
+    var out: MainFragOut;
+    out.hdr = vec4<f32>(as_painted(draw_u.base_color.rgb), clamp(select(dist, cam.shadow_params.w, dist < 1.2), 0.15, 80.0));
+    out.gbuf = vec4<f32>(oct_encode(cam.eye_pos.xyz / max(length(cam.eye_pos.xyz), 0.001)), 0.0, -0.5);
+    return out;
+}
+
+// One eye of a face: xy = where to read the drawing, z = share of closed lid drawn here, w = nothing here.
+fn eye_at(uv: vec2<f32>, e: vec4<f32>) -> vec4<f32> {
+    if e.w <= 0.0 { return vec4<f32>(uv, 0.0, 0.0); }
+    let d = (uv - e.xy) / e.zw;
+    if abs(d.x) > 1.0 || abs(d.y) > 1.0 { return vec4<f32>(uv, 0.0, 0.0); }
+    let shut = draw_u.live2.x;
+    let open = 1.0 - 0.94 * shut;
+    // Lids meet a little under the middle, along a soft smile.
+    let meet = 0.30 + 0.16 * (1.0 - d.x * d.x) * shut;
+    let y = select(d.y, meet + (d.y - meet) / open, shut > 0.0);
+    let gone = select(0.0, 1.0, abs(y) > 1.0);
+    let room = max((1.0 - d.x * d.x) * (1.0 - min(y * y, 1.0)), 0.0);
+    let src = vec2<f32>(d.x - draw_u.live2.y * 0.36 * room, y + draw_u.live2.z * 0.26 * room);
+    let thick = 0.105 * sqrt(max(1.0 - d.x * d.x, 0.0)) + 0.01;
+    let line = smoothstep(0.72, 0.92, shut) * (1.0 - smoothstep(thick * 0.75, thick, abs(d.y - meet))) * (1.0 - smoothstep(0.90, 0.97, abs(d.x)));
+    return vec4<f32>(e.xy + src * e.zw, line, gone);
+}
+
 @fragment
 fn fs_main(in: MainOut) -> MainFragOut {
     draw_u = draws[in.id];
-    if draw_u.surface_fx.x > 21.5 {
+    var cut_edge = 1.0;
+    if dot(cam.cutaway.xyz, cam.cutaway.xyz) > 0.25 && draw_u.look.w < 0.5 && draw_u.look.y < 0.5 {
+        let cut_d = dot(in.world_pos, cam.cutaway.xyz) - cam.cutaway.w;
+        if cut_d < 0.0 {
+            discard;
+        }
+        cut_edge = mix(0.36, 1.0, smoothstep(0.0, 0.032, cut_d));
+    }
+    if draw_u.surface_fx.x == 24.0 {
+        return ink(in);
+    }
+    if draw_u.surface_fx.x == 22.0 || draw_u.surface_fx.x == 23.0 {
         return wax(in);
     }
     var albedo = draw_u.base_color.rgb;
@@ -1441,7 +1589,46 @@ fn fs_main(in: MainOut) -> MainFragOut {
     let has_albedo_tex = tex_mode > 0.5 && tex_mode < 2.5;
     let has_emissive_tex = tex_mode > 1.5;
     if has_albedo_tex {
-        let t = textureSample(albedo_tex, albedo_sampler, in.uv);
+        var t = textureSample(albedo_tex, albedo_sampler, in.uv);
+        let live = draw_u.pbr.w > 0.5 && draw_u.pbr.w < 1.5 && draw_u.live0.w + draw_u.live1.w > 0.0;
+        if live && (draw_u.live2.x > 0.001 || abs(draw_u.live2.y) + abs(draw_u.live2.z) > 0.004) {
+            let l = eye_at(in.uv, draw_u.live0);
+            let r = eye_at(in.uv, draw_u.live1);
+            let e = select(r, l, in.uv.x < 0.5);
+            let s = textureSampleGrad(albedo_tex, albedo_sampler, e.xy, dpdx(in.uv), dpdy(in.uv));
+            if any(abs(e.xy - in.uv) > vec2<f32>(1e-5)) { t = s; }
+            t = mix(t * vec4<f32>(1.0, 1.0, 1.0, 1.0 - e.w), vec4<f32>(0.006, 0.006, 0.010, 1.0), e.z);
+        }
+        if draw_u.mouth.z > 0.0 && draw_u.live2.w >= 1.0 && draw_u.pbr.w == 1.0 {
+            // Local to the transparent face decal. Keep the brows, eyes and cheek paint.
+            let p = (in.uv - draw_u.mouth.xy) / draw_u.mouth.z;
+            let express = draw_u.live2.w >= 3.0;
+            let jaw = draw_u.live2.w - select(1.0,3.0,express);
+            if express && jaw > 0.001 {
+                let eye = select(draw_u.live1, draw_u.live0, in.uv.x < 0.5);
+                let brow_pos = select(vec2<f32>(0.225,0.28), vec2<f32>(abs(eye.x-0.5),eye.y-eye.w*1.35), eye.w>0.0);
+                let q = vec2<f32>(abs(in.uv.x-0.5),in.uv.y);
+                let brow = 1.0 - smoothstep(0.0,1.0,length((q-brow_pos)/vec2<f32>(0.17,0.11)));
+                let cheek = 1.0 - smoothstep(0.0,1.0,length((q-vec2<f32>(0.27,draw_u.mouth.y-0.06))/vec2<f32>(0.14,0.12)));
+                let uv = in.uv + vec2<f32>(0.0, jaw*(0.024*brow+0.013*cheek));
+                if brow+cheek>0.0 { t=textureSampleLevel(albedo_tex,albedo_sampler,uv,0.0); }
+            }
+            let round_lips = draw_u.mouth.w;
+            let aa = clamp(fwidth(p.x) + fwidth(p.y), 0.015, 0.26) * 0.5;
+            let lip_region = max(abs(p.x) * 0.90, abs(p.y) * 1.32);
+            t.a *= smoothstep(0.94, 1.06, lip_region);
+            let half_w = 0.64 - 0.34 * round_lips;
+            let half_h = 0.063 + 0.48 * jaw;
+            let curve = p.y - jaw * 0.085 + 0.08 * p.x * p.x;
+            let lips = (length(vec2<f32>(p.x / half_w, curve / half_h)) - 1.0) * min(half_h,half_w);
+            let coverage = 1.0 - smoothstep(-aa,aa,lips);
+            let inside = (1.0 - smoothstep(-0.09-aa,-0.09+aa,lips)) * smoothstep(0.04,0.22,jaw);
+            let tongue = smoothstep(0.12-aa,0.12+aa,curve - p.x*p.x*0.65);
+            let teeth = (1.0 - smoothstep(-half_h*0.40-aa,-half_h*0.40+aa,curve)) * (1.0 - max(round_lips,0.0));
+            let color = mix(vec3<f32>(0.016,0.008,0.015),
+                mix(mix(vec3<f32>(0.112,0.013,0.032),vec3<f32>(0.74,0.135,0.20),tongue),vec3<f32>(0.97,0.94,0.90),teeth),inside);
+            if coverage > 0.0 { t = vec4<f32>(color,coverage); }
+        }
         albedo = albedo * t.rgb;
         alpha = alpha * t.a;
     }
@@ -1482,15 +1669,17 @@ fn fs_main(in: MainOut) -> MainFragOut {
     let is_celestial = draw_u.look.y > 0.5;
     // An emissive map lights only its own texels: the rest of the surface is shaded as usual.
     let glow_w = select(draw_u.emissive.w, 0.0, has_emissive_tex && !is_celestial);
-    let rough_min = mix(0.06, 0.05, hd);
-    var rough = clamp(draw_u.pbr.x, rough_min, 0.98);
+    let original = draw_u.live2.w < 0.0;
+    let rough_min = select(mix(0.06, 0.05, hd),0.001,original);
+    let rough_max = select(0.98,1.0,original);
+    var rough = clamp(draw_u.pbr.x, rough_min, rough_max);
     var mat_ao = 1.0;
 
     // Sample glTF ORM map (`.r` = AO, `.g` = roughness, `.b` = metallic) when present!
     if draw_u.pbr2.z > 0.5 {
         let orm = textureSample(orm_tex, albedo_sampler, in.uv);
-        mat_ao = mix(1.0, orm.r, 0.85);
-        rough = clamp(rough * orm.g, rough_min, 0.98);
+        mat_ao = mix(1.0, orm.r, select(0.85,draw_u.live1.z,original));
+        rough = clamp(rough * orm.g, rough_min, rough_max);
         metallic = clamp(metallic * orm.b, 0.0, 1.0);
     }
 
@@ -1510,7 +1699,7 @@ fn fs_main(in: MainOut) -> MainFragOut {
     var cloth_sheen = 0.0;
     var ssr_mask = clamp(metallic * (1.0 - rough) * 0.85, 0.0, 0.9);
 
-    if draw_u.pbr.w < 0.5 && glow_w < 0.5 && draw_u.pbr2.x < 0.5 {
+    if !original && draw_u.pbr.w < 0.5 && glow_w < 0.5 && draw_u.pbr2.x < 0.5 {
         // Moving objects carry their own texture space: evaluate there and rotate the normal back.
         let anchored = draw_u.surface_fx.y < 0.0;
         let to_world = mat3x3<f32>(draw_u.model[0].xyz, draw_u.model[1].xyz, draw_u.model[2].xyz);
@@ -1647,7 +1836,30 @@ fn fs_main(in: MainOut) -> MainFragOut {
     // Creamy rim highlight separating character & pine silhouettes cleanly
     let rim = safe_pow(clamp(1.0 - dot(n, v), 0.0, 1.0), 3.0) * 0.15 * (1.0 - 0.6 * soft);
     let rim_tint = mix(cam.sky_color.rgb * 1.05, cam.sun_color.rgb * 1.05, 0.40);
-    let rim_col = rim_tint * max(cam.sky_color.w, 0.25) * rim * (1.0 - rough * 0.45);
+    var rim_col = rim_tint * max(cam.sky_color.w, 0.25) * rim * (1.0 - rough * 0.45);
+    if cam.rim_cfg.w > 0.001 && !is_celestial {
+        let fres_rim = safe_pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 2.5);
+        let up_bias = clamp(n.z * 0.35 + 0.72, 0.28, 1.15);
+        let sun_graze = clamp(dot(n, normalize(cam.sun_dir.xyz)) * 0.32 + 0.78, 0.38, 1.15);
+        let actor_boost = select(0.58, 1.32, draw_u.look.w > 0.5);
+        rim_col = rim_col + cam.rim_cfg.rgb * cam.rim_cfg.w * fres_rim * up_bias * sun_graze * actor_boost * (0.45 + 0.55 * contact_ao);
+    }
+
+    var face_fill_col = vec3<f32>(0.0);
+    if cam.polish.x > 0.001 && draw_u.look.w > 0.5 && !is_celestial {
+        let fill_dir = safe_norm(v * 0.82 + vec3<f32>(0.0, 0.0, 0.36), v);
+        let ndf = clamp(dot(n, fill_dir) * 0.5 + 0.5, 0.0, 1.0);
+        face_fill_col = albedo * vec3<f32>(1.04, 1.01, 0.97) * ndf * ndf * cam.polish.x * 0.42 * contact_ao;
+    }
+
+    var bevel_col = vec3<f32>(0.0);
+    if cam.polish.y > 0.001 && !is_celestial && draw_u.pbr.w < 0.5 && glow_w < 0.25 {
+        let dn = length(fwidth(raw_n));
+        let edge_hi = smoothstep(0.18, 0.72, dn) * (1.0 - smoothstep(10.0, 26.0, cam_dist));
+        let up_catch = clamp(n.z * 0.45 + 0.65, 0.20, 1.0);
+        let hi_tint = mix(albedo * 0.55 + vec3<f32>(0.22), cam.sun_color.rgb * 0.75, 0.30);
+        bevel_col = hi_tint * edge_hi * up_catch * cam.polish.y * 0.14 * contact_ao;
+    }
 
     var em_rgb = draw_u.emissive.rgb;
     if has_emissive_tex {
@@ -1660,7 +1872,7 @@ fn fs_main(in: MainOut) -> MainFragOut {
         let limb = safe_pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 4.0) * vec3<f32>(0.42, 0.58, 0.88) * 0.38;
         color = color + earthshine + limb;
     } else {
-        color = color + ambient + spec_ibl + rim_col + extra_spec + em_rgb;
+        color = (color + ambient + spec_ibl + rim_col + face_fill_col + bevel_col + extra_spec) * cut_edge + em_rgb;
     }
 
     // 4. Layered Atmospheric Twilight / Moonlit Mist (skip luminous celestial bodies!)
@@ -1681,7 +1893,7 @@ fn fs_main(in: MainOut) -> MainFragOut {
     }
 
     let is_blend = draw_u.pbr.w > 0.5;
-    let fres_alpha = select(alpha, clamp(alpha + safe_pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 3.0) * 0.55, 0.08, 0.96), draw_u.pbr.w > 1.5);
+    let fres_alpha = select(alpha, clamp(alpha + safe_pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 3.0) * 0.55, 0.08, 0.96), draw_u.pbr.w > 1.5 && draw_u.live2.w >= 0.0);
     let out_a = select(clamp(cam_dist, 0.15, 80.0), fres_alpha, is_blend);
     var surf_class = select(select(1.0, 2.0, ssr_mask > 0.35), 0.0, glow_w > mix(0.65, 0.20, hd));
     if draw_u.look.w > 0.5 {
@@ -1796,7 +2008,7 @@ fn fs_flame(in: FlameOut) -> MainFragOut {
 
 struct PostParams {
     dir_and_thresh: vec4<f32>, // xy = inv_res or step, z = focus_dist or thresh, w = dof_str or bloom_weight
-    tone: vec4<f32>,           // x = exp_mult or weight, y = ssao/gi_str, z = vignette, w = misc
+    tone: vec4<f32>,           // x = exp_mult or weight, y = ssao/gi_str, z = vignette, w = cinema finish (tonemap)
     look: vec4<f32>,           // only fs_tonemap: x = style of the shot (0 = none), y = amount, z = wipe, w = who
 };
 
@@ -1957,10 +2169,13 @@ fn fs_ssgi_contact(in: FullscreenOut) -> @location(0) vec4<f32> {
                 let ray_dist = length(ray_p - cam.eye_pos.xyz);
                 let scene_d = textureSample(post_tex0, post_sampler, ruv).a;
                 let delta = ray_dist - scene_d;
-                if delta > 0.018 && delta < 0.24 {
-                    contact_vis = min(contact_vis, 0.52);
-                    break;
-                }
+                // Fade the ray hit at the surface and screen boundaries instead of flipping a bit.
+                let thickness = smoothstep(0.012, 0.045, delta) * (1.0 - smoothstep(0.14, 0.24, delta));
+                let edge = min(min(ruv.x,1.0-ruv.x),min(ruv.y,1.0-ruv.y));
+                let fade = smoothstep(0.005,0.055,edge) * (1.0-smoothstep(12.0,18.0,d0))
+                    * smoothstep(0.05,0.22,dot(n0,l_sun)) * (1.0-smoothstep(0.23,0.47,step_d))
+                    * smoothstep(0.15,0.5,cam.sun_dir.w);
+                contact_vis = min(contact_vis, 1.0 - 0.48 * thickness * fade);
             }
         }
     }
@@ -2115,6 +2330,13 @@ fn fs_lighting_composite(in: FullscreenOut) -> @location(0) vec4<f32> {
             let warm = pow(vec3<f32>(gi.a), mix(vec3<f32>(1.0), vec3<f32>(1.25) - own * 0.55, 0.8));
             ao_tint = mix(ao_tint, warm, cam.bank.w);
         }
+        if cam.polish.y > 0.001 {
+            let cav = clamp(cam.polish.y, 0.0, 1.5);
+            let deep_ao = pow(clamp(gi.a, 0.0, 1.0), 1.0 + 0.55 * cav);
+            let own = col / max(max(col.r, max(col.g, col.b)), 0.05);
+            let cav_tint = mix(vec3<f32>(0.68, 0.64, 0.76) * (0.65 + 0.35 * own), vec3<f32>(1.0), deep_ao);
+            ao_tint = ao_tint * mix(vec3<f32>(1.0), cav_tint, clamp(cav * 0.55, 0.0, 0.72));
+        }
         // The spill lights the surface, it is not paint: on black cloth it hardly shows.
         let takes = mix(vec3<f32>(1.0), clamp(col * 1.5, vec3<f32>(0.0), vec3<f32>(1.0)), cam.bank.w);
         col = col * ao_tint + gi.rgb * takes;
@@ -2130,7 +2352,7 @@ fn fs_lighting_composite(in: FullscreenOut) -> @location(0) vec4<f32> {
         let refl_dir = reflect(-v, n0);
 
         if refl_dir.z > -0.25 {
-            let jitter = ign(in.pos.xy + vec2<f32>(29.1, 7.3));
+            let jitter = 0.5;
             var hit = false;
             var hit_uv = vec2<f32>(0.0);
             var prev_t = 0.08;
@@ -2172,7 +2394,10 @@ fn fs_lighting_composite(in: FullscreenOut) -> @location(0) vec4<f32> {
                             lo = mid;
                         }
                     }
-                    hit = true;
+                    // Reject silhouettes where the binary search crossed empty depth.
+                    let surface = textureSampleLevel(post_tex0, post_sampler, best_uv, 0.0).a;
+                    let residual = abs(length(p0 + n0 * 0.03 + refl_dir * hi - cam.eye_pos.xyz) - surface);
+                    hit = residual < 0.09 + 0.015 * hi;
                     hit_uv = best_uv;
                     break;
                 }
@@ -2184,13 +2409,18 @@ fn fs_lighting_composite(in: FullscreenOut) -> @location(0) vec4<f32> {
                 let edge_y = min(hit_uv.y, 1.0 - hit_uv.y);
                 let edge_fade = smoothstep(0.01, 0.14, min(edge_x, edge_y));
                 let fres = 0.20 + 0.80 * safe_pow(clamp(1.0 - dot(n0, v), 0.0, 1.0), 3.4);
-                // 3-tap silky vertical shimmer filter so river lantern reflections glow smoothly without dot noise!
-                let step_y = vec2<f32>(0.0, post_u.dir_and_thresh.y * 2.4);
-                let r0 = finite_rgb(textureSample(post_tex0, post_sampler, hit_uv).rgb);
-                let r1 = finite_rgb(textureSample(post_tex0, post_sampler, clamp(hit_uv + step_y, vec2<f32>(0.005), vec2<f32>(0.995))).rgb);
-                let r2 = finite_rgb(textureSample(post_tex0, post_sampler, clamp(hit_uv - step_y, vec2<f32>(0.005), vec2<f32>(0.995))).rgb);
-                let refl_col = min(r0 * 0.50 + (r1 + r2) * 0.25, vec3<f32>(3.8));
-                let blend = clamp(refl_mask * fres * edge_fade * 0.68 * ssr_str, 0.0, 0.76);
+                // Never pull colour across an unrelated foreground silhouette.
+                let step_y = vec2<f32>(0.0, post_u.dir_and_thresh.y * 1.25);
+                let centre = textureSampleLevel(post_tex0, post_sampler, hit_uv, 0.0);
+                let up = textureSampleLevel(post_tex0, post_sampler, hit_uv + step_y, 0.0);
+                let down = textureSampleLevel(post_tex0, post_sampler, hit_uv - step_y, 0.0);
+                let tolerance = 0.04 + 0.015 * centre.a;
+                let weights = 0.25 * (vec2<f32>(1.0) - smoothstep(vec2<f32>(0.0), vec2<f32>(tolerance),
+                    abs(vec2<f32>(up.a, down.a) - centre.a)));
+                let refl_col = finite_rgb((centre.rgb + weights.x * up.rgb + weights.y * down.rgb) / (1.0 + weights.x + weights.y));
+                let confidence = smoothstep(0.12,0.25,refl_mask) * (1.0-smoothstep(22.0,28.0,d0))
+                    * smoothstep(-0.25,-0.05,refl_dir.z) * (1.0-smoothstep(8.5,11.6,cur_t));
+                let blend = clamp(refl_mask * fres * edge_fade * 0.68 * ssr_str * confidence, 0.0, 0.76);
                 col = mix(col, refl_col, blend);
             }
         }
@@ -2266,7 +2496,9 @@ fn fs_taa(in: FullscreenOut) -> @location(0) vec4<f32> {
     // Increase current weight smoothly on fast screen velocity or depth disocclusion
     let vel_px = length((prev_uv - in.uv) / max(inv_res, vec2<f32>(0.0001)));
     let depth_diff = abs(d0 - hist_raw.a) / max(d0, 1.0);
-    let blend = clamp(alpha_base + vel_px * 0.025 + smoothstep(0.08, 0.25, depth_diff) * 0.65, alpha_base, 0.92);
+    let contrast = abs(rgb_to_ycocg(cur.rgb).x - rgb_to_ycocg(hist_raw.rgb).x) / max(0.12, abs(mean.x));
+    let reject = max(smoothstep(0.025, 0.12, depth_diff), smoothstep(0.22, 0.85, contrast));
+    let blend = mix(clamp(alpha_base + vel_px * 0.025, alpha_base, 0.92), 1.0, reject);
 
     return vec4<f32>(finite_rgb(mix(hist_clamped, cur.rgb, blend)), d0);
 }
@@ -2281,16 +2513,17 @@ fn fs_dof(in: FullscreenOut) -> @location(0) vec4<f32> {
     let focus_d = max(post_u.dir_and_thresh.z, 1.5);
     let c0 = textureSample(post_tex0, post_sampler, in.uv);
     let d0 = clamp(c0.a, 0.2, 80.0);
-    // The cinema night keeps its stars and far trees sharp.
-    let dof_str = post_u.dir_and_thresh.w * select(1.0, 1.0 - cam.style.w, d0 >= 28.0);
+    let bg_only = post_u.tone.z > 0.5;
+    // The cinema night keeps its stars and far trees sharp (unless bg_only bokeh is requested).
+    let dof_str = post_u.dir_and_thresh.w * select(1.0, 1.0 - cam.style.w, d0 >= 28.0 && !bg_only);
     var col = c0.rgb;
 
     if dof_str > 0.01 {
-        let dead_band = max(focus_d * 0.28, 1.00);
-        let d_off = max(abs(d0 - focus_d) - dead_band, 0.0);
-        let coc = clamp(d_off / max(focus_d * 1.48, 3.0), 0.0, 1.0) * dof_str;
+        let dead_band = select(max(focus_d * 0.28, 1.00), max(focus_d * 0.16, 0.65), bg_only);
+        let d_off = select(max(abs(d0 - focus_d) - dead_band, 0.0), max((d0 - focus_d) - dead_band, 0.0), bg_only);
+        let coc = clamp(d_off / max(focus_d * select(1.48, 1.15, bg_only), 2.5), 0.0, 1.0) * dof_str;
         if coc > 0.025 {
-            let max_r = coc * 8.2;
+            let max_r = coc * select(8.2, 10.5, bg_only);
             let rot0 = ign(in.pos.xy + vec2<f32>(11.3, 27.1)) * 6.2831853;
             var acc_c = col;
             var acc_w = 1.0;
@@ -2301,8 +2534,15 @@ fn fs_dof(in: FullscreenOut) -> @location(0) vec4<f32> {
                 let off = vec2<f32>(cos(ang), sin(ang)) * r * inv_res;
                 let sn = textureSample(post_tex0, post_sampler, clamp(in.uv + off, vec2<f32>(0.001), vec2<f32>(0.999)));
                 let dn = clamp(sn.a, 0.2, 80.0);
-                let cn = clamp(max(abs(dn - focus_d) - dead_band, 0.0) / max(focus_d * 1.48, 3.0), 0.0, 1.0);
-                let depth_ok = select(smoothstep(0.10, 0.45, cn), 1.0, dn >= d0 - 0.55 || dn < focus_d - dead_band);
+                let depth_ok = select(
+                    select(
+                        smoothstep(0.10, 0.45, clamp(max(abs(dn - focus_d) - dead_band, 0.0) / max(focus_d * 1.48, 3.0), 0.0, 1.0)),
+                        1.0,
+                        dn >= d0 - 0.55 || dn < focus_d - dead_band
+                    ),
+                    smoothstep(focus_d + dead_band * 0.75, focus_d + dead_band * 1.35, dn),
+                    bg_only
+                );
                 let lum = dot(sn.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
                 let w = depth_ok * (1.0 + clamp(lum * 0.28, 0.0, 1.2));
                 acc_c = acc_c + sn.rgb * w;
@@ -2413,6 +2653,19 @@ fn cinema_grade(c: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
 // Picture as it always was, at any point of it.
 fn photo(uv: vec2<f32>, px: vec2<f32>) -> vec3<f32> {
     let hdr = finite_rgb(textureSampleLevel(post_tex0, post_sampler, uv, 0.0).rgb) * post_u.tone.x;
+    if post_u.tone.w < 0.5 {
+        // Only map the HDR range. The sRGB output attachment does the single display encoding.
+        // Authored flat ink comes directly from the pre-light surface, even in fog and sun shafts.
+        let coverage = clamp(-kind_at(uv) * 2.0, 0.0, 1.0);
+        var neutral = aces_filmic(hdr);
+        // Keep the soft lighting authored in ISCO sets, independently of camera FX.
+        if post_u.tone.w < -0.5 && cam.bank.w > 0.0 {
+            neutral = mix(neutral,soft_grade(hdr),cam.bank.w);
+        }
+        if coverage <= 0.0 { return neutral; }
+        let paint = finite_rgb(textureSampleLevel(post_tex3, post_sampler, uv, 0.0).rgb) * post_u.tone.x;
+        return mix(neutral, clamp(paint, vec3<f32>(0.0), vec3<f32>(1.0)), coverage);
+    }
     let bloom = finite_rgb(textureSampleLevel(post_tex1, post_sampler, uv, 0.0).rgb) * post_u.dir_and_thresh.w;
     let cinema = cam.style.w;
     var mapped = studio_grade(aces_filmic(hdr + bloom));
@@ -2639,16 +2892,58 @@ fn stylized(uv: vec2<f32>, px: vec2<f32>, plain: vec3<f32>) -> vec3<f32> {
         case 5: { c = as_blueprint(uv, px, plain); }
         case 6: { c = as_ink(uv, px, plain); }
         case 7: { c = as_neon(uv, px, plain); }
+        case 8: { c = vec3<f32>(dot(plain,vec3<f32>(0.2126,0.7152,0.0722))); }
+        case 9: {
+            let y = dot(plain,vec3<f32>(0.2126,0.7152,0.0722));
+            c = mix(vec3<f32>(0.008,0.026,0.082),vec3<f32>(1.0,0.71,0.33),sqrt(clamp(y,0.0,1.0)));
+        }
         default: {}
     }
     return mix(plain, c, m);
 }
 
-@fragment
-fn fs_tonemap(in: FullscreenOut) -> @location(0) vec4<f32> {
+// Crisp, ultra-thin material-tinted stylized outline (zero wobble, distance-attenuated).
+fn crisp_ink(uv: vec2<f32>, strength: f32, mapped: vec3<f32>) -> vec3<f32> {
+    let d = far_at(uv);
+    let dist_fade = 1.0 - smoothstep(14.0, 28.0, d);
+    if dist_fade <= 0.001 { return mapped; }
+    let size = post_u.dir_and_thresh.xy;
+    let px = (1.05 * (size.y / 1080.0)) / max(size, vec2<f32>(1.0));
+    let c = textureSampleLevel(post_tex2, post_sampler, uv, 0.0);
+    let n = oct_decode(c.rg);
+    let is_actor = step(3.5, c.a);
+    var sil = 0.0;
+    var crease = 0.0;
+    var actor_edge = 0.0;
+    var dirs = array<vec2<f32>, 4>(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.71, 0.71), vec2<f32>(0.71, -0.71));
+    for (var i = 0; i < 4; i = i + 1) {
+        let a = clamp(uv + dirs[i] * px, vec2<f32>(0.001), vec2<f32>(0.999));
+        let b = clamp(uv - dirs[i] * px, vec2<f32>(0.001), vec2<f32>(0.999));
+        let ga = textureSampleLevel(post_tex2, post_sampler, a, 0.0);
+        let gb = textureSampleLevel(post_tex2, post_sampler, b, 0.0);
+        let da = far_at(a);
+        let db = far_at(b);
+        sil = max(sil, abs(da + db - 2.0 * d) / max(d, 0.35));
+        let ca = 1.0 - dot(n, oct_decode(ga.rg));
+        let cb = 1.0 - dot(n, oct_decode(gb.rg));
+        crease = max(crease, max(ca, cb));
+        actor_edge = max(actor_edge, max(abs(step(3.5, ga.a) - is_actor), abs(step(3.5, gb.a) - is_actor)));
+    }
+    let e_sil = smoothstep(0.055, 0.14, sil);
+    let e_crease = smoothstep(0.50, 0.92, crease) * mix(0.42, 0.78, is_actor);
+    let e_actor = actor_edge * 0.95;
+    let edge = clamp(max(max(e_sil, e_crease), e_actor) * dist_fade * strength * 0.78, 0.0, 0.82);
+    let ink_tint = mapped * mapped * 0.24 + vec3<f32>(0.015, 0.012, 0.022);
+    return mix(mapped, ink_tint, edge);
+}
+
+fn tone_result(in: FullscreenOut) -> vec4<f32> {
     let cinema = cam.style.w;
     var mapped = photo(in.uv, in.pos.xy);
-    if kind_at(in.uv) < -0.02 || kind_at(in.uv + vec2<f32>(0.0, 4.0) / post_u.dir_and_thresh.xy) < -0.02 || kind_at(in.uv - vec2<f32>(0.0, 4.0) / post_u.dir_and_thresh.xy) < -0.02 || kind_at(in.uv + vec2<f32>(4.0, 0.0) / post_u.dir_and_thresh.xy) < -0.02 || kind_at(in.uv - vec2<f32>(4.0, 0.0) / post_u.dir_and_thresh.xy) < -0.02 {
+    if cam.polish.z > 0.001 {
+        mapped = crisp_ink(in.uv, cam.polish.z, mapped);
+    }
+    if post_u.tone.w > 0.5 && (kind_at(in.uv) < -0.02 || kind_at(in.uv + vec2<f32>(0.0, 4.0) / post_u.dir_and_thresh.xy) < -0.02 || kind_at(in.uv - vec2<f32>(0.0, 4.0) / post_u.dir_and_thresh.xy) < -0.02 || kind_at(in.uv + vec2<f32>(4.0, 0.0) / post_u.dir_and_thresh.xy) < -0.02 || kind_at(in.uv - vec2<f32>(4.0, 0.0) / post_u.dir_and_thresh.xy) < -0.02) {
         mapped = mix(mapped, vec3<f32>(0.012, 0.012, 0.02), outlines(in.uv, 2.3).x * 0.95);
     }
     if post_u.look.x > 0.5 && post_u.look.y > 0.0 {
@@ -2663,4 +2958,24 @@ fn fs_tonemap(in: FullscreenOut) -> @location(0) vec4<f32> {
     }
 
     return vec4<f32>(mapped, 1.0);
+}
+
+@fragment
+fn fs_tonemap(in: FullscreenOut) -> @location(0) vec4<f32> {
+    return tone_result(in);
+}
+
+@fragment
+fn fs_master(in: FullscreenOut) -> @location(0) vec4<f32> {
+    // RGB10A2 is UNORM. Encode the transfer once, before quantisation.
+    let c = clamp(tone_result(in).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let srgb = select(12.92*c, 1.055*pow(c,vec3<f32>(1.0/2.4))-0.055, c > vec3<f32>(0.0031308));
+    return vec4<f32>(srgb, 1.0);
+}
+
+@fragment
+fn fs_alpha(in: FullscreenOut) -> @location(0) vec4<f32> {
+    // Remove the sky using the centre sample's linear depth, never a chroma key.
+    let depth = textureLoad(post_tex3, vec2<i32>(in.pos.xy), 0).a;
+    return select(tone_result(in), vec4<f32>(0.0), depth >= 79.99);
 }

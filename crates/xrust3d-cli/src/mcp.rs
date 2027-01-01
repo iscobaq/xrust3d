@@ -284,6 +284,17 @@ pub fn catalog_json(paths: &StudioPaths) -> Value {
             "on": ["todo (default)", "mundo (people stay 3D)", "personajes (the world stays 3D)"],
             "example": "examples/estilos/plan.json"
         },
+        "alive": {
+            "use": "plan root \"alive\": 1 (needs flow; default 0). Everybody blinks, faces change behind a blink, eyes and heads follow whoever is doing something, and people who wait shift their weight, scratch, tap a foot. Use it in every new plan",
+            "watch": "on an actor: [[0, \"Nina\"], [90, \"puerta\"], [140, \"camera\"], [180, [x,y,z]], [220, null]]; actor, prop, camera or point; null = as they please",
+            "energy": "on an actor: 0.5 contained, 1 as written, 1.6 anime",
+            "habits": "shift_weight|hand_hip|scratch|straps|foot_tap|roll_shoulders also work as actions",
+            "hinge": "doors, windows and lids, on a stage_prop: {side: left|right|top|bottom, open: [[frame, degrees]], frames: 14, force: 0..1}. The model is the closed leaf, front towards -Y; positive degrees open towards the front, negative away. Leave the hole in the wall. Never turn a door with poses",
+            "sway": "wind on a stage_prop: {amount: 0.3 indoors | 1 breeze | 3 storm, hangs: true for curtains, stiff: true for lamps and signs, period, to}",
+            "spin": "stage_prop: degrees per second about X, Y, Z (fans, wheels)",
+            "accent": "stage_prop kind accent + accent {do, at, frames, color, amount, angle}. do: focus|speed (over the picture), impact|slash|dust|wind|sparkle (at loc), sweat|anger|surprise|doubt|gloom (beside a head: follow {to: \"Actor.head\"}). One at a time and only when something happens",
+            "drawings": "crayon drawings are rare: one with a reason, never a constant layer. check_flow warns over 12 % of the time"
+        },
         "living_scenes": {
             "guide": "docs/MOTOR_VIVO.md",
             "example": "examples/motor_vivo/plan.json",
@@ -291,7 +302,7 @@ pub fn catalog_json(paths: &StudioPaths) -> Value {
                 "isco": "kind isco_v4 (official look, use with rig articulated); faces baam_* (default baam_classic_happy); opts {outfit: hoodie} for street clothes, {outfit: camisa, bottom_color, shoes, cuff_color, tie} for a white shirt under the braces, {badge: true, streak: hex} for details, {body: bloque} for the square classic Roblox body (also on vecino; needs rig articulated)",
                 "rig": ["r6 (default, one-piece limbs)", "articulated (elbows, knees, automatic walk/run)"],
                 "gait": "automatic while loc moves on flat ground (loc z near 0) and legs are not keyed; body bloque runs upright, so do not add a torso lean. On stairs key every step: legs, knees and loc z",
-                "pose": ["elbows: [L,R] 0..150", "knees: [L,R] 0..150", "scale: number"],
+                "pose": ["elbows: [L,R] 0..150", "knees: [L,R] 0..150", "wrist_l / wrist_r: [rx,ry,rz] deg", "ease: smooth|snap|bounce|heavy|linear", "scale: number"],
                 "actions": ["{do: knock, at, frames, side, target: [x,y,z], reps}", "{do: kneel, at, frames, side}", "gestures (plan needs flow): {do: talk|point|startle|laugh|nod|deny|shrug|wave|jump|look_around|sigh, at, frames, side, reps, target: [x,y,z] for point}",
                     "hands, also while walking (flow): think|facepalm|cry|cheer|clap|salute|beckon|phone|drink|type|hug|carry|lift|stretch|bow",
                     "whole body (flow): sit (target: middle of the seat)|sit_floor|lie|crouch|crawl|fall_back|fall_forward (get up at the end)|pick_up|climb|push|pull|throw|punch|kick|dodge|stomp|shiver|cover|dance|groove|spin|backflip|float|fly",
@@ -323,7 +334,7 @@ pub fn catalog_json(paths: &StudioPaths) -> Value {
                 "tint / glow": "tracks: [[frame, \"hex\"]] / [[frame, number]]",
                 "rain": "kind rain + rain {size, drops, speed, drop, slant, color, glow, splash, amount: track 0..1, flow: track (0 freezes, negative rises)}",
                 "bolt": "kind bolt + opts {to: [x,y,z] relative, width, branches, seed, color, glow}",
-                "drawing": "kind drawing + drawing {show: name | shows: [[frame, name]] | cycle: [names] + every | text: handwriting, height, color, reveal: track 0..1 (draws itself, or rubs itself out), boil, light, billboard, paper: 0..0.3 (cut-out border)}. Names: ojo, ojo_cerrado, corazon, corazon_roto, estrella, flecha, circulo, tachon, corona, calavera, movil, reloj, casa, sol, nube, rayo, monstruo, monstruo_boca, monigote, monigote_corre1, monigote_corre2, monigote_salta, or any assets/dibujos/<name>.svg of the studio (currentColor = color)",
+                "drawing": "kind drawing + drawing {show: name | shows: [[frame, name]] | cycle: [names] + every | text: handwriting, height, color, reveal: track 0..1 (draws itself, or rubs itself out), hand: auto (clean by default) | clean (stable lines and solid colors) | crayon | anime (brush line, flat colour, one hard shadow), boil, light, billboard, paper: 0..0.3 (cut-out border)}. Names: ojo, ojo_cerrado, corazon, corazon_roto, estrella, flecha, circulo, tachon, corona, calavera, movil, reloj, casa, sol, nube, rayo, monstruo, monstruo_boca, monigote, monigote_corre1, monigote_corre2, monigote_salta, or any assets/dibujos/<name>.svg of the studio (currentColor = color)",
                 "erase": "track in metres over the floor, also on actors: the person or object is rubbed out from the feet up to that height",
                 "flat": "track 0..1, only on actors: presses the person front to back into a sticker on a wall, and back to 3D",
                 "sketch": "track 0..1, also on actors: turns the 3D object or person into a crayon drawing that keeps acting, and back",
@@ -331,10 +342,21 @@ pub fn catalog_json(paths: &StudioPaths) -> Value {
                 "critter": "kind critter + critter {species: dog|cat, coat, patch, light, collar (hex), acts: [[frame, stand|sit|lie|sleep|happy|love|sad|alert|sniff|shake|jump|beg]], look: [[frame, [x,y,z] | \"Actor.head\" | \"ahead\"]], seed}. It walks or gallops and turns by itself when poses move loc",
                 "flex": "0..3: how much the prop bends as it moves (sheets)",
                 "lamp": "{color, energy, range (m), at: [x,y,z] in the prop, shadows}: light carried by the prop and by each copy",
+                "puff": "kind puff + puff {style: burst|stream|ring, at, frames, count, radius, spread, rise, color, glow, seed, amount}",
+                "trail": "kind trail + trail {to: \"Actor.palmR\", offset, frames, width, color, glow, amount}",
+                "cape": "kind cape + cape {actor, width, length, flare, color, trim, wind, billow}",
+                "motes": "kind motes + motes {style: dust|sparks|petals, size, count, scale, speed, color, glow, seed, amount}",
                 "smooth": "opts {smooth: true} eases rotations"
             },
-            "neighbour": "actor kind vecino + opts {skin, hair, hair_color, top, top_color, trim_color, wool (true: thick knitted top), bottom_color, shoes, belly, apron, shawl, glasses, beard, cap, crowd_pack}",
-            "lights": "plan root: {Set: [[frame, {sky, sky_strength, ground, sun, sun_energy, sun_dir, exposure, storm, haze, clouds (0..1 puffy clouds with volume), cloud_sea (height in m of a sea of clouds under the scene), cinema, shadow_reach (40..400 m: sun shadows across large sets), soft (0..1: warm large light, visible shadows with soft edges; use it with light grounds and few colours), lamps (0..1 level of every lamp), fog_bank ([y start, height, thickness 0..1]: a wall of fog that swallows what enters)}]]}",
+            "neighbour": "actor kind vecino + opts {skin, hair, hair_color, top (hoodie|sueter|camiseta|camisa|traje|vestido|overol|chaleco|armadura|capa), top_color, trim_color, shirt, wool, bottom_color, shoes, belly, apron, shawl, mochila, cinturon, glasses, lentes_redondos, beard, bigote, cap, beanie, sombrero, gorro_panadero, gorra_policia, boina, sombrero_paja, corona, casco, palmas, mancha_cara, curita, mancha_ropa}",
+            "wardrobe": {
+                "use": "opts.wardrobe on vecino or isco_v4 (requires rig articulated + opts.body bloque for classic PNG clothing/body_colors): {shirt: 585x559 png, pants: 585x559 png, tshirt: square png, body_colors: {head, torso, armL, armR, legL, legR}, hide_hair, hide_hat, keep_hair, keep_hat, accessories: [{file|model, slot, pivot (origin|center|bottom), offset, rotation, scale, width, tint, window}]}",
+                "roblox_slots": ["HairAttachment", "HatAttachment", "FaceFrontAttachment", "FaceCenterAttachment", "NeckAttachment", "BodyBackAttachment", "BodyFrontAttachment", "WaistCenterAttachment", "RightShoulderAttachment", "LeftShoulderAttachment", "RightGripAttachment", "LeftGripAttachment"],
+                "cli": "xrust3d ropero inicializar | lista | instalar <png/glb/obj/mesh/rbxmx/rbxm or --id> | lote --cantidad N --estilo mixto|ciudad|escuela|verano|formal --out reparto.json --foto lineup.png | probar --out qa.png",
+                "installed_catalog": crate::ropero::load_catalog(&paths.root).map(|c| c.items.keys().cloned().collect::<Vec<_>>()).unwrap_or_default()
+            },
+            "lights": "plan root: {Set: [[frame, {sky, sky_strength, ground, sun, sun_energy, sun_dir, exposure, storm, haze, clouds, cloud_sea, cinema, shadow_reach, soft, lamps, fog_bank, rim (0..2.5), rim_color (hex), face_fill (0..1.5), cavity (0..1.5), ink_edge (0..1), bg_blur (0..1)}]]}",
+            "shot_extras": "cutaway: [nx,ny,nz,d] (cross-section clip plane keeping dot(p,n)>=d for non-actors); bg_blur: 0..1 (background-only bokeh keeping focused actors sharp)",
             "shake": "per shot track: 1 handheld, 3 earthquake"
         },
         "captions": {
@@ -355,6 +377,14 @@ pub fn catalog_json(paths: &StudioPaths) -> Value {
 
 fn tool_definitions() -> Value {
     json!([
+        {
+            "name": "dirigir",
+            "description":"Genera un plan editable desde acciones en español. Devuelve JSON sin guardar ni publicar.",
+            "inputSchema":{"type":"object","properties":{
+                "descripcion":{"type":"string"},"dice":{"type":"string"},
+                "segundos":{"type":"integer","minimum":2,"maximum":600},"vertical":{"type":"boolean"}
+            },"required":["descripcion"],"additionalProperties":false}
+        },
         {
             "name": "engine_info",
             "description": "Inspect the active GPU adapter, studio root path, and active xRust3D V38/V39 subsystems.",
@@ -433,6 +463,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "clean": { "type": "boolean", "default": false, "description": "Bypass stored grading, shot styles and lens effects for this render" },
                     "episode": { "type": "string", "description": "Episode slug under episodes/" },
                     "plan": { "type": "string", "description": "Optional explicit plan.json path" },
                     "portrait": { "type": "boolean", "default": false },
@@ -448,6 +479,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "clean": { "type": "boolean", "default": false, "description": "Bypass stored grading, shot styles and lens effects for this render" },
                     "episode": { "type": "string", "description": "Episode slug under episodes/" },
                     "plan": { "type": "string", "description": "Optional explicit plan.json path" },
                     "shot": { "type": "string", "description": "Render only the named shot, without audio. Exclusive with range." },
@@ -457,7 +489,8 @@ fn tool_definitions() -> Value {
                     "out": { "type": "string", "description": "Optional explicit output MP4 path" },
                     "portrait": { "type": "boolean", "default": false },
                     "width": { "type": "integer", "description": "Optional output width (e.g. 1920 or 1080)" },
-                    "encoder": { "type": "string", "enum": ["auto", "nvenc", "x264"], "default": "auto" },
+                    "encoder": { "type": "string", "enum": ["auto", "nvenc", "x264", "lossless", "master10", "alpha", "graphics"], "default": "auto" },
+                    "perfil": {"type":"string","enum":["original","clean","cinema","master","isco"]},
                     "no_subs": { "type": "boolean", "default": false },
                     "no_graficos": { "type": "boolean", "default": false }
                 },
@@ -484,6 +517,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "clean": { "type": "boolean", "default": false, "description": "Bypass stored grading, shot styles and lens effects for this render" },
                     "episode": { "type": "string", "description": "Episode slug" },
                     "frame": { "type": "integer", "description": "0-based frame index at 30fps" },
                     "out": { "type": "string", "description": "Optional output PNG path" },
@@ -585,6 +619,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "clean": { "type": "boolean", "default": false, "description": "Bypass stored grading, shot styles and lens effects for this render" },
                     "edit": { "type": "string", "description": "Absolute path to edit.json" },
                     "out": { "type": "string", "description": "Optional output JPEG path" },
                     "cols": { "type": "integer", "default": 4, "minimum": 1, "maximum": 12 },
@@ -602,6 +637,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "clean": { "type": "boolean", "default": false, "description": "Bypass stored grading, shot styles and lens effects for this render" },
                     "edit": { "type": "string", "description": "Absolute path to edit.json" },
                     "frame": { "type": "integer", "description": "0-based output frame index" },
                     "out": { "type": "string", "description": "Optional output PNG path" },
@@ -619,10 +655,12 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "clean": { "type": "boolean", "default": false, "description": "Bypass stored grading, shot styles and lens effects for this render" },
                     "edit": { "type": "string", "description": "Absolute path to edit.json" },
                     "out": { "type": "string", "description": "Output MP4 path" },
                     "width": { "type": "integer" },
-                    "encoder": { "type": "string", "enum": ["auto", "nvenc", "x264"], "default": "auto" },
+                    "encoder": { "type": "string", "enum": ["auto", "nvenc", "x264", "lossless", "master10", "alpha", "graphics"], "default": "auto" },
+                    "perfil": {"type":"string","enum":["original","clean","cinema","master","isco"]},
                     "no_subs": { "type": "boolean", "default": false },
                     "no_graficos": { "type": "boolean", "default": false },
                     "qa": { "type": "boolean", "default": true }
@@ -636,6 +674,12 @@ fn tool_definitions() -> Value {
 
 fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
     match name {
+        "dirigir" => match crate::direccion::generate(paths,args["descripcion"].as_str().unwrap_or_default(),
+                args["dice"].as_str(),args["segundos"].as_u64().unwrap_or(6).min(u32::MAX as u64) as u32,
+                args["vertical"].as_bool().unwrap_or(false)){
+            Ok(plan)=>tool_ok(json!({"plan":plan})),
+            Err(e)=>tool_err(&format!("{e:#}")),
+        },
         "engine_info" => match Render3dEngine::quick(paths, 320, 180) {
             Ok(eng) => tool_ok(json!({
                 "engine": "xRust3D",
@@ -797,6 +841,7 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
                 cli_args.push("--width".to_string());
                 cli_args.push(w.to_string());
             }
+            if args.get("clean").and_then(Value::as_bool) == Some(true) { cli_args.push("--limpio".into()); }
             run_self_cli(paths, &cli_args)
         }
 
@@ -805,6 +850,9 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
                 return tool_err("Missing required parameter 'episode'");
             };
             let mut cli_args = vec!["produce".to_string(), ep.to_string()];
+            if let Some(profile)=args["perfil"].as_str(){
+                cli_args.extend(["--perfil".to_string(),profile.to_string()]);
+            }
             if let Some(plan) = args.get("plan").and_then(Value::as_str) {
                 cli_args.extend(["--plan".into(), plan.into()]);
             }
@@ -845,6 +893,7 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
             if args.get("no_graficos").and_then(|v| v.as_bool()).unwrap_or(false) {
                 cli_args.push("--no-graficos".to_string());
             }
+            if args.get("clean").and_then(Value::as_bool) == Some(true) { cli_args.push("--limpio".into()); }
             run_self_cli(paths, &cli_args)
         }
 
@@ -869,6 +918,8 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
                     "min_sec_delta": rep.min_sec_delta,
                     "frozen_secs": rep.frozen_secs,
                     "cuts_detected": rep.cuts_detected,
+                    "cut_times_secs": rep.cut_times_secs,
+                    "flash_times_secs": rep.flash_times_secs,
                     "cuts_per_min": rep.cuts_per_min,
                     "median_shot_secs": rep.median_shot_secs,
                     "max_shot_secs": rep.max_shot_secs,
@@ -901,6 +952,7 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
             if args.get("portrait").and_then(|v| v.as_bool()).unwrap_or(false) {
                 cli_args.push("--portrait".to_string());
             }
+            if args.get("clean").and_then(Value::as_bool) == Some(true) { cli_args.push("--limpio".into()); }
             run_self_cli(paths, &cli_args)
         }
 
@@ -1049,6 +1101,7 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
                 cli_args.push(r.to_string());
             }
             push_layers(args, &mut cli_args);
+            if args.get("clean").and_then(Value::as_bool) == Some(true) { cli_args.push("--limpio".into()); }
             with_pictures(run_self_cli(paths, &cli_args), &[out])
         }
 
@@ -1078,6 +1131,7 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
                 cli_args.push(w.to_string());
             }
             push_layers(args, &mut cli_args);
+            if args.get("clean").and_then(Value::as_bool) == Some(true) { cli_args.push("--limpio".into()); }
             with_pictures(run_self_cli(paths, &cli_args), &[out])
         }
 
@@ -1102,6 +1156,7 @@ fn dispatch_tool(paths: &StudioPaths, name: &str, args: &Value) -> Value {
             if args.get("qa").and_then(|v| v.as_bool()).unwrap_or(true) {
                 cli_args.push("--qa".to_string());
             }
+            if args.get("clean").and_then(Value::as_bool) == Some(true) { cli_args.push("--limpio".into()); }
             run_self_cli(paths, &cli_args)
         }
 

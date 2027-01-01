@@ -64,7 +64,7 @@ fn trousers(spec: &ResolvedActor) -> Option<&str> {
 }
 
 /// Tall and slim: mostly longer legs, with torso and arms following.
-pub const BUILD: Build = Build { leg: 1.16, torso: 1.08, arm: 1.10, joints: Joints::Loose };
+pub const BUILD: Build = Build { leg: 1.16, torso: 1.08, arm: 1.10, joints: Joints::Loose, fem: false };
 /// ISCO himself: the same body on longer legs.
 pub const ISCO: Build = Build { leg: 1.25, ..BUILD };
 /// Heights (classic body) between which each part stretches; the rest only shifts and keeps its shape.
@@ -763,11 +763,11 @@ pub fn try_build(
 
     let hair_tex = "acad_hair:isco4".to_string();
     textures.push((hair_tex.clone(), PathBuf::new(), false));
-    let strands = MaterialSpec::textured("ffffff", &hair_tex, 0.0, 0.62).with_surface(surface::SKIN, 1.0, 0.0);
+    let strands = MaterialSpec::textured("ffffff", &hair_tex, 0.0, 0.62).with_surface(surface::SKIN, 1.0, 0.0).worn_as_hair();
     let (front, back, scalp) = hair();
     // `beanie_fit`: 1 is his own size; 1.2, somebody else's.
     let fit = spec.opts.get("beanie_fit").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
-    put(BoneId::Head, vec![(head.head_mesh.clone(), skin()), (front, strands.clone()), (scalp, MaterialSpec::skin("a9a6b6")), (beanie(fit), cloth(KNIT).worn_as_hat())]);
+    put(BoneId::Head, vec![(head.head_mesh.clone(), skin()), (front, strands.clone()), (scalp, MaterialSpec::skin("a9a6b6").worn_as_hair()), (beanie(fit), cloth(KNIT).worn_as_hat())]);
     put(BoneId::HairSec, vec![(back, strands)]);
     // Details that go with any outfit: a coloured lock in the fringe and a pin on the beanie.
     if let Some(hex) = text(spec, "streak") {
@@ -775,7 +775,7 @@ pub fn try_build(
         for t in [tuft(9.0, -13.5, [0.340, 0.312], 0.034, 7.0, 0.036), tuft(15.0, 6.0, [0.336, 0.362], 0.030, 6.0, 0.030), tuft(39.0, 50.0, [0.336, 0.240], 0.034, 8.0, 0.030)] {
             m.append_transformed(&t.mesh(0.610, 0.3), Mat4::IDENTITY);
         }
-        put(BoneId::Head, vec![(m, MaterialSpec::textured(hex, &hair_tex, 0.0, 0.62).with_surface(surface::SKIN, 1.0, 0.0))]);
+        put(BoneId::Head, vec![(m, MaterialSpec::textured(hex, &hair_tex, 0.0, 0.62).with_surface(surface::SKIN, 1.0, 0.0).worn_as_hair())]);
     }
     if spec.opts.get("badge").and_then(|v| v.as_bool()) == Some(true) {
         put(BoneId::Head, badge(fit));

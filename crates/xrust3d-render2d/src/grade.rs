@@ -1,5 +1,17 @@
 use xrust3d_core::GradeSpec;
 
+#[test]
+fn omitted_and_empty_grades_preserve_every_code_value() {
+    let input: Vec<u8> = (0..=255u8).flat_map(|x| [x, 255-x, x / 2]).collect();
+    for spec in [None, Some(GradeSpec::default())] {
+        let mut pixels = input.clone();
+        let grade = ColorGrade::from_spec(spec.as_ref());
+        assert!(!grade.active);
+        grade.apply_rgb24(&mut pixels);
+        assert_eq!(pixels, input);
+    }
+}
+
 /// Fused CSS `brightness() saturate() contrast()` color grade in one RGB pass.
 #[derive(Debug, Clone, Copy)]
 pub struct ColorGrade {
@@ -11,6 +23,9 @@ pub struct ColorGrade {
 
 impl ColorGrade {
     pub fn from_spec(spec: Option<&GradeSpec>) -> Self {
+        if xrust3d_core::clean_output() {
+            return Self::identity();
+        }
         let Some(g) = spec else {
             return Self::identity();
         };
@@ -62,6 +77,18 @@ impl ColorGrade {
             active: false,
             m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             bias: 0.0,
+        }
+    }
+
+    pub fn apply_wide(&self, frame: &mut [u8]) {
+        if !self.active { return; }
+        for px in frame.chunks_exact_mut(6) {
+            let at = |i| u16::from_le_bytes([px[i],px[i+1]]) as f32;
+            let (r,g,b) = (at(0),at(2),at(4));
+            for (p,[x,y,z]) in px.chunks_exact_mut(2).zip(self.m) {
+                let v = (r*x + g*y + b*z + self.bias*257.0).round() as u16;
+                p.copy_from_slice(&v.to_le_bytes());
+            }
         }
     }
 

@@ -33,6 +33,11 @@ impl PipeVideoDecoder {
         target_w: u32,
         target_h: u32,
     ) -> Result<Self> {
+        Self::open_from(path, trim_start, speed, out_fps, target_w, target_h, 0)
+    }
+
+    fn open_from(path: &Path, trim_start: f64, speed: f64, out_fps: u32,
+                 target_w: u32, target_h: u32, first: u32) -> Result<Self> {
         // Hybrid seek: fast keyframe seek up to 2s before target, then exact decode seek!
         let pre_seek = (trim_start - 2.0).max(0.0);
         let mut fine_seek = (trim_start - pre_seek).max(0.0);
@@ -40,10 +45,13 @@ impl PipeVideoDecoder {
         let mut vf_parts = Vec::new();
         if (speed - 1.0).abs() > 1e-4 {
             vf_parts.push(format!("setpts=PTS/{speed:.6}"));
-            // The output `-ss` below skips time AFTER this filter, where the clip is already sped up.
+            // Frame trimming happens after speed adjustment.
             fine_seek /= speed;
         }
         vf_parts.push(format!("fps={out_fps}"));
+        // Both preview and delivery seek on the same integer output grid, after speed and FPS.
+        let skip = (fine_seek * f64::from(out_fps) - 1e-7).ceil().max(0.0) as u64 + u64::from(first);
+        if skip != 0 { vf_parts.push(format!("trim=start_frame={skip},setpts=PTS-STARTPTS")); }
         vf_parts.push(format!("scale={target_w}:{target_h}:flags=lanczos"));
 
         let mut cmd = Command::new("ffmpeg");
@@ -52,9 +60,6 @@ impl PipeVideoDecoder {
             cmd.args(["-ss", &format!("{pre_seek:.6}")]);
         }
         cmd.arg("-i").arg(path);
-        if fine_seek > 0.001 {
-            cmd.args(["-ss", &format!("{fine_seek:.6}")]);
-        }
         cmd.args([
             "-an",
             "-sn",
@@ -84,7 +89,7 @@ impl PipeVideoDecoder {
             stdout,
             width: target_w,
             height: target_h,
-            next_frame_idx: 0,
+            next_frame_idx: first,
             last_frame: None,
             eof: false,
         })
@@ -106,17 +111,14 @@ impl PipeVideoDecoder {
                 }
                 false => {
                     self.eof = true;
+                    anyhow::ensure!(self.child.wait()?.success(), "Fallo de FFmpeg al leer el video");
                 }
             }
         }
         if let Some(f) = &self.last_frame {
             Ok(f.clone())
         } else {
-            Ok(DecodedFrame {
-                width: self.width,
-                height: self.height,
-                rgba: vec![0u8; frame_bytes],
-            })
+            bail!("No se pudo leer el primer fotograma del tramo solicitado")
         }
     }
 }
@@ -133,6 +135,7 @@ fn read_exact_or_eof(r: &mut impl Read, mut buf: &mut [u8]) -> Result<bool> {
     while !buf.is_empty() {
         match r.read(buf) {
             Ok(0) => {
+                anyhow::ensure!(!read_any, "Fotograma RGBA truncado");
                 return Ok(false);
             }
             Ok(n) => {
@@ -180,10 +183,10 @@ pub struct FrameProvider {
     pipes: HashMap<usize, PipeVideoDecoder>,
     /// Last frame used by each pipe so we know when to close finished clips.
     pipe_last_needed: HashMap<usize, u32>,
-    /// Random-access LRU cache for `vivo` / `preview` keyed by `(source_key, quantized_frame_ms)`.
-    lru_map: HashMap<(String, u64), DecodedFrame>,
-    lru_order: VecDeque<(String, u64)>,
-    lru_capacity: usize,
+    /// Random-access LRU cache for `vivo` / `preview` keyed by `(clip, local frame)`.
+    lru_map: HashMap<(usize, u32), DecodedFrame>,
+    lru_order: VecDeque<(usize, u32)>,
+    cached_bytes: usize,
 }
 
 impl FrameProvider {
@@ -253,7 +256,7 @@ impl FrameProvider {
             pipe_last_needed,
             lru_map: HashMap::new(),
             lru_order: VecDeque::new(),
-            lru_capacity: 64,
+            cached_bytes: 0,
         })
     }
 
@@ -309,105 +312,49 @@ impl FrameProvider {
         let ResolvedSource::Video { path, info, .. } = &edit.sources[&clip.source_key] else {
             bail!("Fuente inesperada '{}'", clip.source_key);
         };
-        let local_sec = (frame.saturating_sub(clip.start_frame)) as f64 / self.fps as f64;
-        let src_sec = (clip.trim_start + local_sec * clip.speed)
-            .clamp(0.0, (info.duration_secs - 0.04).max(0.0));
-        // Quantize to ~15ms bucket for cache hits
-        let bucket = (src_sec * 60.0).round() as u64;
-        let cache_key = (clip.source_key.clone(), bucket);
-
+        let local_idx = frame.saturating_sub(clip.start_frame);
+        let cache_key = (clip.index, local_idx);
         if let Some(hit) = self.lru_map.get(&cache_key) {
+            self.lru_order.retain(|k| k != &cache_key);
+            self.lru_order.push_back(cache_key);
             return Ok(hit.clone());
         }
 
         let (dw, dh) = compute_decode_dims(info.width, info.height, self.canvas_w, self.canvas_h);
-        let decoded = decode_single_video_frame(path, src_sec, dw, dh)?;
-
-        if self.lru_order.len() >= self.lru_capacity {
-            if let Some(old) = self.lru_order.pop_front() {
-                self.lru_map.remove(&old);
-            }
+        // A random seek decodes to the requested point inside FFmpeg. Adjacent requests
+        // continue on the existing pipe. Never quantize time into 60 Hz buckets.
+        if self.pipes.get(&clip.index).is_none_or(|p| local_idx < p.next_frame_idx || local_idx > p.next_frame_idx.saturating_add(8)) {
+            self.pipes.clear();
+            let pipe = PipeVideoDecoder::open_from(path, clip.trim_start, clip.speed, self.fps, dw, dh, local_idx)?;
+            self.pipes.insert(clip.index, pipe);
         }
-        self.lru_order.push_back(cache_key.clone());
-        self.lru_map.insert(cache_key, decoded.clone());
+        let decoded = match self.pipes.get_mut(&clip.index).unwrap().frame_at(local_idx) {
+            Ok(f) => f,
+            Err(_) if local_idx > 0 => {
+                // A hold beyond EOF must resolve to the last frame, just like streaming.
+                self.pipes.clear();
+                self.get_streaming_frame(edit,clip,frame)?
+            }
+            Err(err) => return Err(err),
+        };
+        const LIMIT: usize = 96 * 1024 * 1024;
+        while self.cached_bytes + decoded.rgba.len() > LIMIT || self.lru_order.len() >= 64 {
+            let Some(old) = self.lru_order.pop_front() else { break };
+            if let Some(out) = self.lru_map.remove(&old) { self.cached_bytes -= out.rgba.len(); }
+        }
+        if decoded.rgba.len() <= LIMIT {
+            self.cached_bytes += decoded.rgba.len();
+            self.lru_order.push_back(cache_key);
+            self.lru_map.insert(cache_key, decoded.clone());
+        }
         Ok(decoded)
     }
 }
 
-/// Fast hybrid-seek single-frame decode via FFmpeg (used for random access in `vivo`, `preview`, `--board`).
-pub fn decode_single_video_frame(
-    path: &Path,
-    time_sec: f64,
-    target_w: u32,
-    target_h: u32,
-) -> Result<DecodedFrame> {
-    let pre = (time_sec - 1.5).max(0.0);
-    let fine = (time_sec - pre).max(0.0);
-
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-hide_banner", "-loglevel", "error"]);
-    if pre > 0.001 {
-        cmd.args(["-ss", &format!("{pre:.6}")]);
-    }
-    cmd.arg("-i").arg(path);
-    if fine > 0.001 {
-        cmd.args(["-ss", &format!("{fine:.6}")]);
-    }
-    cmd.args([
-        "-an",
-        "-sn",
-        "-dn",
-        "-frames:v",
-        "1",
-        "-vf",
-        &format!("scale={target_w}:{target_h}:flags=bilinear"),
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "rgba",
-        "pipe:1",
-    ]);
-
-    let out = cmd
-        .output()
-        .with_context(|| format!("Error decodificando cuadro en {time_sec:.2}s de {}", path.display()))?;
-    let expected = (target_w as usize) * (target_h as usize) * 4;
-    if !out.status.success() || out.stdout.len() < expected {
-        // Fallback: try decoding frame 0 if near EOF
-        let fb = Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-sseof", "-0.1", "-i"])
-            .arg(path)
-            .args([
-                "-frames:v",
-                "1",
-                "-vf",
-                &format!("scale={target_w}:{target_h}:flags=bilinear"),
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgba",
-                "pipe:1",
-            ])
-            .output()?;
-        if fb.status.success() && fb.stdout.len() >= expected {
-            return Ok(DecodedFrame {
-                width: target_w,
-                height: target_h,
-                rgba: fb.stdout[..expected].to_vec(),
-            });
-        }
-        return Ok(DecodedFrame {
-            width: target_w,
-            height: target_h,
-            rgba: vec![0u8; expected],
-        });
-    }
-
-    Ok(DecodedFrame {
-        width: target_w,
-        height: target_h,
-        rgba: out.stdout[..expected].to_vec(),
-    })
+/// Convenience API for callers requesting a timestamp outside an edit timeline.
+pub fn decode_single_video_frame(path: &Path, time_sec: f64, target_w: u32, target_h: u32) -> Result<DecodedFrame> {
+    let mut pipe = PipeVideoDecoder::open(path, time_sec, 1.0, 120, target_w, target_h)?;
+    pipe.frame_at(0)
 }
 
 /// Build a smooth vertical gradient RGBA8 texture for `SourceSpec::Color`.

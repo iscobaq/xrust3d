@@ -1,13 +1,12 @@
 use anyhow::{bail, Context, Result};
 use xrust3d_core::ShotCut;
 use rayon::prelude::*;
-use regex::Regex;
+mod cuts;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShotMotionStat {
@@ -62,6 +61,11 @@ pub struct QaReport {
     pub min_sec_delta: f64,
     pub frozen_secs: Vec<(usize, f64)>,
     pub cuts_detected: usize,
+    #[serde(default)]
+    pub cut_times_secs: Vec<f64>,
+    /// Abrupt one-frame excursions which returned to the previous image.
+    #[serde(default)]
+    pub flash_times_secs: Vec<f64>,
     pub cuts_per_min: f64,
     pub median_shot_secs: f64,
     pub max_shot_secs: f64,
@@ -257,29 +261,8 @@ pub fn audit_video(
     }
 
     // 3) Cut Rhythm Gate
-    let sc_out = Command::new("ffmpeg")
-        .args(["-hide_banner", "-i"])
-        .arg(video)
-        .args([
-            "-vf",
-            "select='gt(scene,0.28)',showinfo",
-            "-f",
-            "null",
-            "-",
-        ])
-        .output()
-        .context("Error ejecutando detección de cortes")?;
-    let stderr_txt = String::from_utf8_lossy(&sc_out.stderr);
-    static RE_PTS: OnceLock<Regex> = OnceLock::new();
-    let re_pts = RE_PTS.get_or_init(|| Regex::new(r"pts_time:(\d+\.?\d*)").unwrap());
-    let mut dedup: Vec<f64> = Vec::new();
-    for cap in re_pts.captures_iter(&stderr_txt) {
-        if let Ok(ct) = cap[1].parse::<f64>() {
-            if dedup.last().map(|&prev| ct - prev >= 0.25).unwrap_or(true) {
-                dedup.push(ct);
-            }
-        }
-    }
+    let events = cuts::analyze(video, &fps, height > width)?;
+    let dedup = events.cuts;
     let mut pts = Vec::with_capacity(dedup.len() + 2);
     pts.push(0.0);
     pts.extend_from_slice(&dedup);
@@ -350,6 +333,8 @@ pub fn audit_video(
         min_sec_delta: round2(min_sec_delta),
         frozen_secs,
         cuts_detected: dedup.len(),
+        cut_times_secs: dedup,
+        flash_times_secs: events.flashes,
         cuts_per_min: round2(cuts_per_min),
         median_shot_secs: round2(median_shot),
         max_shot_secs: round2(max_shot),

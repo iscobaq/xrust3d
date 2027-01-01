@@ -1,3 +1,5 @@
+mod direccion;
+mod lotes;
 mod edit_cmd;
 mod camera_edit;
 mod validation;
@@ -5,6 +7,7 @@ mod doctor;
 mod mcp;
 mod vivo;
 mod produccion;
+mod ropero;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -42,6 +45,14 @@ struct Cli {
     #[arg(long, global = true)]
     root: Option<PathBuf>,
 
+    /// Omite filtros, estilos de plano y ajustes de color, también en escenas y montajes antiguos.
+    #[arg(long, global = true)]
+    limpio: bool,
+
+    /// Acabado de escena. Original conserva materiales GLB. Master activa 10 bits en Auto.
+    #[arg(long, global = true, value_parser = ["original", "clean", "cinema", "master", "isco"])]
+    perfil: Option<String>,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -52,20 +63,39 @@ pub(crate) enum EncoderArg {
     Auto,
     Nvenc,
     X264,
+    /// RGB 4:4:4 sin perdida de video para master (libx264rgb).
+    Lossless,
+    /// H.264 4:4:4 de 10 bits para edición.
+    Master10,
+    /// MOV con el cielo transparente (produce).
+    Alpha,
+    /// MOV de gráficos y subtítulos aislados (produce).
+    Graphics,
 }
 
 impl From<EncoderArg> for VideoEncoder {
     fn from(value: EncoderArg) -> Self {
         match value {
+            EncoderArg::Auto if std::env::var("XRUST3D_PROFILE").as_deref()==Ok("master") => VideoEncoder::Master10,
             EncoderArg::Auto => VideoEncoder::Auto,
+            EncoderArg::Alpha => VideoEncoder::Alpha,
+            EncoderArg::Graphics => VideoEncoder::Graphics,
             EncoderArg::Nvenc => VideoEncoder::Nvenc,
             EncoderArg::X264 => VideoEncoder::X264,
+            EncoderArg::Lossless => VideoEncoder::Lossless,
+            EncoderArg::Master10 => VideoEncoder::Master10,
         }
     }
 }
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Renderiza por plano, reanuda y reparte la producción entre equipos.
+    Lotes(lotes::Jobs),
+    /// Ropero Roblox: instala camisas/pantalones/accesorios (.png/.glb/.obj/.mesh/.rbxmx/.rbxm) y crea repartos por lotes.
+    Ropero(ropero::Cmd),
+    /// Crea un plan desde acciones en español o ajusta el encuadre de una escena.
+    Dirigir(direccion::Options),
     /// Muestra información de GPU y los 8 subsistemas cinematográficos V38 activos de xRust3D
     Info,
 
@@ -382,6 +412,14 @@ fn cmd_presets(nombre: Option<&str>, near: &Path) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(profile) = &cli.perfil {
+        if profile == "cinema" && cli.limpio { bail!("--limpio es incompatible con --perfil cinema"); }
+        std::env::set_var("XRUST3D_PROFILE", profile);
+    }
+    if cli.limpio || matches!(cli.perfil.as_deref(), Some("original" | "master" | "clean" | "isco")) {
+        // Set at startup before worker threads, also inherited by embedded 3D renders.
+        std::env::set_var("XRUST3D_CLEAN", "1");
+    }
     if let Commands::Doctor { json } = &cli.command {
         return doctor::run(*json);
     }
@@ -438,11 +476,14 @@ fn main() -> Result<()> {
     let paths = match StudioPaths::discover(cli.root.as_deref()) {
         Ok(p) => p,
         // These only look at the machine, an MCP host, or a finished video: any folder will do.
-        Err(_) if matches!(cli.command, Commands::Info | Commands::Qa { .. } | Commands::Mcp) => StudioPaths::discover(Some(&std::env::current_dir()?))?,
+        Err(_) if matches!(cli.command, Commands::Info | Commands::Qa { .. } | Commands::Mcp | Commands::Lotes(_) | Commands::Dirigir(_) | Commands::Ropero(_)) => StudioPaths::discover(Some(&std::env::current_dir()?))?,
         Err(e) => return Err(e),
     };
 
     match cli.command {
+        Commands::Lotes(o) => lotes::run(&paths,o),
+        Commands::Ropero(o) => ropero::run(&paths, o),
+        Commands::Dirigir(o) => direccion::run(&paths,o),
         Commands::Info => {
             let eng = Render3dEngine::quick(&paths, 320, 180)?;
             println!("==============================================================");
@@ -917,6 +958,7 @@ fn cmd_init(paths: &StudioPaths, episode: &str, portrait: bool, duration_secs: u
         "fps": 30,
         "end": end,
         "flow": 1,
+        "alive": 1,
         "exposure": -0.52,
         "sky_color": "c3d6ff",
         "sky_strength": 0.55,
@@ -976,7 +1018,7 @@ fn cmd_init(paths: &StudioPaths, episode: &str, portrait: bool, duration_secs: u
 
     let ayudas = serde_json::json!({
         "version": 1,
-        "grade": { "saturation": 1.06, "contrast": 1.04 },
+        "grade": {},
         "caption": { "style": "cinema", "y": if portrait { 1480 } else { 904 } },
         "colors": { "rust": "#ff9355", "isco": "#59ffc6" },
         "events": [
@@ -1185,7 +1227,9 @@ fn cmd_render3d(
         if let Some(f) = selected.iter().find(|&&f| f >= ir.end) {
             bail!("Fotograma {f} fuera del plan de {} fotogramas", ir.end);
         }
-        let mut eng = if board || !selected.is_empty() { Render3dEngine::quick(paths, w, h)? } else { Render3dEngine::new(paths, w, h)? };
+        let encoder = if ir.finish==xrust3d_core::plan::Finish::Master && encoder==VideoEncoder::Auto { VideoEncoder::Master10 }else{encoder};
+        if matches!(encoder,VideoEncoder::Alpha|VideoEncoder::Graphics) { bail!("Usa produce para exportar capas MOV"); }
+        let mut eng = if board || !selected.is_empty() { Render3dEngine::quick(paths, w, h)? } else { Render3dEngine::with_compiler(paths, w, h, false, encoder)? };
         if board {
             let board_jpg = paths.episode_work(episode).join("board_rust.jpg");
             let (n, secs) = eng.render_board(&ir, &out_dir, &board_jpg)?;
@@ -1322,7 +1366,16 @@ fn cmd_produce(
             Some(_) => format!("{}_tramo_{}_{}.mp4", ir.output, window.first, window.last),
         }));
 
-    let mut eng = if quick { Render3dEngine::quick(paths, w, h)? } else { Render3dEngine::new(paths, w, h)? };
+    let encoder = if ir.finish == xrust3d_core::plan::Finish::Master && encoder == VideoEncoder::Auto {
+        VideoEncoder::Master10
+    } else { encoder };
+    let out_mp4 = if matches!(encoder, VideoEncoder::Alpha | VideoEncoder::Graphics) {
+        if explicit_out.is_some() && !out_mp4.extension().is_some_and(|s| s.eq_ignore_ascii_case("mov")) {
+            bail!("El canal alfa requiere --out archivo.mov");
+        }
+        out_mp4.with_extension("mov")
+    } else { out_mp4 };
+    let mut eng = Render3dEngine::with_compiler(paths, w, h, quick, encoder)?;
     eng.only = only;
     if only.is_some() {
         println!("[INFO] Metadatos del tramo en {}", work_dir.display());
@@ -1606,6 +1659,10 @@ fn cmd_qa(
         report.avg_luma, report.avg_std, report.black_frames, report.blown_frames
     );
 
+    println!("[QA] Cortes (s): {:.3?}", report.cut_times_secs);
+    if !report.flash_times_secs.is_empty() {
+        println!("[QA] Destellos de un fotograma (s): {:.3?}", report.flash_times_secs);
+    }
     if let (Some(sh), Some(fd)) = (&shots, frames_dir) {
         let base = fd.parent().unwrap_or(fd);
         let motion_json = base.join("motion_rust.json");

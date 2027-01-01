@@ -80,6 +80,7 @@ fn news(ir: &SceneIr, s: &ResolvedShot) -> Vec<u32> {
         out.extend(p.swarm.iter().map(|x| x.at).chain(p.tint.iter().map(|x| x.0)).chain(p.sketch.iter().map(|x| x.0)).filter(here));
         out.extend(p.label.iter().flat_map(|l| l.says.iter().map(|x| x.0).chain(l.count.iter().map(|x| x.0))).filter(here));
         out.extend(p.critter.iter().flat_map(|c| c.acts.iter().map(|x| x.0)).filter(here));
+        out.extend(p.hinge.iter().flat_map(|h| h.open.iter().map(|x| x.0)).chain(p.accent.iter().map(|a| a.at)).chain(p.puff.iter().map(|x| x.at)).filter(here));
         out.extend(p.drawing.iter().flat_map(|d| d.shows.iter().map(|x| x.0).chain(d.reveal.iter().map(|x| x.0))).filter(here));
     }
     out.extend(ir.lights.get(&s.set).iter().flat_map(|l| l.iter().map(|x| x.0)));
@@ -121,14 +122,32 @@ pub fn review(ir: &SceneIr) -> Report {
     let mut r = Report { shots: ir.shots.len(), shot_secs: median(ir.shots.iter().map(|s| secs(s.end - s.start)).collect()), ..Default::default() };
     let (mut energy, mut opened) = (Vec::new(), 0);
     let mut fresh = 0;
+    let mut warned_tracks = std::collections::HashSet::new();
 
     for s in &ir.shots {
         let mut note = |frame: u32, kind: &'static str, text: String| r.notes.push(Note { frame, shot: s.name.clone(), kind, text });
+        // Dense object keys. A baked rotation-only clothing track is intentional.
+        let mut bursts = ir.stage_props.iter().filter(|p| p.set == s.set).filter_map(|p| {
+            if warned_tracks.contains(&(&p.set, &p.name)) { return None; }
+            let [lo, hi] = p.window.unwrap_or([0, ir.end]);
+            let keys = p.poses.windows(3).find(|w| {
+                w[0].0 >= lo.max(s.start) && w[2].0 < hi.min(s.end)
+                    && w.windows(2).all(|pair| pair[1].0.saturating_sub(pair[0].0) <= 2)
+                    && (p.follow.is_none() || w.iter().any(|(_, k)| k.loc.is_some() || k.scale.is_some()))
+            })?;
+            warned_tracks.insert((&p.set, &p.name));
+            Some((keys[0].0, &p.name))
+        }).collect::<Vec<_>>();
+        bursts.sort_unstable();
+        if let Some(&(f, first)) = bursts.first() {
+            let others = if bursts.len() > 1 { format!(" y {} más", bursts.len() - 1) } else { String::new() };
+            note(f, "claves juntas", format!("'{first}'{others} con tres claves separadas por dos cuadros o menos. Revisa si el movimiento da tirones."));
+        }
         // Things move too: keyed props, physics, swarms, rain, fire and changes of light count as life.
         let thing = |f: u32| {
             ir.stage_props.iter().filter(|p| p.set == s.set && p.window.is_none_or(|w| f >= w[0] && f < w[1])).any(|p| {
                 let keyed = p.poses.windows(2).any(|w| f >= w[0].0 && f <= w[1].0);
-                keyed || p.critter.is_some() || p.bob.is_some() || p.rain.is_some() || p.swarm.iter().any(|x| f >= x.at) || p.physics.as_ref().is_some_and(|x| { let at = x.at.or(p.window.map(|w| w[0])).unwrap_or(0); f >= at && f < at + 45 })
+                keyed || p.accent.is_some() || p.is_vfx() || p.spin.is_some() || p.sway.is_some() || p.hinge.as_ref().is_some_and(|h| h.open.iter().any(|k| f >= k.0 && f < k.0 + h.frames)) || p.critter.is_some() || p.bob.is_some() || p.rain.is_some() || p.swarm.iter().any(|x| f >= x.at) || p.physics.as_ref().is_some_and(|x| { let at = x.at.or(p.window.map(|w| w[0])).unwrap_or(0); f >= at && f < at + 45 })
             }) || ir.actors.iter().any(|a| seen(a, s, f) && !a.auras.is_empty())
         };
         // Movement of the liveliest body, leaving the camera out: the same camera sees both instants.
@@ -167,7 +186,7 @@ pub fn review(ir: &SceneIr) -> Report {
         fresh += told.len();
         let (gap, from) = told.iter().zip(told.iter().skip(1).chain([&s.end])).map(|(a, b)| (b - a, *a)).max().unwrap_or((0, s.start));
         if secs(gap) > 1.5 {
-            note(from, "plano pobre", format!("{:.1} s sin nada nuevo: una reacción, un objeto que entra, un dibujo, un número que cambia o un corte", secs(gap)));
+            note(from, "plano pobre", format!("{:.1} s sin nada nuevo: una reacción, algo del lugar que responde, un objeto que entra o un corte", secs(gap)));
         }
         let long = secs(s.end - s.start);
         if long > 4.0 {
@@ -237,6 +256,7 @@ pub fn review(ir: &SceneIr) -> Report {
             }
         }
     }
+    r.notes.extend(crate::surroundings::review(ir));
     r.notes.sort_by_key(|n| n.frame);
     r.open_moving = opened as f32 / ir.shots.len().max(1) as f32;
     r.energy = median(energy);
@@ -246,6 +266,23 @@ pub fn review(ir: &SceneIr) -> Report {
     looks.dedup();
     r.styles = looks.len();
     r
+}
+
+#[test]
+fn clustered_object_keys_warn_once_inside_the_shot() {
+    let spec = serde_json::from_value(serde_json::json!({
+        "source":"check","fps":30,"end":30,"sets":{"s":["day"]},
+        "models":{"box":[{"shape":"box","color":"ffaa11","size":[1,1,1]}]},
+        "stage_props":[{"kind":"model:box","name":"Caja","set":"s","loc":[0,0,0],
+            "poses":[[5,{"loc":[0,0,0]}],[7,{"loc":[1,0,0]}],[9,{"loc":[2,0,0]}],[10,{"loc":[3,0,0]}]]}],
+        "shots":[{"name":"a","set":"s","camera":[
+            [0,[0,-6,2],[0,0,1],35,0],[29,[0,-6,2],[0,0,1],35,0]]}]
+    })).unwrap();
+    let scene = xrust3d_core::plan::compile_plan_spec(&spec, "check", &[]).unwrap();
+    let report = review(&scene);
+    let warnings: Vec<_> = report.notes.iter().filter(|n| n.kind == "claves juntas").collect();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].frame, 5);
 }
 
 #[test]

@@ -316,12 +316,12 @@ static LOADED: LazyLock<RwLock<HashMap<String, Arc<Vec<MeshPiece>>>>> = LazyLock
 static ANIMATED: LazyLock<RwLock<HashMap<String, Arc<AnimatedGlb>>>> = LazyLock::new(Default::default);
 
 /// Read every GLB used by `models`. Relative paths start at the studio folder (`roblox3d`).
-pub fn load(models: &Models, root: &Path) -> Result<Vec<Image>> {
+pub fn load(models: &Models, root: &Path, original: bool) -> Result<Vec<Image>> {
     let files: HashSet<&str> =
         models.values().flatten().filter(|p| p.shape == PartShape::Glb).filter_map(|p| p.file.as_deref()).collect();
     let mut images = Vec::new();
     for file in files {
-        let (pieces, anim, mut imgs) = read(&root.join(file), file)?;
+        let (pieces, anim, mut imgs) = read(&root.join(file), file, original)?;
         for part in models.values().flatten().filter(|p| p.file.as_deref() == Some(file)) {
             for cue in &part.playback {
                 let clip = anim.as_ref().with_context(|| format!("El modelo '{file}' no tiene animaciones compatibles"))?;
@@ -357,7 +357,7 @@ struct UsedImage {
     occ_merge: Option<usize>,
 }
 
-fn read(path: &PathBuf, file: &str) -> Result<(Vec<MeshPiece>, Option<AnimatedGlb>, Vec<Image>)> {
+fn read(path: &PathBuf, file: &str, original: bool) -> Result<(Vec<MeshPiece>, Option<AnimatedGlb>, Vec<Image>)> {
     let (doc, buffers, raw) = gltf::import(path).with_context(|| format!("No se pudo abrir el modelo GLB '{}'", path.display()))?;
     // A re-exported file must not reuse the textures of its previous version.
     let stamp = std::fs::metadata(path)?.modified()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
@@ -369,7 +369,7 @@ fn read(path: &PathBuf, file: &str) -> Result<(Vec<MeshPiece>, Option<AnimatedGl
     let scene = doc.default_scene().or_else(|| doc.scenes().next()).context("El GLB no tiene ninguna escena")?;
 
     // A file with PBR maps asks for the realistic recipe; plain ones keep the studio's.
-    let realistic = doc.materials().any(|m| {
+    let realistic = original || doc.materials().any(|m| {
         m.normal_texture().is_some()
             || m.emissive_texture().is_some()
             || m.transmission().is_some()
@@ -481,7 +481,7 @@ fn read(path: &PathBuf, file: &str) -> Result<(Vec<MeshPiece>, Option<AnimatedGl
                 }
             };
             let uv: Vec<[f32; 2]> = reader.read_tex_coords(0).map_or(Vec::new(), |t| t.into_f32().collect());
-            let (mat, imgs) = material(&prim.material(), realistic, &key_srgb, &key_lin);
+            let (mat, imgs) = material(&prim.material(), realistic, original, &key_srgb, &key_lin);
             for (k, uimg) in imgs {
                 used_imgs.entry(k).or_insert(uimg);
             }
@@ -538,6 +538,9 @@ fn read(path: &PathBuf, file: &str) -> Result<(Vec<MeshPiece>, Option<AnimatedGl
         let Some(img) = raw.get(uimg.index) else { continue };
         let mut pixels = rgba(img, file)?;
         // Pack the declared occlusion map into `.r`. Without one, `.r` means nothing and must not darken.
+        if !uimg.orm && uimg.occ_merge.is_some(){
+            for pixel in pixels.chunks_exact_mut(4){pixel[1]=255;pixel[2]=255;}
+        }
         if uimg.orm {
             match uimg.occ_merge.and_then(|o| raw.get(o)) {
                 Some(occ) => {
@@ -579,6 +582,7 @@ fn read(path: &PathBuf, file: &str) -> Result<(Vec<MeshPiece>, Option<AnimatedGl
 fn material(
     m: &gltf::Material,
     realistic: bool,
+    original: bool,
     key_srgb: &impl Fn(usize) -> String,
     key_lin: &impl Fn(usize) -> String,
 ) -> (MaterialSpec, Vec<(String, UsedImage)>) {
@@ -596,7 +600,7 @@ fn material(
     // The studio recipe has its own glow level and has always left the exported strength out.
     let em_strength = if realistic { m.emissive_strength().unwrap_or(1.0) } else { 1.0 };
     let max_glow = glow.iter().fold(0.0_f32, |a, b| a.max(*b));
-    let name = m.name().unwrap_or_default().to_lowercase();
+    let name = if original { String::new() } else { m.name().unwrap_or_default().to_lowercase() };
     let is_foliage_cutout = [
         "hoja", "follaje", "pino", "aguja", "helecho", "pasto", "leaf", "needle", "fern", "foliage", "grass", "branch",
     ]
@@ -607,7 +611,13 @@ fn material(
     let is_blend = m.alpha_mode() == gltf::material::AlphaMode::Blend;
     let is_mask = m.alpha_mode() == gltf::material::AlphaMode::Mask;
 
-    let mut out = if (is_blend || has_transmission) && !is_foliage_cutout {
+    let mut out = if original {
+        let mut mat = MaterialSpec::solid("ffffff", pbr.metallic_factor(), pbr.roughness_factor());
+        mat.is_transparent = is_blend || has_transmission;
+        mat.live[1][2] = m.occlusion_texture().map_or(1.0,|t|t.strength());
+        mat.live[2][3] = -1.0; // No extra grazing opacity on imported BLEND materials.
+        mat
+    } else if (is_blend || has_transmission) && !is_foliage_cutout {
         let mut g = MaterialSpec::glass("ffffff");
         g.is_transparent = true;
         g.roughness = pbr.roughness_factor().clamp(0.03, 0.85);
@@ -628,10 +638,10 @@ fn material(
         )
     };
 
-    out.base_color = [color[0], color[1], color[2], if out.is_transparent { color[3].clamp(0.08, 0.95) } else { 1.0 }];
+    out.base_color = [color[0], color[1], color[2], if original && (is_blend || is_mask) { color[3] } else if out.is_transparent { color[3].clamp(0.08, 0.95) } else { 1.0 }];
 
     if is_mask {
-        out.alpha_cutoff = m.alpha_cutoff().unwrap_or(0.45);
+        out.alpha_cutoff = m.alpha_cutoff().unwrap_or(if original { 0.5 } else { 0.45 });
     } else if is_blend && is_foliage_cutout {
         out.alpha_cutoff = 0.36;
         out.is_transparent = false;
@@ -639,13 +649,16 @@ fn material(
     }
 
     // Procedural fallback surface by material prefix when NO explicit image/normal map is supplied.
-    let by_name: [(&str, fn(&str) -> MaterialSpec); 11] = [
+    let by_name: [(&str, fn(&str) -> MaterialSpec); 14] = [
         ("teja", MaterialSpec::shingles),
         ("tabla", MaterialSpec::wood),
         ("estuco", MaterialSpec::stucco),
         ("piedra", MaterialSpec::stone),
         ("adoquin", |c| MaterialSpec::cobble(c, 0.0)),
         ("follaje", MaterialSpec::foliage),
+        ("hojas", |c| MaterialSpec::solid(c, 0.0, 0.74).with_surface(surface::LEAVES, 1.4, 0.0)),
+        ("corteza", |c| MaterialSpec::solid(c, 0.0, 0.86).with_surface(surface::BARK, 1.5, 0.0)),
+        ("pasto", |c| MaterialSpec::solid(c, 0.0, 0.88).with_surface(surface::TURF, 1.2, 0.0)),
         ("tela", MaterialSpec::cloth),
         ("cristal", MaterialSpec::glass),
         ("baldosa", MaterialSpec::tile),
@@ -689,9 +702,13 @@ fn material(
         let k = format!("{}:ao{}", key_lin(i), occ_idx.map_or("-".into(), |o| o.to_string()));
         imgs.push((k.clone(), UsedImage { index: i, srgb: false, orm: true, occ_merge: occ_idx }));
         out.orm_tex = Some(k);
+    } else if let Some(i)=occ_idx.filter(|_|original) {
+        let k=format!("{}:ao-only",key_lin(i));
+        imgs.push((k.clone(), UsedImage{index:i,srgb:false,orm:false,occ_merge:Some(i)}));
+        out.orm_tex=Some(k);
     }
     if max_glow > 0.0 {
-        let mult = if emissive_idx.is_some() { em_strength } else { em_strength * 1.6 };
+        let mult = if original || emissive_idx.is_some() { em_strength } else { em_strength * 1.6 };
         out.emissive = [glow[0] * mult, glow[1] * mult, glow[2] * mult, max_glow * mult];
         if let Some(i) = emissive_idx {
             let k = key_srgb(i);
@@ -718,10 +735,22 @@ fn rgba(img: &gltf::image::Data, file: &str) -> Result<Vec<u8>> {
         Format::R8 => expand(1, |p| [p[0], p[0], p[0], 255]),
         Format::R8G8 => expand(2, |p| [p[0], p[0], p[0], p[1]]),
         // 16-bit channels are little endian: keep the high byte.
+        Format::R16 => expand(2, |p| [p[1],p[1],p[1],255]),
+        Format::R16G16 => expand(4, |p| [p[1],p[1],p[1],p[3]]),
         Format::R16G16B16 => expand(6, |p| [p[1], p[3], p[5], 255]),
         Format::R16G16B16A16 => expand(8, |p| [p[1], p[3], p[5], p[7]]),
         other => bail!("El GLB '{file}' usa una textura en un formato no admitido: {other:?}"),
     })
+}
+
+#[test]
+fn original_preserves_pbr_and_ignores_studio_names() {
+    let gltf=gltf::Gltf::from_slice(br#"{"asset":{"version":"2.0"},"materials":[{"name":"Follaje","alphaMode":"BLEND","emissiveFactor":[0.4,0.2,0.1],"pbrMetallicRoughness":{"metallicFactor":0.99,"roughnessFactor":0.01,"baseColorFactor":[0.1,0.3,0.5,0.02]}}]}"#).unwrap();
+    let m=gltf.materials().next().unwrap();
+    let (a,_)=material(&m,true,true,&|_|String::new(),&|_|String::new());
+    assert_eq!(a.base_color,[0.1,0.3,0.5,0.02]);
+    assert!(a.is_transparent);
+    assert_eq!((a.metallic,a.roughness,a.emissive[0]),(0.99,0.01,0.4));
 }
 
 #[cfg(test)]
@@ -777,7 +806,7 @@ mod tests {
             "propio":[{"shape":"glb","file":"t.glb"}], "alto":[{"shape":"glb","file":"t.glb","size":[0,0,1]}]
         }))
         .unwrap();
-        load(&models, &dir).unwrap();
+        load(&models, &dir, false).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let own = build_model(&models["propio"]);
         assert_eq!(own[0].mat.base_color, [1.0, 0.0, 0.0, 1.0]);
@@ -785,14 +814,14 @@ mod tests {
         assert!((lo - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-5 && (hi - Vec3::new(1.0, 0.0, 3.0)).length() < 1e-5, "{lo} {hi}");
         let (lo, hi) = bounds(&build_model(&models["alto"]));
         assert!((hi - lo - Vec3::new(0.5, 0.0, 1.0)).length() < 1e-5, "{lo} {hi}");
-        assert!(load(&models, Path::new("no_existe")).is_err());
+        assert!(load(&models, Path::new("no_existe"), false).is_err());
     }
 
     #[test]
     fn multiple_glb_clips_loop_seek_and_blend_on_the_story_clock() {
         let path = std::env::temp_dir().join(format!("xr-clips-{}.glb", std::process::id()));
         std::fs::write(&path, triangle(true)).unwrap();
-        let (_, asset, _) = read(&path, "two-clips").unwrap();
+        let (_, asset, _) = read(&path, "two-clips", false).unwrap();
         std::fs::remove_file(&path).unwrap();
         let asset = Arc::new(asset.unwrap());
         assert!(asset.clip_index(&ClipId::Name("Missing".into())).is_err());
@@ -830,7 +859,7 @@ mod tests {
             });
             let path = std::env::temp_dir().join(format!("xrust3d_ao_{}_{}.gltf", std::process::id(), occlusion.is_object()));
             std::fs::write(&path, doc.to_string()).unwrap();
-            let (pieces, _, images) = read(&path, "ao").unwrap();
+            let (pieces, _, images) = read(&path, "ao", false).unwrap();
             std::fs::remove_file(&path).unwrap();
             assert!(pieces[0].mat.realistic && pieces[0].mat.orm_tex.as_deref() == Some(images[0].key.as_str()));
             images[0].rgba.clone()

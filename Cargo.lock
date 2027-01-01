@@ -2356,7 +2356,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xrust3d-audio"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anyhow",
  "hound",
@@ -2367,7 +2367,7 @@ dependencies = [
 
 [[package]]
 name = "xrust3d-blender"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -2377,10 +2377,11 @@ dependencies = [
 
 [[package]]
 name = "xrust3d-cli"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anyhow",
  "clap",
+ "glam 0.29.3",
  "hound",
  "image",
  "serde",
@@ -2396,7 +2397,7 @@ dependencies = [
 
 [[package]]
 name = "xrust3d-core"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anyhow",
  "regex",
@@ -2407,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "xrust3d-edit"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2421,6 +2422,7 @@ dependencies = [
  "resvg",
  "serde",
  "serde_json",
+ "urlencoding",
  "wgpu",
  "xrust3d-audio",
  "xrust3d-core",
@@ -2430,12 +2432,11 @@ dependencies = [
 
 [[package]]
 name = "xrust3d-qa"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anyhow",
  "hound",
  "rayon",
- "regex",
  "serde",
  "serde_json",
  "xrust3d-core",
@@ -2443,7 +2444,7 @@ dependencies = [
 
 [[package]]
 name = "xrust3d-render2d"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anyhow",
  "png",
@@ -2457,12 +2458,13 @@ dependencies = [
 
 [[package]]
 name = "xrust3d-render3d"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anyhow",
  "bytemuck",
  "glam 0.29.3",
  "gltf",
+ "hound",
  "image",
  "pollster",
  "rapier3d",

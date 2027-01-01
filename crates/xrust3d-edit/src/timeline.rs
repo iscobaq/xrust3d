@@ -146,7 +146,7 @@ pub type SceneRenderer<'a> = dyn FnMut(&Path, Option<&str>, &Path, u32, u32, boo
 /// What to do with a 3D scene whose cached video is missing or out of date.
 enum Scenes<'a, 'b> {
     /// Render it now.
-    Render(&'a mut SceneRenderer<'b>),
+    Render(&'a mut SceneRenderer<'b>, bool),
     /// Fail: the picture is needed and there is nothing to draw it with.
     Require,
     /// Take its length from the plan and leave a note: only the timeline is being checked.
@@ -340,8 +340,18 @@ pub fn compile_edit(
     studio_root: Option<&Path>,
     scene3d_renderer: Option<&mut SceneRenderer<'_>>,
 ) -> Result<CompiledEdit> {
+    compile_output(project, base_dir, studio_root, scene3d_renderer, false)
+}
+
+pub(crate) fn compile_output(
+    project: &EditProject,
+    base_dir: &Path,
+    studio_root: Option<&Path>,
+    scene3d_renderer: Option<&mut SceneRenderer<'_>>,
+    lossless: bool,
+) -> Result<CompiledEdit> {
     let scenes = match scene3d_renderer {
-        Some(render) => Scenes::Render(render),
+        Some(render) => Scenes::Render(render, lossless),
         None => Scenes::Require,
     };
     compile_with(project, base_dir, studio_root, scenes)
@@ -546,7 +556,8 @@ fn compile_with(
             .clone()
             .unwrap_or_else(|| format!("clip_{idx:02}_{}", c.source));
 
-        if let Some(col) = &c.color {
+        let color = c.color.as_ref().filter(|_| !xrust3d_core::clean_output());
+        if let Some(col) = color {
             validate_color_spec(col, base_dir, &format!("clip '{id}'"))?;
         }
         let of = |field: &str| format!("Clip '{id}': {field}");
@@ -572,7 +583,7 @@ fn compile_with(
             blend: c.blend,
             transform: c.transform.clone(),
             frame_style: c.frame.clone(),
-            color: c.color.clone(),
+            color: color.cloned(),
             transition_in,
             audio_volume,
             audio_bus,
@@ -602,7 +613,12 @@ fn compile_with(
     }
 
     // Master color validation
-    validate_color_spec(&project.color, base_dir, "master color")?;
+    let master_color = if xrust3d_core::clean_output() {
+        ColorGradeSpec::default()
+    } else {
+        project.color.clone()
+    };
+    validate_color_spec(&master_color, base_dir, "master color")?;
 
     let total_frames = compiled_clips
         .iter()
@@ -746,7 +762,7 @@ fn compile_with(
         background_rgb,
         sources,
         clips: compiled_clips,
-        color: project.color.clone(),
+        color: master_color,
         graphics,
         ayudas_path,
         subtitles: project.subtitles.clone(),
@@ -842,16 +858,19 @@ fn resolve_source_spec(
             let stamp = mp4_path.with_extension("mp4.xr-cache");
             // A supplied, pre-rendered file without a manifest is user-managed.
             let external = cached_mp4.is_some() && mp4_path.is_file() && !stamp.is_file();
-            let fingerprint = if external { None } else {
+            let mut fingerprint = if external { None } else {
                 Some(crate::scene_cache::fingerprint(&plan_path, studio_root, episode.as_deref(), portrait)?)
             };
+            if matches!(scenes, Scenes::Render(_, true)) {
+                if let Some((signature, _)) = &mut fingerprint { signature.push_str("+rgb"); }
+            }
             let needs_render = !mp4_path.is_file() || fingerprint.as_ref().is_some_and(|(expected, _)| {
                 !std::fs::read_to_string(&stamp)
                     .is_ok_and(|s| crate::scene_cache::is_fresh(&s, expected, width, height))
             });
             if needs_render {
                 match scenes {
-                    Scenes::Render(render) => {
+                    Scenes::Render(render, _) => {
                         if let Some(parent) = mp4_path.parent() {
                             std::fs::create_dir_all(parent)?;
                         }

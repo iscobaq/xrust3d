@@ -45,6 +45,7 @@ fn part_material(p: &ModelPart) -> MaterialSpec {
         PartMaterial::Knit => MaterialSpec::knit(c),
         PartMaterial::Leaves => MaterialSpec::leaves(c),
         PartMaterial::Bark => MaterialSpec::bark(c),
+        PartMaterial::Rock => MaterialSpec::solid(c,0.0,0.88).with_surface(crate::materials::surface::ROCK,1.0,0.0),
     }
 }
 

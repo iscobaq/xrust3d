@@ -362,6 +362,9 @@ pub fn run_edit(cmd: EditCommand, paths: Option<&StudioPaths>) -> Result<()> {
             no_graficos,
             qa,
         } => {
+            if matches!(encoder, EncoderArg::Alpha | EncoderArg::Graphics) {
+                anyhow::bail!("Usa produce para exportar capas MOV");
+            }
             let out_mp4 = out.unwrap_or_else(|| edit.with_extension("mp4"));
             let exe = std::env::current_exe().context("No se pudo ubicar binario xrust3d")?;
             let root_owned = studio_root.map(Path::to_path_buf);
@@ -399,7 +402,7 @@ pub fn run_edit(cmd: EditCommand, paths: Option<&StudioPaths>) -> Result<()> {
                     .arg("--width")
                     .arg(w.to_string())
                     .arg("--encoder")
-                    .arg(match encoder { EncoderArg::Auto => "auto", EncoderArg::Nvenc => "nvenc", EncoderArg::X264 => "x264" })
+                    .arg(match encoder { EncoderArg::Auto => "auto", EncoderArg::Nvenc => "nvenc", EncoderArg::X264 => "x264", EncoderArg::Lossless => "lossless", EncoderArg::Master10 => "master10", EncoderArg::Alpha | EncoderArg::Graphics => anyhow::bail!("Usa produce para exportar capas MOV") })
                     .arg("--skip-validate");
                 if portrait {
                     cmd.arg("--portrait");

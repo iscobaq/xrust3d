@@ -21,6 +21,8 @@
 
 ---
 
+[Producción con ISCO · guía, ejemplo y revisión por planos](docs/PRODUCCION_ISCO.md)
+
 ## Showcase
 
 All four styles below were compiled and encoded directly to 1080p 60 fps MP4 by **`xrust3d`** on a single laptop GPU (NVIDIA GeForce RTX 4060 Laptop GPU):
@@ -137,6 +139,10 @@ New projects created with `init` include a [local JSON schema](crates/xrust3d-cl
 Produces a single self-contained executable at `target/release/xrust3d` (`target/release/xrust3d.exe` on Windows).
 
 ### Essential CLI Workflow
+
+**Image defaults changed.** The default 3D finish keeps 4× MSAA with a steady camera and no automatic lens or temporal effects. Set `"finish": "cinema"` to restore the previous look. Use `--limpio` for a clean render of a previously graded project. See [image settings and compatibility](docs/MOTOR_VIVO.md#11-imagen-limpia-y-compatibilidad) for the controls.
+
+Use `--encoder lossless` for an 8-bit RGB video master with FFmpeg's `libx264rgb`. Audio remains AAC. For broad playback support, use the standard `auto` export. Try the [voice and motion example](examples/voz_y_movimiento/plan.json) for keyed mouth shapes and pendulums. Run `.\scripts\verificar-calidad.ps1` to check the engine and GPU output, including decoded RGB values and color metadata.
 
 ```bash
 # 1. Inspect GPU adapter and active engine capabilities

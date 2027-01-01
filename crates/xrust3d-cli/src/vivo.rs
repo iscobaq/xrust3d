@@ -172,6 +172,10 @@ impl Studio<'_> {
         let (ir, source_dir) = xrust3d_core::plan::compile_project_text(&text, &self.plan, &self.paths.episodes)?;
         self.source_dir = source_dir;
         self.files = ir.models.values().flatten().filter_map(|p| p.file.as_ref()).map(|f| self.paths.root.join(f)).collect();
+        let external=self.files.iter().map(|p|xrust3d_edit::scene_cache::model_dependencies(p))
+            .collect::<Result<Vec<_>>>()?;
+        self.files.extend(external.into_iter().flatten());
+        self.files.extend(ir.actors.iter().filter_map(|a|a.speech.as_ref()?.wav.as_ref()).map(|file|self.paths.root.join(file)));
         self.files.sort();
         self.files.dedup();
         let width = self.o.width.unwrap_or(if ir.portrait { 540 } else { 960 });
@@ -193,6 +197,13 @@ impl Studio<'_> {
         let info = serde_json::json!({
             "nombre": self.o.episode, "fps": ir.fps, "fin": ir.end, "audio": audio.is_some(),
             "avisos": issues,
+            "objetos": ir.actors.iter().enumerate().map(|(i,a)|serde_json::json!({
+                "actor":true,"id":i,"nombre":a.name,"set":a.set,"loc":a.loc,
+                "poses":a.poses.iter().filter_map(|(f,p)|p.loc.map(|l|(*f,l))).collect::<Vec<_>>()
+            })).chain(ir.stage_props.iter().enumerate().map(|(i,a)|serde_json::json!({
+                "actor":false,"id":i,"nombre":a.name,"set":a.set,"loc":a.loc,
+                "poses":a.poses.iter().filter_map(|(f,p)|p.loc.map(|l|(*f,l))).collect::<Vec<_>>()
+            }))).collect::<Vec<_>>(),
             "camara": true, "deshacer": self.history.can_undo(), "rehacer": self.history.can_redo(),
             "claves": ir.shots.iter().flat_map(|s| s.camera.iter().map(|k| k.frame)).collect::<Vec<_>>(),
             "planos": ir.shots.iter().map(|s| serde_json::json!({"nombre": s.name, "inicio": s.start, "fin": s.end})).collect::<Vec<_>>(),
@@ -403,6 +414,12 @@ fn serve(stream: TcpStream, port: u16, jobs: &Sender<Job>, status: &Shared) -> R
                 let action = match q.query.get("accion").map(String::as_str) {
                     Some("deshacer") => Action::Undo,
                     Some("rehacer") => Action::Redo,
+                    Some("mover") => {
+                        let field=|key:&str|q.query.get(key).context("Falta un parámetro de posición");
+                        let at=if field("base")?=="1"{None}else{Some(field("f")?.parse()?)};
+                        Action::Move(field("tipo")?=="actor",field("id")?.parse()?,at,
+                            [field("x")?.parse()?,field("y")?.parse()?,field("z")?.parse()?])
+                    },
                     Some("guardar") => Action::Key(
                         q.query.get("f").context("Falta el fotograma")?.parse()?,
                         q.query.get("c").and_then(|c| parse_view(c)).context("Falta la cámara")?,
@@ -435,8 +452,15 @@ fn serve(stream: TcpStream, port: u16, jobs: &Sender<Job>, status: &Shared) -> R
                 let (reply, wait) = channel();
                 let graphics = q.query.get("g").is_none_or(|g| g != "0");
                 jobs.send(Job::Frame { frame, free: q.query.get("c").and_then(|c| parse_view(c)), graphics, reply })?;
-                match wait.recv()?.and_then(|(w, h, rgb)| jpeg(w, h, &rgb)) {
-                    Ok(j) => answer(&mut out, "200 OK", "image/jpeg", "", &j)?,
+                let png=q.query.get("png").is_some_and(|v|v=="1");
+                match wait.recv()?.and_then(|(w, h, rgb)| {
+                    if !png {return jpeg(w,h,&rgb);}
+                    use image::ImageEncoder;
+                    let mut data=Vec::new();
+                    image::codecs::png::PngEncoder::new(&mut data).write_image(&rgb,w,h,image::ExtendedColorType::Rgb8)?;
+                    Ok(data)
+                }) {
+                    Ok(j) => answer(&mut out, "200 OK", if png {"image/png"} else {"image/jpeg"}, "", &j)?,
                     Err(e) => answer(&mut out, "503 Service Unavailable", "text/plain; charset=utf-8", "", format!("{e:#}").as_bytes())?,
                 }
             }

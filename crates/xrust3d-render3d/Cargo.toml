@@ -10,6 +10,7 @@ bytemuck.workspace = true
 glam.workspace = true
 gltf.workspace = true
 image.workspace = true
+hound.workspace = true
 xrust3d-core.workspace = true
 xrust3d-render2d.workspace = true
 pollster.workspace = true

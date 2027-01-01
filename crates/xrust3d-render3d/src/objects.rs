@@ -7,7 +7,9 @@
 use crate::anim::{eval_actor_pose_ik, eval_stage_prop_pose, smootherstep};
 use crate::cast::{compute_bones, BoneId, MeshPiece};
 use crate::critter::{critter_meshes, Pet};
+use crate::accents::{accent_at, accent_meshes};
 use crate::drawing::{drawing_meshes, facing};
+use xrust3d_core::alive::{HingeSide, Sway};
 use crate::label::{letter_meshes, placed, Letters};
 use crate::mesh::euler_xyz_deg;
 use crate::models::{bounds, fracture, hash01};
@@ -49,11 +51,14 @@ pub struct Placed {
     pub chunk: Option<usize>,
     /// How its sheets give way: curvature across and along (1/m), ripple (m) and its phase, waves per metre.
     pub bend: Option<[f32; 5]>,
+    /// How the wind carries it: push of the free end (m, along X and Y), height that stays put, one over the
+    /// height (negative when it hangs), flutter (m) and its phase.
+    pub sway: Option<[f32; 6]>,
 }
 
 impl Placed {
     fn new(mat: Mat4, chunk: Option<usize>) -> Self {
-        Self { mat, chunk, bend: None }
+        Self { mat, chunk, bend: None, sway: None }
     }
 }
 
@@ -89,6 +94,7 @@ pub struct PropMotion {
     pub chunks: Vec<Vec<MeshPiece>>,
     /// Where the bone it follows is on every frame, already smoothed.
     follow: Vec<Vec3>,
+    attachment: Option<std::sync::Arc<Attachment>>,
     rain: Option<RainClock>,
     letters: Option<Letters>,
     pet: Option<Pet>,
@@ -228,8 +234,12 @@ struct Fly {
 
 impl SceneMotion {
     pub fn new(ir: &SceneIr, meshes: &[Vec<MeshPiece>]) -> Result<Self> {
+        Self::from_slices(ir,&meshes.iter().map(Vec::as_slice).collect::<Vec<_>>())
+    }
+    pub(crate) fn from_slices(ir:&SceneIr, meshes:&[&[MeshPiece]])->Result<Self>{
+        let mut attachments=HashMap::<&str,std::sync::Arc<Attachment>>::new();
         let mut m = Self { fps: ir.fps as f32, clock: PhysicsClock::new(ir.fps), props: Vec::new(), targets: HashMap::new(), cuts: ir.shots.iter().map(|s| s.start).collect() };
-        for (spec, pieces) in ir.stage_props.iter().zip(meshes) {
+        for (spec, &pieces) in ir.stage_props.iter().zip(meshes) {
             for ph in &spec.swarm {
                 if let Target::Bone(name) = &ph.to {
                     if !m.targets.contains_key(name) {
@@ -237,7 +247,15 @@ impl SceneMotion {
                     }
                 }
             }
+            let mut attachment=None;
             let follow = match &spec.follow {
+                Some(f) if f.lag==0.0 => {
+                    if !attachments.contains_key(f.to.as_str()){
+                        attachments.insert(&f.to,std::sync::Arc::new(Attachment::bake(ir,&f.to,8,true)?));
+                    }
+                    attachment=Some(attachments[f.to.as_str()].clone());
+                    Vec::new()
+                }
                 Some(f) => {
                     if !m.targets.contains_key(&f.to) {
                         m.targets.insert(f.to.clone(), bake_target(ir, &f.to)?);
@@ -248,7 +266,7 @@ impl SceneMotion {
             };
             let mut motion = None;
             if spec.is_procedural() {
-                let (lo, hi) = if spec.rain.is_some() || spec.label.is_some() || spec.drawing.is_some() { (Vec3::ZERO, Vec3::ZERO) } else if spec.critter.is_some() { (Vec3::ZERO, Vec3::new(0.2, 0.3, 0.9)) } else { bounds(pieces) };
+                let (lo, hi) = if spec.rain.is_some() || spec.label.is_some() || spec.drawing.is_some() || spec.accent.is_some() { (Vec3::ZERO, Vec3::ZERO) } else if spec.critter.is_some() { (Vec3::ZERO, Vec3::new(0.2, 0.3, 0.9)) } else { bounds(pieces) };
                 let mut chunks = spec.shatter.as_ref().map_or(Vec::new(), |s| fracture(pieces, s.pieces, s.seed));
                 if let Some(r) = &spec.rain {
                     chunks = rain_meshes(r);
@@ -264,8 +282,11 @@ impl SceneMotion {
                 if let Some(c) = &spec.critter {
                     chunks = critter_meshes(c);
                 }
+                if let Some(a) = &spec.accent {
+                    chunks = accent_meshes(a);
+                }
                 let rain = spec.rain.as_ref().map(|r| RainClock::new(r, ir.end, ir.fps));
-                motion = Some(PropMotion { slots: layout(spec), lo, hi, tracks: Vec::new(), chunks, follow, rain, letters, pet: None });
+                motion = Some(PropMotion { slots: layout(spec), lo, hi, tracks: Vec::new(), chunks, follow, attachment, rain, letters, pet: None });
             }
             m.props.push(motion);
         }
@@ -429,8 +450,13 @@ impl SceneMotion {
         let slot = &m.slots[i];
         let (loc, rot, scale) = eval_stage_prop_pose(spec, if spec.poses.is_empty() { frame } else { frame - slot.delay });
         let mut loc = loc;
-        if spec.follow.is_some() {
-            loc += self.along(&m.follow, frame);
+        let mut rotation=Quat::IDENTITY;
+        if let Some(follow)=&spec.follow {
+            if let Some(track)=&m.attachment {
+                let (at,q)=track.at(frame,&self.cuts);
+                if follow.rotate {rotation=q;}
+                loc=at+rotation*loc;
+            }else{loc+=self.along(&m.follow,frame);}
         }
         let mut tilt = [0.0; 2];
         if let Some(b) = &spec.bob {
@@ -464,7 +490,7 @@ impl SceneMotion {
             dz += vz;
             stretch_from_base |= g.mode != GrowMode::Pop;
         }
-        let group = Mat4::from_translation(loc) * euler_xyz_deg(rot);
+        let group = Mat4::from_rotation_translation(rotation,loc) * euler_xyz_deg(rot);
         let mut pos = group.transform_point3(slot.offset * if spec.copies.is_some() { scale } else { 1.0 });
         let mut spin = Mat4::IDENTITY;
         let mut size = size;
@@ -479,10 +505,15 @@ impl SceneMotion {
             spin = Mat4::from_quat(f.turn) * Mat4::from_axis_angle(axis.normalize_or(Vec3::Z), f.spin);
         }
         let base = if stretch_from_base { m.lo.z } else { 0.0 };
+        if let Some(own) = self.leaf(spec, m, i, frame) {
+            spin *= Mat4::from_rotation_z(slot.yaw.to_radians()) * Mat4::from_scale(Vec3::splat(size)) * own
+                * Mat4::from_scale(Vec3::splat(1.0 / size.max(1e-4))) * Mat4::from_rotation_z(-slot.yaw.to_radians());
+        }
         Some(
             Mat4::from_translation(pos + Vec3::Z * dz)
                 * Mat4::from_rotation_x(tilt[0].to_radians())
                 * Mat4::from_rotation_y(tilt[1].to_radians())
+                * Mat4::from_quat(rotation)
                 * euler_xyz_deg(rot)
                 * spin
                 * Mat4::from_rotation_z(slot.yaw.to_radians())
@@ -491,6 +522,60 @@ impl SceneMotion {
                 * Mat4::from_scale(s)
                 * Mat4::from_translation(Vec3::Z * -base),
         )
+    }
+
+    /// What it turns about its own edge or middle: a hinge, a lamp in the wind, a fan.
+    fn leaf(&self, spec: &ResolvedStageProp, m: &PropMotion, i: usize, frame: f32) -> Option<Mat4> {
+        let mid = (m.lo + m.hi) * 0.5;
+        let mut out = None;
+        if let Some(h) = &spec.hinge {
+            let deg = (h.angle(f64::from(frame)) as f32).to_radians();
+            // A positive opening always swings towards whoever looks at its front.
+            let (edge, turn) = match h.side {
+                HingeSide::Left => (Vec3::new(m.lo.x, mid.y, 0.0), Mat4::from_rotation_z(-deg)),
+                HingeSide::Right => (Vec3::new(m.hi.x, mid.y, 0.0), Mat4::from_rotation_z(deg)),
+                HingeSide::Top => (Vec3::new(0.0, mid.y, m.hi.z), Mat4::from_rotation_x(-deg)),
+                HingeSide::Bottom => (Vec3::new(0.0, mid.y, m.lo.z), Mat4::from_rotation_x(deg)),
+            };
+            out = Some(Mat4::from_translation(edge) * turn * Mat4::from_translation(-edge));
+        }
+        if let Some(s) = spec.sway.as_ref().filter(|s| s.stiff || s.pendulum.is_some()) {
+            let [x, y] = self.breeze(s, i, frame);
+            let pin = Vec3::new(mid.x, mid.y, if s.hangs || s.pendulum.is_some() { m.hi.z } else { m.lo.z });
+            let turn = Mat4::from_rotation_y((-x * 5.0).to_radians()) * Mat4::from_rotation_x((y * 5.0).to_radians());
+            out = Some(out.unwrap_or(Mat4::IDENTITY) * Mat4::from_translation(pin) * turn * Mat4::from_translation(-pin));
+        }
+        if let Some(r) = spec.spin {
+            out = Some(out.unwrap_or(Mat4::IDENTITY) * euler_xyz_deg(r.map(|d| (d * f64::from(frame / self.fps)).rem_euclid(360.0) as f32)));
+        }
+        out
+    }
+
+    /// Push of the wind on copy `i`, along X and Y: a steady lean, slow gusts and a swing of its own.
+    fn breeze(&self, s: &Sway, i: usize, frame: f32) -> [f32; 2] {
+        let t = frame / self.fps / s.period as f32 * TAU;
+        let p = hash01(41, i as u32, 0) * TAU;
+        if let Some(length) = s.pendulum {
+            // Small-angle damped pendulum under periodic wind. The closed form is
+            // independent of playback order, shutter samples and the plan FPS.
+            let natural = (9.81 / length as f32).sqrt();
+            let ratio = TAU / (s.period as f32 * natural);
+            let drag = 0.36 * ratio;
+            let detune = 1.0 - ratio * ratio;
+            let lag = drag.atan2(detune);
+            let gain = 1.0 / detune.hypot(drag).max(0.5);
+            let secs = frame / self.fps;
+            let release = (-0.18 * natural * secs).exp() * (0.98367 * natural * secs).cos();
+            let displacement = (gain * 0.6 * (t + p - lag).sin() + 0.45 * release) * s.amount as f32;
+            let (sin,cos) = (s.to as f32).to_radians().sin_cos();
+            let swing = displacement.clamp(-6.0,6.0);
+            return [swing*cos,swing*sin];
+        }
+        let gust = 0.65 + 0.35 * (t * 0.31 + p).sin();
+        let along = (0.35 * s.amount).min(0.8) as f32 * gust + (t + p).sin() * 0.75 * gust + (t * 2.13 + p * 1.7).sin() * 0.18;
+        let across = (t * 0.83 + p * 2.3).sin() * 0.30;
+        let (sin, cos) = (s.to as f32).to_radians().sin_cos();
+        [(along * cos - across * sin) * s.amount as f32, (along * sin + across * cos) * s.amount as f32]
     }
 
     /// Everything prop `idx` shows at `frame`, in stage space.
@@ -519,6 +604,10 @@ impl SceneMotion {
             let Some(top) = self.place(spec, m, 0, frame) else { return Vec::new() };
             return placed(ir, spec, l, known, top, frame).into_iter().map(|(k, mat)| Placed::new(mat, Some(k))).collect();
         }
+        if let Some(a) = &spec.accent {
+            let Some(top) = self.place(spec, m, 0, frame) else { return Vec::new() };
+            return accent_at(ir, spec, a, top, frame).into_iter().map(|(k, mat)| Placed::new(mat, Some(k))).collect();
+        }
         if let Some(pet) = &m.pet {
             return pet.at(frame).into_iter().map(|(k, mat)| Placed::new(mat, Some(k))).collect();
         }
@@ -531,7 +620,16 @@ impl SceneMotion {
             let mat = simulated.map(|t| t.at(frame, self.clock)).or_else(|| self.place(spec, m, i, frame))?;
             // Growth keeps playing if the object is let go halfway.
             let bend = if spec.flex > 0.0 { self.bend(spec, m, i, frame, mat) } else { None };
-            Some(Placed { mat, chunk: None, bend })
+            let sway = spec.sway.as_ref().filter(|s| !s.stiff && s.pendulum.is_none()).map(|s| {
+                let [x, y] = self.breeze(s, i, frame);
+                let up = mat.z_axis.truncate().length();
+                let tall = ((m.hi.z - m.lo.z) * up).max(0.05);
+                let foot = mat.transform_point3(Vec3::new(0.0, 0.0, if s.hangs { m.hi.z } else { m.lo.z })).z;
+                let reach = 0.055 * tall.min(4.0);
+                let flutter = 0.010 * (s.amount as f32).min(2.5) * tall.min(2.0);
+                [x * reach, y * reach, foot, if s.hangs { -1.0 } else { 1.0 } / tall, flutter, frame / self.fps * 5.5 + hash01(43, i as u32, 0) * TAU]
+            });
+            Some(Placed { mat, chunk: None, bend, sway })
         };
         if m.slots.len() > 512 {
             (0..m.slots.len()).into_par_iter().filter_map(one).collect()
@@ -593,6 +691,10 @@ impl SceneMotion {
             && spec.sketch.is_empty()
             && spec.erase.is_empty()
             && spec.rain.is_none()
+            && spec.hinge.is_none()
+            && spec.sway.is_none()
+            && spec.spin.is_none()
+            && spec.accent.is_none()
             && rests(&spec.grow)
             && rests(&spec.vanish)
     }
@@ -602,6 +704,9 @@ impl SceneMotion {
         let Some(m) = &self.props[idx] else { return 0.0 };
         if m.rain.is_some() {
             return 0.0; // Drops are already modelled as streaks.
+        }
+        if ir.stage_props[idx].accent.is_some() {
+            return 0.0; // Drawn on twos, like any accent.
         }
         if m.slots.len() > crate::batch::CROWD && self.still(&ir.stage_props[idx], m, fa.min(fb), fa.max(fb)) {
             return 0.0;
@@ -641,22 +746,57 @@ fn shot_start(ir: &SceneIr, frame: u32) -> f32 {
     ir.shots.iter().find(|s| frame >= s.start && frame < s.end).map_or(0.0, |s| s.start as f32)
 }
 
-fn bake_target(ir: &SceneIr, name: &str) -> Result<Vec<Vec3>> {
-    let (actor, bone) = name.split_once('.').unwrap_or((name, "root"));
-    let Some(a) = ir.actors.iter().find(|a| a.name == actor) else { bail!("No existe el actor '{actor}'") };
-    let comps = ir.stages.iter().find(|s| s.name == a.set).map(|s| s.components.clone()).unwrap_or_default();
-    Ok((0..ir.end.max(1))
-        .map(|f| {
-            let pose = eval_actor_pose_ik(a, &comps, f as f32, shot_start(ir, f), ir.ik);
-            let b = compute_bones(Vec3::ZERO, &pose, SecondaryPose::default());
-            match bone {
-                "hands" => (b.palm_l.w_axis.truncate() + b.palm_r.w_axis.truncate()) * 0.5,
-                "head" => b.head.transform_point3(Vec3::Z * 0.3),
-                "torso" => b.torso.transform_point3(Vec3::Z * 0.45),
-                _ => b.get(BoneId::from_name(bone)).w_axis.truncate(),
-            }
-        })
-        .collect())
+struct Attachment{
+    first:u32,
+    rate:u32,
+    keys:Vec<(Vec3,Quat)>,
+}
+
+impl Attachment {
+    fn bake(ir:&SceneIr,name:&str,rate:u32,windowed:bool)->Result<Self>{
+        let (actor,bone)=name.split_once('.').unwrap_or((name,"root"));
+        let Some(a)=ir.actors.iter().find(|a|a.name==actor) else{bail!("No existe el actor '{actor}'")};
+        let comps=ir.stages.iter().find(|s|s.name==a.set).map(|s|s.components.as_slice()).unwrap_or_default();
+        let [first,end]=if windowed{a.window.unwrap_or([0,ir.end])}else{[0,ir.end]};
+        let n=end.saturating_sub(first).max(1)*rate;
+        let keys=(0..n).map(|i|{
+            let f=first as f32+i as f32/rate as f32;
+            let pose=eval_actor_pose_ik(a,comps,f,shot_start(ir,first+i/rate),ir.ik);
+            let b=compute_bones(Vec3::ZERO,&pose,SecondaryPose::default());
+            let (at,m)=match bone{
+                "hands"=>((b.palm_l.w_axis.truncate()+b.palm_r.w_axis.truncate())*0.5,b.torso),
+                "head"=>(b.head.transform_point3(Vec3::Z*0.3),b.head),
+                "torso"=>(b.torso.transform_point3(Vec3::Z*0.45),b.torso),
+                _=>{let m=b.get(BoneId::from_name(bone));(m.w_axis.truncate(),m)}
+            };
+            (at,m.to_scale_rotation_translation().1.normalize())
+        }).collect();
+        Ok(Self{first,rate,keys})
+    }
+    fn at(&self,f:f32,cuts:&[u32])->(Vec3,Quat){
+        let t=((f-self.first as f32)*self.rate as f32).clamp(0.0,(self.keys.len()-1) as f32);
+        let i=t as usize;
+        let j=(i+1).min(self.keys.len()-1);
+        let next=j as u32;
+        let u=if next%self.rate==0 && cuts.binary_search(&(self.first+next/self.rate)).is_ok(){0.0}else{t.fract()};
+        let (p,a)=self.keys[i];let (q,b)=self.keys[j];
+        if u == 0.0 { return (p, a); }
+        (p.lerp(q,u),a.slerp(b,u))
+    }
+}
+#[test]
+fn follow_rotation_interpolates_in_place_and_never_blends_cuts() {
+    let turn = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    let t = Attachment { first: 12, rate: 1, keys: vec![(Vec3::ZERO, Quat::IDENTITY), (Vec3::X, turn)] };
+    let (at, rotation) = t.at(12.5, &[]);
+    assert!((at.x - 0.5).abs() < 1e-5);
+    assert!((rotation * Vec3::X).distance((Vec3::X + Vec3::Y).normalize()) < 1e-5);
+    assert_eq!(t.at(12.5, &[13]), (Vec3::ZERO, Quat::IDENTITY));
+    assert_eq!(t.at(13.0, &[13]), (Vec3::X, turn));
+}
+
+fn bake_target(ir:&SceneIr,name:&str)->Result<Vec<Vec3>>{
+    Ok(Attachment::bake(ir,name,1,false)?.keys.into_iter().map(|k|k.0).collect())
 }
 
 // ---------- Rapier ----------
@@ -717,7 +857,7 @@ fn drive(w: &mut PhysicsWorld, h: RigidBodyHandle, p: Vec3, q: Quat) {
     }
 }
 
-fn simulate(m: &mut SceneMotion, ir: &SceneIr, meshes: &[Vec<MeshPiece>], set: &str, live: &[usize]) -> Result<()> {
+fn simulate(m: &mut SceneMotion, ir: &SceneIr, meshes: &[&[MeshPiece]], set: &str, live: &[usize]) -> Result<()> {
     let clock = m.clock;
     let new_world = || {
         let mut w = PhysicsWorld::new();
@@ -1004,6 +1144,22 @@ mod tests {
 
     fn pos(p: &Placed) -> Vec3 {
         p.mat.w_axis.truncate()
+    }
+
+    #[test]
+    fn pendulum_keeps_its_pin_and_real_time() {
+        let sample = |fps, length| {
+            let mut p = prop("torre", json!({"loc":[0,0,2],"sway":{"pendulum":length,"amount":2}}));
+            p["fps"] = json!(fps);
+            let (ir, m) = scene(p);
+            let at = m.instances(&ir, 0, fps as f32 / 2.0)[0].mat;
+            let top = at.transform_point3(Vec3::Z * 3.0);
+            assert!(top.distance(Vec3::Z * 5.0) < 0.001, "{top:?}");
+            at.transform_point3(Vec3::ZERO)
+        };
+        let a = sample(30, 0.5);
+        assert!(a.distance(sample(60,0.5)) < 0.0001);
+        assert!(a.distance(sample(30,1.8)) > 0.01);
     }
 
     #[test]

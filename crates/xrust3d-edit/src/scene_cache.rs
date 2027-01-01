@@ -7,7 +7,7 @@ use std::path::Path;
 
 /// Hash file contents in bounded chunks, including absence of optional sidecars.
 fn add_file(state: &mut DefaultHasher, path: &Path) -> Result<()> {
-    path.hash(state);
+    path.file_name().hash(state);
     match std::fs::File::open(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false.hash(state),
         Err(e) => return Err(e).with_context(|| format!("No se pudo leer {}", path.display())),
@@ -29,6 +29,59 @@ fn add_file(state: &mut DefaultHasher, path: &Path) -> Result<()> {
     Ok(())
 }
 
+// Only walk asset libraries. Never include the renderer's own output tree.
+fn library(state: &mut DefaultHasher, root: &Path) -> Result<()> {
+    if !root.is_dir() { return Ok(()); }
+    let mut files = std::fs::read_dir(root)?.collect::<std::io::Result<Vec<_>>>()?;
+    files.sort_by_key(|e| e.file_name());
+    for file in files {
+        let kind = file.file_type()?;
+        let path = file.path();
+        if kind.is_dir() {
+            file.file_name().hash(state);
+            library(state, &path)?;
+        } else if kind.is_file() {
+            file.file_name().hash(state);
+            add_file(state, &path)?;
+        }
+    }
+    Ok(())
+}
+
+fn model_inputs(state: &mut DefaultHasher, path: &Path) -> Result<()> {
+    add_file(state, path)?;
+    for dep in model_dependencies(path)? {add_file(state,&dep)?;}
+    Ok(())
+}
+
+pub fn model_dependencies(path:&Path)->Result<Vec<std::path::PathBuf>>{
+    let mut result=Vec::new();
+    if !path.extension().is_some_and(|s| s.eq_ignore_ascii_case("glb") || s.eq_ignore_ascii_case("gltf")) {
+        return Ok(result);
+    }
+    // Read the JSON chunk only. Large binary buffers have already been hashed.
+    let Ok(f) = std::fs::File::open(path) else { return Ok(result) };
+    let mut input = BufReader::new(f);
+    use std::io::BufRead;
+    let doc: serde_json::Value = if input.fill_buf()?.starts_with(b"glTF") {
+        let mut header = [0;20];
+        input.read_exact(&mut header)?;
+        let len = u32::from_le_bytes(header[12..16].try_into().unwrap());
+        serde_json::from_reader(input.take(len.into()))?
+    } else {
+        let Ok(value) = serde_json::from_reader(input) else { return Ok(result) };
+        value
+    };
+    for key in ["images","buffers"] {
+        for uri in doc[key].as_array().into_iter().flatten().filter_map(|v| v["uri"].as_str()) {
+            if uri.starts_with("data:") || uri.contains("://") {continue;}
+            let file = urlencoding::decode(uri)?;
+            result.push(path.with_file_name(file.as_ref()));
+        }
+    }
+    Ok(result)
+}
+
 /// Is the video next to this stamp the same scene, at least as large as it is needed?
 /// A storyboard or a small preview reuses the full-size render instead of asking for another one.
 pub fn is_fresh(stamp: &str, signature: &str, width: u32, height: u32) -> bool {
@@ -37,7 +90,7 @@ pub fn is_fresh(stamp: &str, signature: &str, width: u32, height: u32) -> bool {
         return false;
     };
     let same_shape = ((w / h) / (width as f64 / height as f64) - 1.0).abs() < 0.02;
-    sig == signature && w >= width as f64 && same_shape
+    (sig == signature || sig.strip_suffix("+rgb") == Some(signature)) && w >= width as f64 && same_shape
 }
 
 /// Signature of everything the scene is made of, and its length in seconds.
@@ -53,10 +106,11 @@ pub fn fingerprint(
     let mut state = DefaultHasher::new();
     (
         env!("CARGO_PKG_VERSION"),
+        "delivery-v3",
+        xrust3d_core::clean_output(),
         portrait,
         episode,
-        plan,
-        root,
+        std::env::var("XRUST3D_PROFILE").ok(),
     )
         .hash(&mut state);
     // The resolved plan includes expanded presets and embedded drawing SVGs.
@@ -74,6 +128,11 @@ pub fn fingerprint(
     }
     let mix = format!("{}_mix.wav", scene.source);
     add_file(&mut state, &episodes.join(&scene.source).join(mix))?;
+    for actor in &scene.actors {
+        if let Some(file) = actor.speech.as_ref().and_then(|s| s.wav.as_ref()) {
+            add_file(&mut state, &root.join(file))?;
+        }
+    }
     let models: BTreeSet<_> = scene
         .models
         .values()
@@ -81,10 +140,15 @@ pub fn fingerprint(
         .filter_map(|p| p.file.as_deref())
         .collect();
     for file in models {
-        add_file(&mut state, &root.join(file))?;
+        model_inputs(&mut state, &root.join(file))?;
+    }
+    for dir in ["remotion/public/faces", "remotion/public/baam_ugc", "episodes/_cine36/ropa2d",
+                "episodes/_cine36/cast", "assets/cast"] {
+        dir.hash(&mut state);
+        library(&mut state, &root.join(dir))?;
     }
     let secs = scene.end as f64 / (scene.fps as f64).max(1.0);
-    Ok((format!("xr-scene-2-{:016x}", state.finish()), secs))
+    Ok((format!("xr-scene-3-{:016x}", state.finish()), secs))
 }
 
 #[cfg(test)]
@@ -119,12 +183,33 @@ mod tests {
         assert!(!is_fresh(&stamp, &a, 3840, 2160), "a larger export needs a new one");
         assert!(!is_fresh(&stamp, &a, 1080, 1920));
         assert!(!is_fresh("", &a, 640, 360));
+        assert!(!is_fresh(&stamp, &format!("{a}+rgb"), 640, 360));
+        assert!(is_fresh(&format!("{a}+rgb 640x360"), &a, 640, 360));
         std::fs::write(&model, "xyz").unwrap();
         let b = key();
         assert_ne!(a, b);
         std::fs::write(&captions, r#"{"words":[]}"#).unwrap();
         assert_ne!(b, key());
-        for file in [model, captions, plan] {
+        let faces = root.join("remotion/public/faces");
+        std::fs::create_dir_all(&faces).unwrap();
+        let texture = faces.join("face.png");
+        let before = key();
+        std::fs::write(&texture,"abc").unwrap();
+        let changed = key();
+        assert_ne!(before, changed);
+        std::fs::write(&texture,"xyz").unwrap();
+        assert_ne!(changed, key());
+        std::fs::remove_file(texture).unwrap();
+        assert_eq!(before, key());
+        for sub in ["remotion/public/faces","remotion/public","remotion"] {
+            std::fs::remove_dir(root.join(sub)).unwrap();
+        }
+        std::fs::write(&model,r#"{"images":[{"uri":"my%20map.png"}]}"#).unwrap();
+        let a = key();
+        let sidecar = root.join("my map.png");
+        std::fs::write(&sidecar,"abc").unwrap();
+        assert_ne!(a,key());
+        for file in [model, captions, plan, sidecar] {
             std::fs::remove_file(file).unwrap();
         }
         std::fs::remove_dir(root).unwrap();

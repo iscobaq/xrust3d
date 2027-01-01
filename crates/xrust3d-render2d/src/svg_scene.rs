@@ -190,12 +190,26 @@ fn emit_hands(s: &mut String) {
     }
 }
 
-fn emit_cue(s: &mut String, e: &CompiledCue, f: u32, portrait: bool) {
-    let t_idx = (f - e.start) as usize;
-    let t = t_idx as f64;
+fn sample_xy(points: &[[f64; 2]], time: f64) -> [f64; 2] {
+    if points.is_empty(){return [0.0;2];}
+    let i = (time as usize).min(points.len()-1);
+    let next = points.get(i+1).unwrap_or(&points[i]);
+    std::array::from_fn(|c| lerp(points[i][c], next[c], time.fract()))
+}
+
+#[test]
+fn overlay_moves_at_delivery_rate(){
+    let track=[[0.0,6.0],[40.0,10.0]];
+    assert_eq!(sample_xy(&track,0.25),[10.0,7.0]);
+    assert_eq!(sample_xy(&track,0.75),[30.0,9.0]);
+    assert_eq!(sample_xy(&track,1.5),track[1]);
+}
+
+fn emit_cue(s: &mut String, e: &CompiledCue, f: u32, sample: f64, portrait: bool) {
+    let t = (sample - e.start as f64).max(0.0);
     let n = (e.end - e.start) as f64;
-    let f64_f = f as f64;
-    let [x, y] = e.xy[t_idx];
+    let f64_f = sample;
+    let [x, y] = sample_xy(&e.xy,t);
 
     let _ = write!(
         s,
@@ -207,7 +221,7 @@ fn emit_cue(s: &mut String, e: &CompiledCue, f: u32, portrait: bool) {
         "tabla" => emit_tabla(s, e, t, portrait),
         "etiqueta" => emit_etiqueta(s, e, t, n),
         "cargas" => emit_cargas(s, e, t, n),
-        "contador" => emit_contador(s, e, f),
+        "contador" => emit_contador(s, e, f, sample),
         "marcador" => emit_marcador(s, e, f, t, n),
         "mision" => emit_mision(s, e, t, n),
         "fuego" => emit_fuego(s, e, t, n, f64_f),
@@ -223,7 +237,7 @@ fn emit_cue(s: &mut String, e: &CompiledCue, f: u32, portrait: bool) {
         "recibo" => emit_recibo(s, e, t, n),
         "corazon" => emit_corazon(s, t, f64_f),
         "ojos" => emit_ojos(s, e, t, n),
-        "rayo" => emit_rayo(s, e, t_idx, f),
+        "rayo" => emit_rayo(s, e, t, sample),
         "reloj" => emit_reloj(s, e, t),
         "version" => emit_version(s, e, t),
         "sello" => emit_sello(s, e, t, n),
@@ -503,7 +517,7 @@ fn emit_cargas(s: &mut String, e: &CompiledCue, t: f64, n: f64) {
     s.push_str("</g>");
 }
 
-fn emit_contador(s: &mut String, e: &CompiledCue, f: u32) {
+fn emit_contador(s: &mut String, e: &CompiledCue, f: u32, sample: f64) {
     let Some(steps) = &e.steps else { return };
     let (change, val) = steps
         .iter()
@@ -522,7 +536,7 @@ fn emit_contador(s: &mut String, e: &CompiledCue, f: u32) {
     let _ = write!(
         s,
         r##"<g transform="scale({:.4}) rotate({rot:.1})">"##,
-        pop((f - change) as f64)
+        pop((sample - change as f64).max(0.0))
     );
     if e.flame {
         s.push_str(r##"<g transform="translate(-134 -5) scale(1.31)">"##);
@@ -553,7 +567,7 @@ fn emit_marcador(s: &mut String, e: &CompiledCue, f: u32, t: f64, n: f64) {
     let next = steps.iter().position(|(a, _)| *a > f).unwrap_or(steps.len());
     let (a, x) = steps[next.max(1) - 1];
     let (b, y) = steps.get(next).copied().unwrap_or((a, x));
-    let u = if b > a { (f - a) as f64 / (b - a) as f64 } else { 0.0 };
+    let u = if b > a { (t + e.start as f64 - a as f64).max(0.0) / (b - a) as f64 } else { 0.0 };
     let val = (x as f64 + (y - x) as f64 * u).round() as i64;
     let speed = if b > a { ((y - x) as f64 / (b - a) as f64).abs() / (x.abs().max(y.abs()).max(1) as f64) } else { 0.0 };
     let clock = e.mode.as_deref() == Some("reloj");
@@ -1128,13 +1142,13 @@ fn emit_ojos(s: &mut String, e: &CompiledCue, t: f64, n: f64) {
     s.push_str("</g>");
 }
 
-fn emit_rayo(s: &mut String, e: &CompiledCue, t_idx: usize, f: u32) {
-    let [x0, y0] = e.xy[t_idx];
+fn emit_rayo(s: &mut String, e: &CompiledCue, t: f64, f: f64) {
+    let [x0, y0] = sample_xy(&e.xy,t);
     let to = e
         .to_xy
         .as_ref()
-        .and_then(|v| v.get(t_idx))
-        .copied()
+        .filter(|v| !v.is_empty())
+        .map(|v| sample_xy(v,t))
         .unwrap_or([x0 + 420.0, y0]);
     let dx = to[0] - x0;
     let dy = to[1] - y0;
@@ -1154,7 +1168,7 @@ fn emit_rayo(s: &mut String, e: &CompiledCue, t_idx: usize, f: u32) {
         }
         let _ = write!(pts, "{px:.1},{py:.1}");
     }
-    let op = 0.75 + 0.25 * ((f % 2) as f64);
+    let op = 0.75 + 0.25 * (1.0 - (f % 2.0 - 1.0).abs());
     let _ = write!(
         s,
         r##"<g opacity="{op:.2}"><polyline points="{pts}" fill="none" stroke="#38bdf8" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/><polyline points="{pts}" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/></g>"##
@@ -1350,7 +1364,7 @@ fn emit_reaccion_manga(s: &mut String, e: &CompiledCue, t: f64, n: f64) {
 fn emit_subtitle(
     s: &mut String,
     word: &WordTiming,
-    f: u32,
+    f: f64,
     canvas: [u32; 2],
     cinema: bool,
     y_override: Option<f64>,
@@ -1358,7 +1372,7 @@ fn emit_subtitle(
 ) {
     let [cw, ch] = canvas;
     let portrait = ch > cw;
-    let dt = (f - word.start_frame) as f64;
+    let dt = (f - word.start_frame as f64).max(0.0);
     let text = &word.word;
     let chars = text.chars().count().max(1) as f64;
 
@@ -1425,7 +1439,7 @@ fn emit_subtitle(
 }
 
 /// Two to four words at once, each in its own colour, on one line or two.
-fn emit_phrase(s: &mut String, said: &[WordTiming], f: u32, canvas: [u32; 2], y: Option<f64>, text_scale: f64) {
+fn emit_phrase(s: &mut String, said: &[WordTiming], f: f64, canvas: [u32; 2], y: Option<f64>, text_scale: f64) {
     let [cw, ch] = canvas;
     let portrait = ch > cw;
     let cy = y.unwrap_or(if portrait { 1480.0 } else { 904.0 });
@@ -1439,7 +1453,7 @@ fn emit_phrase(s: &mut String, said: &[WordTiming], f: u32, canvas: [u32; 2], y:
     let widest = lines.iter().map(|l| long(l)).max().unwrap_or(1) as f64;
     let room = cw as f64 - if portrait { 120.0 } else { 450.0 };
     let px = (if portrait { 96.0 } else { 84.0 } * text_scale).min(room / (widest * 0.60));
-    let pop = interpolate((f - said[0].start_frame) as f64, &[0.0, 1.5, 4.0], &[0.86, 1.06, 1.0]);
+    let pop = interpolate((f - said[0].start_frame as f64).max(0.0), &[0.0, 1.5, 4.0], &[0.86, 1.06, 1.0]);
     let _ = write!(s, r##"<g transform="translate({:.1} {cy:.1}) scale({pop:.4})" font-family="{FONT_FAMILY}" font-weight="900" font-size="{px:.2}" text-anchor="middle" letter-spacing="-1.2" stroke-linejoin="round">"##, cw as f64 / 2.0);
     for (dy, stroke) in [(px * 0.07, Some(0.24)), (0.0, Some(0.17)), (0.0, None)] {
         for (i, line) in lines.iter().enumerate() {
@@ -1462,6 +1476,17 @@ fn emit_phrase(s: &mut String, said: &[WordTiming], f: u32, canvas: [u32; 2], y:
 /// Build the complete SVG overlay document for frame `f`, or `None` if nothing is visible on `f`.
 pub fn build_frame_svg(
     f: u32,
+    canvas: [u32; 2],
+    track: Option<&CompiledTrack>,
+    said: &[WordTiming],
+    show_subs: bool,
+) -> Option<String> {
+    build_sample_svg(f, f as f64, canvas, track, said, show_subs)
+}
+
+pub fn build_sample_svg(
+    f: u32,
+    sample: f64,
     canvas: [u32; 2],
     track: Option<&CompiledTrack>,
     said: &[WordTiming],
@@ -1497,12 +1522,12 @@ pub fn build_frame_svg(
     );
 
     for cue in active_cues {
-        emit_cue(&mut s, cue, f, portrait);
+        emit_cue(&mut s, cue, f, sample, portrait);
     }
 
     let phrase = track.is_some_and(|tr| tr.caption.style.as_deref() == Some("frase"));
     if let (true, false, Some(tr)) = (phrase, said.is_empty(), track) {
-        emit_phrase(&mut s, said, f, canvas, tr.caption.y, tr.caption.scale.unwrap_or(1.0).clamp(0.5, 2.0));
+        emit_phrase(&mut s, said, sample, canvas, tr.caption.y, tr.caption.scale.unwrap_or(1.0).clamp(0.5, 2.0));
     } else if let Some(w) = said.first() {
         let cinema = track
             .and_then(|tr| tr.caption.style.as_deref())
@@ -1510,7 +1535,7 @@ pub fn build_frame_svg(
             .unwrap_or(false);
         let y_override = track.and_then(|tr| tr.caption.y);
         let text_scale = track.and_then(|tr| tr.caption.scale).unwrap_or(1.0).clamp(0.5, 2.0);
-        emit_subtitle(&mut s, w, f, canvas, cinema, y_override, text_scale);
+        emit_subtitle(&mut s, w, sample, canvas, cinema, y_override, text_scale);
     }
 
     s.push_str("</svg>");

@@ -1,7 +1,7 @@
 use crate::rig;
 use crate::ik::{solve_foot_grounding, solve_hand_aim_ik, solve_head_look_at};
 use glam::{Mat4, Vec3, Vec4};
-use xrust3d_core::plan::{ActorPose, ResolvedActor, ResolvedShot, ResolvedStageProp, Rig, StagePropPose};
+use xrust3d_core::plan::{ActorPose, EaseKind, ResolvedActor, ResolvedShot, ResolvedStageProp, Rig, StagePropPose};
 use std::f32::consts::PI;
 
 /// Quintic S-curve `t³(t(6t - 15) + 10)` — silky zero-jerk acceleration & settle.
@@ -33,6 +33,38 @@ fn pose_ease(u: f32, dt: f32) -> f32 {
     } else {
         smootherstep(u)
     }
+}
+
+/// Apply an explicit easing profile (`None` preserves the adaptive default `pose_ease`).
+#[inline]
+pub fn apply_ease(u: f32, dt: f32, ease: Option<EaseKind>) -> f32 {
+    if dt <= 2.1 {
+        return if u >= 0.5 { 1.0 } else { 0.0 };
+    }
+    let u = u.clamp(0.0, 1.0);
+    match ease {
+        None => pose_ease(u, dt),
+        Some(EaseKind::Linear) => u,
+        Some(EaseKind::Smooth) => smootherstep(u),
+        Some(EaseKind::Snap) => {
+            // Fast explosive launch + crisp Moon-Animator hit settle
+            let fast = 1.0 - (1.0 - u).powi(4);
+            let back = ease_out_back(u.powf(0.58), 0.52);
+            fast * 0.45 + back * 0.55
+        }
+        Some(EaseKind::Bounce) => ease_out_back(u, 1.45),
+        Some(EaseKind::Heavy) => u.powf(2.6),
+    }
+}
+
+pub(crate) trait HasEase {
+    fn ease_kind(&self) -> Option<EaseKind>;
+}
+impl HasEase for ActorPose {
+    fn ease_kind(&self) -> Option<EaseKind> { self.ease }
+}
+impl HasEase for StagePropPose {
+    fn ease_kind(&self) -> Option<EaseKind> { self.ease }
 }
 
 /// Deterministic actor phase offset in `[0, 2π)` from actor name.
@@ -133,127 +165,167 @@ pub(crate) fn eval_spline_vec3(pts: &[(f32, [f32; 3])], frame_f: f32, default: [
     out
 }
 
-fn eval_pose_vec3<T, F>(keys: &[(u32, T)], frame_f: f32, default: [f32; 3], extract: F) -> [f32; 3]
+fn eval_pose_vec3<T: HasEase, F>(keys: &[(u32, T)], frame_f: f32, default: [f32; 3], extract: F) -> [f32; 3]
 where
     F: Fn(&T) -> Option<[f64; 3]>,
 {
-    let mut prev: Option<(f32, [f32; 3])> = None;
-    let mut next: Option<(f32, [f32; 3])> = None;
+    let mut prev: Option<(f32, [f32; 3], Option<EaseKind>)> = None;
+    let mut next: Option<(f32, [f32; 3], Option<EaseKind>)> = None;
     for (kf, val) in keys {
         if let Some(v) = extract(val) {
             let kff = *kf as f32;
             let vf = [v[0] as f32, v[1] as f32, v[2] as f32];
             if kff <= frame_f {
-                prev = Some((kff, vf));
+                prev = Some((kff, vf, val.ease_kind()));
             } else {
-                next = Some((kff, vf));
+                next = Some((kff, vf, val.ease_kind()));
                 break;
             }
         }
     }
     match (prev, next) {
-        (Some((f0, v0)), Some((f1, v1))) if f1 > f0 => {
+        (Some((f0, v0, e0)), Some((f1, v1, e1))) if f1 > f0 => {
             let dt = f1 - f0;
-            let u = pose_ease((frame_f - f0) / dt, dt);
+            let u = apply_ease((frame_f - f0) / dt, dt, e1.or(e0));
             [
                 v0[0] + (v1[0] - v0[0]) * u,
                 v0[1] + (v1[1] - v0[1]) * u,
                 v0[2] + (v1[2] - v0[2]) * u,
             ]
         }
-        (Some((_, v0)), _) => v0,
-        (None, Some((_, v1))) => v1,
+        (Some((_, v0, _)), _) => v0,
+        (None, Some((_, v1, _))) => v1,
         (None, None) => default,
     }
 }
 
-pub(crate) fn eval_pose_vec2<T, F>(keys: &[(u32, T)], frame_f: f32, default: [f32; 2], extract: F) -> [f32; 2]
+pub(crate) fn eval_pose_vec2<T: HasEase, F>(keys: &[(u32, T)], frame_f: f32, default: [f32; 2], extract: F) -> [f32; 2]
 where
     F: Fn(&T) -> Option<[f64; 2]>,
 {
-    let mut prev: Option<(f32, [f32; 2])> = None;
-    let mut next: Option<(f32, [f32; 2])> = None;
+    let mut prev: Option<(f32, [f32; 2], Option<EaseKind>)> = None;
+    let mut next: Option<(f32, [f32; 2], Option<EaseKind>)> = None;
     for (kf, val) in keys {
         if let Some(v) = extract(val) {
             let kff = *kf as f32;
             let vf = [v[0] as f32, v[1] as f32];
             if kff <= frame_f {
-                prev = Some((kff, vf));
+                prev = Some((kff, vf, val.ease_kind()));
             } else {
-                next = Some((kff, vf));
+                next = Some((kff, vf, val.ease_kind()));
                 break;
             }
         }
     }
     match (prev, next) {
-        (Some((f0, v0)), Some((f1, v1))) if f1 > f0 => {
+        (Some((f0, v0, e0)), Some((f1, v1, e1))) if f1 > f0 => {
             let dt = f1 - f0;
-            let u = pose_ease((frame_f - f0) / dt, dt);
+            let u = apply_ease((frame_f - f0) / dt, dt, e1.or(e0));
             [v0[0] + (v1[0] - v0[0]) * u, v0[1] + (v1[1] - v0[1]) * u]
         }
-        (Some((_, v0)), _) => v0,
-        (None, Some((_, v1))) => v1,
+        (Some((_, v0, _)), _) => v0,
+        (None, Some((_, v1, _))) => v1,
         (None, None) => default,
     }
 }
 
-fn eval_track_yaw<T, F>(keys: &[(u32, T)], frame_f: f32, default: f32, extract: F) -> f32
+fn eval_track_yaw<T: HasEase, F>(keys: &[(u32, T)], frame_f: f32, default: f32, extract: F) -> f32
 where
     F: Fn(&T) -> Option<f64>,
 {
-    let mut prev: Option<(f32, f32)> = None;
-    let mut next: Option<(f32, f32)> = None;
+    let mut prev: Option<(f32, f32, Option<EaseKind>)> = None;
+    let mut next: Option<(f32, f32, Option<EaseKind>)> = None;
     for (kf, val) in keys {
         if let Some(v) = extract(val) {
             let kff = *kf as f32;
             let vf = v as f32;
             if kff <= frame_f {
-                prev = Some((kff, vf));
+                prev = Some((kff, vf, val.ease_kind()));
             } else {
-                next = Some((kff, vf));
+                next = Some((kff, vf, val.ease_kind()));
                 break;
             }
         }
     }
     match (prev, next) {
-        (Some((f0, v0)), Some((f1, v1))) if f1 > f0 => {
+        (Some((f0, v0, e0)), Some((f1, v1, e1))) if f1 > f0 => {
             let dt = f1 - f0;
-            let u = pose_ease((frame_f - f0) / dt, dt);
+            let u = apply_ease((frame_f - f0) / dt, dt, e1.or(e0));
             v0 + shortest_deg_delta(v0, v1) * u
         }
-        (Some((_, v0)), _) => v0,
-        (None, Some((_, v1))) => v1,
+        (Some((_, v0, _)), _) => v0,
+        (None, Some((_, v1, _))) => v1,
         (None, None) => default,
     }
 }
 
-fn eval_track_f32<T, F>(keys: &[(u32, T)], frame_f: f32, default: f32, extract: F) -> f32
+fn eval_track_f32<T: HasEase, F>(keys: &[(u32, T)], frame_f: f32, default: f32, extract: F) -> f32
 where
     F: Fn(&T) -> Option<f64>,
 {
-    let mut prev: Option<(f32, f32)> = None;
-    let mut next: Option<(f32, f32)> = None;
+    let mut prev: Option<(f32, f32, Option<EaseKind>)> = None;
+    let mut next: Option<(f32, f32, Option<EaseKind>)> = None;
     for (kf, val) in keys {
         if let Some(v) = extract(val) {
             let kff = *kf as f32;
             let vf = v as f32;
             if kff <= frame_f {
-                prev = Some((kff, vf));
+                prev = Some((kff, vf, val.ease_kind()));
             } else {
-                next = Some((kff, vf));
+                next = Some((kff, vf, val.ease_kind()));
                 break;
             }
         }
     }
     match (prev, next) {
-        (Some((f0, v0)), Some((f1, v1))) if f1 > f0 => {
-            let u = smootherstep((frame_f - f0) / (f1 - f0));
+        (Some((f0, v0, e0)), Some((f1, v1, e1))) if f1 > f0 => {
+            let dt = f1 - f0;
+            let u = match e1.or(e0) {
+                Some(k) => apply_ease((frame_f - f0) / dt, dt, Some(k)),
+                None => smootherstep((frame_f - f0) / dt),
+            };
             v0 + (v1 - v0) * u
         }
-        (Some((_, v0)), _) => v0,
-        (None, Some((_, v1))) => v1,
+        (Some((_, v0, _)), _) => v0,
+        (None, Some((_, v1, _))) => v1,
         (None, None) => default,
     }
+}
+
+/// Evaluate a 3D position track: uses the monotone Hermite spline by default, or explicit `ease`
+/// when either endpoint of the active segment requests a specific curve (`snap`, `heavy`, `bounce`, etc.).
+fn eval_loc_vec3<T: HasEase, F>(keys: &[(u32, T)], pts: &[(f32, [f32; 3])], frame_f: f32, default: [f32; 3], extract: F) -> [f32; 3]
+where
+    F: Fn(&T) -> Option<[f64; 3]>,
+{
+    let mut prev: Option<(f32, [f32; 3], Option<EaseKind>)> = None;
+    let mut next: Option<(f32, [f32; 3], Option<EaseKind>)> = None;
+    for (kf, val) in keys {
+        if let Some(v) = extract(val) {
+            let kff = *kf as f32;
+            let vf = [v[0] as f32, v[1] as f32, v[2] as f32];
+            if kff <= frame_f {
+                prev = Some((kff, vf, val.ease_kind()));
+            } else {
+                next = Some((kff, vf, val.ease_kind()));
+                break;
+            }
+        }
+    }
+    if let (Some((f0, v0, e0)), Some((f1, v1, e1))) = (prev, next) {
+        if f1 > f0 {
+            if let Some(kind) = e1.or(e0) {
+                let dt = f1 - f0;
+                let u = apply_ease((frame_f - f0) / dt, dt, Some(kind));
+                return [
+                    v0[0] + (v1[0] - v0[0]) * u,
+                    v0[1] + (v1[1] - v0[1]) * u,
+                    v0[2] + (v1[2] - v0[2]) * u,
+                ];
+            }
+        }
+    }
+    eval_spline_vec3(pts, frame_f, default)
 }
 
 pub struct EvalActorPose {
@@ -265,6 +337,8 @@ pub struct EvalActorPose {
     pub head_scale: [f32; 3],
     pub arm_l: [f32; 3],
     pub arm_r: [f32; 3],
+    pub wrist_l: [f32; 3],
+    pub wrist_r: [f32; 3],
     pub legs: [f32; 2],
     pub foot_lift: [f32; 2],
     /// `size` of the actor times its animated `scale`.
@@ -286,6 +360,8 @@ pub struct EvalActorPose {
     pub settle: f32,
     /// Height of the root on a seat, and how much it counts.
     pub seat: Option<(f32, f32)>,
+    /// Where the eyes look inside the face: right and up, -1..1.
+    pub gaze: [f32; 2],
 }
 
 /// Actor size at `frame_f`, including the animated `scale` track.
@@ -409,7 +485,7 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
     // Fluid bodies do not start over at a cut.
     let shot_start_f = fluid.as_ref().map_or(shot_start_f, |b| b.since);
 
-    let mut loc = Vec3::from(eval_spline_vec3(&loc_pts, frame_f, base_loc));
+    let mut loc = Vec3::from(eval_loc_vec3(&spec.poses, &loc_pts, frame_f, base_loc, |p: &ActorPose| p.loc));
     let mut yaw = eval_track_yaw(&spec.poses, frame_f, spec.yaw as f32, |p: &ActorPose| p.yaw);
     let mut root_rot = eval_pose_vec2(&spec.poses, frame_f, [0.0; 2], |p: &ActorPose| p.root_rot);
 
@@ -422,6 +498,8 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
     let mut head = eval_pose_vec3(&spec.poses, head_f, [0.0; 3], |p: &ActorPose| p.head);
     let mut arm_l = eval_pose_vec3(&spec.poses, arm_f, [0.0; 3], |p: &ActorPose| p.arm_l);
     let mut arm_r = eval_pose_vec3(&spec.poses, arm_f, [0.0; 3], |p: &ActorPose| p.arm_r);
+    let wrist_l = eval_pose_vec3(&spec.poses, arm_f, [0.0; 3], |p: &ActorPose| p.wrist_l);
+    let wrist_r = eval_pose_vec3(&spec.poses, arm_f, [0.0; 3], |p: &ActorPose| p.wrist_r);
     let mut legs = eval_pose_vec2(&spec.poses, frame_f, [0.0; 2], |p: &ActorPose| p.legs);
 
     if let Some(b) = &fluid {
@@ -529,6 +607,8 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
         head_scale,
         arm_l,
         arm_r,
+        wrist_l,
+        wrist_r,
         legs,
         foot_lift,
         size,
@@ -542,6 +622,7 @@ pub fn eval_actor_pose(spec: &ResolvedActor, frame_f: f32, shot_start_f: f32) ->
         tuck: fluid.as_ref().map_or(0.0, |b| b.tuck),
         settle: fluid.as_ref().map_or(0.0, |b| b.settle),
         seat: fluid.as_ref().and_then(|b| b.seat),
+        gaze: fluid.as_ref().map_or([0.0; 2], |b| b.gaze),
     };
     if spec.rig == Rig::Articulated {
         rig::animate(&mut pose, spec, frame_f, shot_start_f);
@@ -557,7 +638,7 @@ pub fn eval_stage_prop_pose(spec: &ResolvedStageProp, frame_f: f32) -> (Vec3, [f
         .iter()
         .filter_map(|(kf, p)| p.loc.map(|l| (*kf as f32, [l[0] as f32, l[1] as f32, l[2] as f32])))
         .collect();
-    let loc = eval_spline_vec3(&loc_pts, frame_f, base_loc);
+    let loc = eval_loc_vec3(&spec.poses, &loc_pts, frame_f, base_loc, |p: &StagePropPose| p.loc);
     // `"opts": {"smooth": true}`: turns flow through their keys like positions do, for things that fly.
     if spec.flow {
         let span = spec.window.map_or((0.0, f32::MAX), |[a, b]| (a as f32, b as f32));
@@ -678,7 +759,11 @@ pub fn eval_camera(
 
     // Subtle organic cinema handheld breath (damped on tight macro close-ups!)
     let dist = (tgt_l - eye_l).length();
-    let drift_amp = 0.0085 * ((dist - 1.4) / 3.0).clamp(0.15, 1.0);
+    let drift_amp = if shot.camera_drift {
+        0.0085 * ((dist - 1.4) / 3.0).clamp(0.15, 1.0)
+    } else {
+        0.0
+    };
     let t = frame_f / shot.fps as f32;
     let drift = Vec3::new(
         (t * 1.12 + 0.4).sin() * drift_amp,
@@ -831,6 +916,7 @@ pub(crate) fn test_actor() -> ResolvedActor {
         window: None,
         opts: Default::default(),
         anchors: Default::default(),
+        speech: None,
         faces: vec![(0, "isco_v2_smile".into())],
         poses: vec![],
         props: vec![],
@@ -846,6 +932,9 @@ pub(crate) fn test_actor() -> ResolvedActor {
         hat: Vec::new(),
         erase: Vec::new(),
         mood: Vec::new(),
+        alive: 0.0,
+        energy: 1.0,
+        gaze: Vec::new(),
     }
 }
 
@@ -877,6 +966,7 @@ mod tests {
             (30, ActorPose { loc: Some([4.5, 0.0, 0.0]), ..Default::default() }),
         ];
         let shot = ResolvedShot {
+            camera_drift: false,
             fps: 30,
             style: None,
             name: "Run".into(),
@@ -890,6 +980,8 @@ mod tests {
             ],
             shake: vec![],
             flow: false,
+            cutaway: None,
+            bg_blur: None,
         };
         let p = eval_actor_pose(&actor, 15.0, 0.0);
         assert!(p.legs[0].abs() > 5.0 || p.legs[1].abs() > 5.0, "auto stride should animate legs: {:?}", p.legs);
@@ -901,5 +993,21 @@ mod tests {
     fn shortest_yaw_wraps_cleanly() {
         let d = shortest_deg_delta(170.0, -170.0);
         assert!((d - 20.0).abs() < 1e-4, "expected +20 deg, got {d}");
+    }
+
+    #[test]
+    fn explicit_ease_profiles_and_wrists_work() {
+        assert!((apply_ease(0.5, 20.0, Some(EaseKind::Linear)) - 0.5).abs() < 1e-4);
+        assert!(apply_ease(0.25, 20.0, Some(EaseKind::Snap)) > 0.55, "snap must burst early");
+        assert!(apply_ease(0.5, 20.0, Some(EaseKind::Heavy)) < 0.25, "heavy must accelerate late");
+        assert!(apply_ease(0.75, 20.0, Some(EaseKind::Bounce)) > 1.0, "bounce must overshoot");
+        let mut a = test_actor();
+        a.poses = vec![
+            (0, ActorPose { wrist_r: Some([0.0, 0.0, 0.0]), ..Default::default() }),
+            (20, ActorPose { wrist_r: Some([0.0, 45.0, -30.0]), ease: Some(EaseKind::Linear), ..Default::default() }),
+        ];
+        // Note arms lag by 2.1f (`arm_f = 10.0` at `frame_f = 12.1`)
+        let p = eval_actor_pose(&a, 12.1, 0.0);
+        assert!((p.wrist_r[1] - 22.5).abs() < 0.5 && (p.wrist_r[2] + 15.0).abs() < 0.5, "wrist_r={:?}", p.wrist_r);
     }
 }

@@ -285,6 +285,38 @@ En `ayudas.json`, `"caption": {"style": "cinema", "y": 1400, "scale": 1.25}`. `s
 - **El gesto cruza el corte.** Lo más seguro es un solo actor para toda la escena, con una ventana que cubra todos sus planos. Si hace falta partirlo, pon el mismo `"who": "Isco"` en cada parte.
 - **Cámara que acompaña.** En un plano, `"track": {"actor": "Isco", "amount": 0.85, "lag": 5}`.
 
+### Vida propia (`alive`)
+
+`"alive": 1` en la raíz del plan (0 a 2; necesita `flow`). También se puede poner en un solo actor.
+
+- **Ojos.** Parpadean cada tres segundos más o menos, cada uno a su ritmo, y toda cara nueva entra detrás de un parpadeo.
+- **Miradas.** Primero van los ojos, luego la cabeza y un poco el pecho, hacia quien habla, se mueve o cambia de cara. Para mandar: `"watch": [[0, "Nina"], [90, "puerta"], [140, "camera"], [180, null]]`, con un personaje, un objeto, la cámara o un punto `[x, y, z]`. `null` = a quien quiera.
+- **Esperas.** Quien no tiene nada que hacer cambia el peso, se rasca, se acomoda los tirantes. Esos gestos también se piden en `actions`: `shift_weight`, `hand_hip`, `scratch`, `straps`, `foot_tap`, `roll_shoulders`.
+- **`"energy": 1.5`** en un actor agranda sus gestos; `0.6` los contiene.
+
+### Puertas, viento y giros (`hinge`, `sway`, `spin`)
+
+En un objeto:
+
+```json
+{"name": "puerta", "kind": "model:hoja", "set": "Sala", "loc": [1.45, 1.6, 0], "hinge": {"side": "left", "open": [[112, -104], [200, 0]], "frames": 12, "force": 0.8}},
+{"name": "cortina", "kind": "model:cortina", "set": "Sala", "loc": [-1.5, 1.4, 1], "sway": {"amount": 1.5, "hangs": true}},
+{"name": "aspas", "kind": "model:aspas", "set": "Sala", "loc": [0, 1.4, 2.7], "spin": [0, 220, 0]}
+```
+
+- **`hinge`**: el modelo es la hoja cerrada, con el frente hacia -Y. Grados positivos la abren hacia el frente y negativos hacia el fondo. `force: 1` es un portazo: llega con impulso y rebota. La pared necesita su hueco.
+- **`sway`**: `0.3` dentro de casa, `1` brisa, `3` tormenta. `hangs` para lo que cuelga; `stiff` para lo que se balancea entero (lámpara, letrero). `to`: hacia dónde sopla, en grados.
+
+### Trazos de anime (`accent`)
+
+```json
+{"name": "golpe", "kind": "accent", "set": "Calle", "loc": [0.4, -2.6, 1.3], "accent": {"do": "impact", "at": 97}},
+{"name": "susto", "kind": "accent", "set": "Calle", "loc": [0, 0, 0], "follow": {"to": "Isco.head", "lag": 2}, "accent": {"do": "surprise", "at": 60}}
+```
+
+- Sobre el cuadro: `focus` (líneas hacia el centro) y `speed` (`angle` las inclina). En su sitio: `impact`, `slash`, `dust`, `wind`, `sparkle`. Junto a una cabeza: `sweat`, `anger`, `surprise`, `doubt`, `gloom`.
+- Duran lo suyo; `frames` lo cambia. `color`, `amount` y `angle` son opcionales. Uno a la vez y solo cuando pasa algo.
+
 ### Revisar antes de dibujar
 
 `xrust3d fluidez <episodio>` tarda un par de segundos y no usa la tarjeta gráfica. En el MCP es `check_flow`.
@@ -297,6 +329,12 @@ En `ayudas.json`, `"caption": {"style": "cinema", "y": 1400, "scale": 1.25}`. `s
 | `salto de cámara` | El encuadre casi no cambia: gira más de 30° o cambia el tamaño |
 | `cruza el eje` | Deja la cámara del mismo lado de los dos personajes |
 | `cambia de sitio` | Alguien aparece en otro lugar: hazlo caminar o cambia de escenario |
+| `atraviesa la puerta`, `la puerta golpea` | Ábrela antes, aparta a la persona o abre hacia el otro lado |
+| `puerta sin hueco`, `puerta suelta`, `puerta en la pared` | Corrige el hueco, el tamaño de la hoja o los grados |
+| `puerta a mano` | Gira con `poses`: usa `hinge` |
+| `dentro de la pared`, `cámara en la pared` | Cambia el camino o la cámara |
+| `entorno quieto` | Una cortina, una planta, una lámpara, un animal |
+| `demasiado dibujo` | Pasan del 12 % del tiempo: deja uno con motivo |
 | `la vista busca` | Pon a la persona cerca de donde estaba en el plano anterior |
 
 ### Dirigir una escena
@@ -328,6 +366,7 @@ Hay tres maneras, y se pueden juntar en el mismo plano. Ejemplo: `examples/estil
 | `reveal` | De 0 a 1 se dibuja trazo a trazo; de 1 a 0 se borra |
 | `paper` | Borde de papel recortado, de 0 a 0.3 |
 | `billboard` | Mira siempre a la cámara |
+| `hand` | `clean` mantiene el relleno sólido y el grosor estable. `crayon` añade textura de cera y `anime` usa un pincel de grosor variable y una sombra dura. `auto` sigue el acabado del plan. |
 | `height`, `color`, `boil`, `light` | Altura en metros, color, temblor de la línea y brillo |
 
 De serie: ojo, ojo_cerrado, corazon, corazon_roto, estrella, flecha, circulo, tachon, corona, calavera, movil, reloj, casa, sol, nube, rayo, monstruo, monstruo_boca, monigote, monigote_corre1, monigote_corre2 y monigote_salta. En un SVG propio, lo pintado con `currentColor` toma el `color` del plan.
@@ -374,9 +413,51 @@ Que cada estilo signifique siempre lo mismo dentro de una historia. Si cambia po
 
 `xrust3d fluidez` cuenta las novedades por segundo y avisa de cada «plano pobre». Buena medida: 1.5 o más. También cuenta los encuadres distintos y avisa de cada «cámara repetida»: cuatro planos seguidos con el mismo tamaño y desde la misma altura.
 
-## 11. Imagen nítida (`sharp`)
+## 11. Imagen limpia y compatibilidad
 
-`"sharp": 1` en la raíz del plan (0 a 1; sin él, la imagen suave de siempre). Quita el rastro de los fotogramas anteriores, acorta la estela de los movimientos rápidos y casi apaga el desenfoque de lente. Rinde más con un render más ancho: `xrust3d produce <episodio> --width 2560` (1440 en vertical).
+Al omitir `finish` o indicar `"finish": "clean"`, se conserva el suavizado de bordes MSAA 4×, la iluminación de la escena, el material y la conversión de HDR a pantalla. La cámara sigue las claves del plan. Se omiten el temblor automático, los halos de lente, la viñeta, el grano de película y la corrección creativa de color. La luz de los objetos emisivos y los efectos del mundo siguen activos. Los dibujos SVG usan tinta estable y sin trama. Los gráficos y subtítulos se componen después de la imagen 3D.
+
+Esta decisión afecta también a planes anteriores que omitan `finish`. Para recuperar el acabado anterior añade `"finish": "cinema"`. Ese modo activa por defecto el desenfoque de movimiento y la mezcla temporal de fotogramas (TAA). Ambos pueden elegirse por separado con `motion_blur` y `taa`. `sharp` entre 0 y 1 reduce los efectos de lente y movimiento que estén activos. A partir de 0,5 desactiva el historial temporal.
+
+El motor respeta los estilos explícitos, las transiciones y el bloque `grade` de `ayudas.json`. Para revisar una entrega sin estos ajustes, añade `--limpio`. Esa opción fuerza la imagen limpia, desactiva TAA, desenfoque de movimiento, estilos y transiciones del plan 3D, usa trazo limpio y omite la corrección de color de las ayudas. Mantiene los textos, los dibujos, los gestos, los movimientos de cámara escritos y la iluminación. Los archivos originales se conservan. MCP acepta `"clean": true` en las herramientas de render y vista previa.
+
+```powershell
+.\target\release\xrust3d.exe --root studio produce demo --plan examples/academia_practica/plan.json --limpio --out demo-limpio.mp4
+```
+
+Evalúa los bordes al tamaño real de entrega. Una vista previa JPEG y el MP4 con compresión H.264 pueden perder detalle fino. Para comprobar un fotograma 3D antes de la compresión, usa `render3d --frames 15` y revisa el PNG.
+
+### Máster RGB y copia para compartir
+
+Para guardar todos los valores RGB de 8 bits que entrega el motor al codificador, usa `--encoder lossless`. Requiere FFmpeg con `libx264rgb`. El MP4 usa H.264 RGB 4:4:4 con CRF 0. Es más grande y algunos reproductores carecen de soporte para este perfil. Para distribución, `auto`, `nvenc` y `x264` siguen generando YUV 4:2:0 BT.709. La opción de vídeo sin pérdida no modifica la codificación de audio AAC ni recupera detalle perdido en una fuente ya comprimida.
+
+```powershell
+.\target\release\xrust3d.exe --root studio produce voz --plan examples/voz_y_movimiento/plan.json --limpio --encoder lossless --out master.mp4
+```
+
+### Voz y actuación
+
+En cada actor con cara de textura se puede añadir `speech`. El [ejemplo de tres planos](../examples/voz_y_movimiento/plan.json) se puede ejecutar sin audios. Para sincronizar automáticamente una voz, guarda una toma WAV de ese personaje en el estudio y añade este bloque al actor.
+
+```json
+"speech": {
+  "wav": "voces/luz.wav",
+  "start": 0,
+  "mouth": [0.50, 0.72, 0.17]
+}
+```
+
+- `wav` se resuelve desde `--root`. La apertura sigue la energía de la señal en ventanas de 10 ms. Usa una voz aislada para evitar que otros sonidos muevan los labios. La pista guía solo controla la animación. Pasa la mezcla final a `produce --audio` cuando quieras oírla en el vídeo.
+- `mouth` indica el centro horizontal, el centro vertical desde arriba y la mitad del ancho de la zona de la boca en coordenadas UV de la textura facial. Ajusta la zona en caras personalizadas. Funciona con las caras de los actores del motor. Las mallas GLB importadas necesitan su propia animación facial.
+- `start` es el primer fotograma de la intervención. Las claves `"visemes": [[0,"m"], [4,"a"], [9,"o"], [15,"rest"]]` se cuentan desde ahí a los FPS del plan. Admite `m`, `a`, `e`, `i`, `o`, `u`, `f` y `rest`. Con WAV, la voz regula la apertura y las claves definen la forma. Sin WAV, las claves controlan ambas. El motor no reconoce fonemas automáticamente.
+
+Con `secondary_physics`, los huesos de pelo y ropa se simulan a 60 Hz. `flow` permite conservar la inercia del mismo actor al cambiar de cámara. Para colgar un objeto por su borde superior, usa `"sway": {"pendulum": 1.3, "amount": 2, "period": 2.6}`. La longitud del péndulo se mide en metros y el periodo del viento en segundos.
+
+### Estilos y comprobación
+
+Los estilos de plano `"style": {"kind":"plata"}` y `"style": {"kind":"duotono"}` ofrecen blanco y negro y dos tintas azul y ámbar. Se activan únicamente al pedirlos. Admiten `amount`, `on` y `wipe`. Con `--limpio` quedan desactivados.
+
+El comando `qa` indica los tiempos de corte y de los posibles destellos de un fotograma. Compara los cambios de color con el movimiento local y excluye la banda inferior de subtítulos. Los tiempos se expresan en segundos. Son estimaciones visuales y pueden variar en fundidos, movimientos muy rápidos o vídeos de frecuencia variable.
 
 ## 12. Probar y corregir un plano
 
@@ -416,6 +497,61 @@ En una pieza GLB de un modelo colocado como `stage_prop`, usa `playback` para en
 
 `clip` acepta el nombre exacto o un índice desde cero. El primer clip arranca en cero sin fundido. `fade` mezcla la posición, rotación y escala locales durante ese número de fotogramas. Los fundidos no pueden solaparse. `speed` debe ser positivo. `offset_secs` adelanta el comienzo dentro del clip. Sin bucle se mantiene la última pose. Sin `playback` se reproduce el primer clip una vez. Los canales de deformación facial todavía no intervienen en esta mezcla.
 
-## 14. Lo que todavía no hace
+## 14. Acabado cinematográfico estilizado (luces, vestuario, rig y VFX 3D)
 
-Personajes que se derriten, trepar, simulación física de tela/agua fluida en tiempo real y trazado de rayos por hardware (ray tracing). (Los cristales transparentes con `alphaMode: BLEND` en `.glb` ya están soportados.)
+Ejemplo completo listo para renderizar: [`examples/superacion_demo/plan.json`](../examples/superacion_demo/plan.json).
+
+- **Iluminación y borde en `lights`** (todos opcionales, por defecto `0` para no alterar vídeos antiguos):
+  - `rim` (`0..2.5`) y `rim_color` (`"hex"`): luz de contraluz en siluetas (más intensa en personajes).
+  - `face_fill` (`0..1.5`): relleno frontal suave exclusivo para personajes, mantiene caras legibles a contraluz.
+  - `cavity` (`0..1.5`): profundiza grietas con oclusión cálida y da brillo sutil en biseles cercanos.
+  - `ink_edge` (`0..1`): contorno estilizado fino (~1 px, sin temblor) teñido por el color propio del material.
+  - `bg_blur` (`0..1`, también por plano en `shots[].bg_blur`): desenfoque bokeh solo en el fondo detrás del plano de enfoque, manteniendo nítidos a los personajes.
+- **Sección transversal por plano (`shots[].cutaway`)**: `[nx, ny, nz, d]` en coordenadas del escenario; conserva el semiespacio `dot(p, n) >= d` en arquitectura y utilería sin recortar personajes. Ideal para ver dos pisos de una casa a la vez.
+- **Vestuario y manchas narrativas en `vecino`**:
+  - `top`: se añaden `overol`, `chaleco`, `armadura` y `capa` (además de `hoodie`, `sueter`, `camiseta`, `camisa`, `traje`, `vestido`).
+  - Sombreros y accesorios: `gorro_panadero`, `gorra_policia`, `boina`, `sombrero_paja`, `corona`, `casco` (con `banda` para penacho/cinta), `bigote`, `lentes_redondos`, `mochila`, `cinturon`.
+  - Marcas narrativas: `palmas` (color en manos), `mancha_cara` (harina/tierra en mejilla), `curita` (`true` o color hex), `mancha_ropa` (salpicadura en pecho).
+- **Rig 2.0 en poses**: `wrist_l` / `wrist_r` (`[rx, ry, rz]` en grados) orientan manos y props agarrados; `ease` (`smooth | snap | bounce | heavy | linear`) elige la curva exacta entre claves (en actores y props); clavícula/hombro articulado se eleva con suavidad al levantar brazos.
+- **Cuatro VFX 3D en `stage_props`**:
+  - `kind: "puff"` + `puff {style: burst|stream|ring, at, frames, count, radius, spread, rise, color, glow, seed, amount}`: humo/polvo 3D volumétrico estilizado.
+  - `kind: "trail"` + `trail {to: "Actor.palmR", offset, frames, width, color, glow, amount}`: cinta luminosa 3D de corte de espada o velocidad.
+  - `kind: "cape"` + `cape {actor, width, length, flare, color, trim, wind, billow}`: capa 3D de tela fluida atada a los hombros con inercia y viento.
+  - `kind: "motes"` + `motes {style: dust|sparks|petals, size, count, scale, speed, color, glow, seed, amount}`: polvo solar, chispas ascendentes o pétalos flotantes.
+
+## 15. Ropero Roblox (`opts.wardrobe`) y reparto por lotes (`xrust3d ropero`)
+
+Cualquier actor con `"rig": "articulated"` y `"opts": {"body": "bloque"}` (`vecino` o `isco_v4`) puede vestir camisas y pantalones clásicos de Roblox (`585 × 559` px), camisetas cuadradas (`tshirt`), colores de piel por parte (`body_colors`) y accesorios 3D montados en los anclajes oficiales (`Attachment`) de Roblox.
+
+```json
+"opts": {
+  "body": "bloque",
+  "wardrobe": {
+    "shirt": "assets/wardrobe/shirts/camiseta_rayas_azul.png",
+    "pants": "assets/wardrobe/pants/shorts_deportivos.png",
+    "tshirt": "assets/wardrobe/tshirts/emblema_rayo.png",
+    "body_colors": { "head": "f0c4a0", "torso": "f0c4a0", "armL": "f0c4a0", "armR": "f0c4a0", "legL": "f0c4a0", "legR": "f0c4a0" },
+    "accessories": [
+      { "file": "assets/wardrobe/hair/pelo_puntas_anime.glb", "slot": "HairAttachment", "tint": "2b1e16" },
+      { "file": "assets/wardrobe/hats/gorra_beisbol_roja.glb", "slot": "HatAttachment" },
+      { "file": "assets/wardrobe/face/lentes_cuadrados.glb", "slot": "FaceFrontAttachment" },
+      { "file": "assets/wardrobe/back/mochila_escolar.glb", "slot": "BodyBackAttachment" }
+    ]
+  }
+}
+```
+
+- **Ropa clásica y articulaciones**: las mangas cortas y los shorts conservan tanto la piel del codo/rodilla como la tela recortada para que las articulaciones nunca queden huecas al doblarse.
+- **Reemplazo automático de cabello y sombrero**: al montar `HairAttachment` o `HatAttachment`, el cabello o gorro de fábrica del personaje (incluido `isco_v4`) se oculta solo. Usa `keep_hair: true` / `keep_hat: true` para conservarlo, o `hide_hair: true` / `hide_hat: true` para quitarlo sin poner otro.
+- **Anclajes Roblox soportados (`slot`)**: `HairAttachment`, `HatAttachment`, `FaceFrontAttachment`, `FaceCenterAttachment`, `NeckAttachment`, `BodyBackAttachment`, `BodyFrontAttachment`, `WaistCenterAttachment`, `RightShoulderAttachment`, `LeftShoulderAttachment`, `RightGripAttachment`, `LeftGripAttachment` (y alias cortos `hair`, `hat`, `face`, `head`, `neck`, `back`, `front`, `waist`, `shoulderL`, `shoulderR`, `palmL`, `palmR`).
+- **Opciones por accesorio**: `file` (ruta directa `.glb` en `assets/`) o `model` (nombre en `plan.models`), `pivot` (`"origin"`, `"center"` o `"bottom"`), `scale`, `width`, `offset`, `rotation`, `tint` (color hex multiplicador, ideal para teñir cabello), `window` (`[inicio, fin]`).
+- **Herramienta CLI `xrust3d ropero`**:
+  - `xrust3d ropero inicializar`: genera el catálogo `assets/wardrobe/catalog.json` con el paquete inicial Roblox (camisas, pantalones, camisetas, cabellos, sombreros, lentes, mochilas y accesorios de cuello).
+  - `xrust3d ropero lista [--tipo ...]`: lista el catálogo instalado.
+  - `xrust3d ropero instalar <archivo> [--tipo ...] [--slot ...] [--textura ...] [--mesh ...] [--descargar]`: importa e instala `.png` (585×559 o cuadrado), `.glb`, `.obj`, Roblox `.mesh` (v1–v5), `.rbxmx` (XML de Roblox Studio), `.rbxm` (binario de Roblox) o `--id <RobloxAssetId>`, alineando automáticamente el `Attachment.CFrame` a escala `0.462` m/stud.
+  - `xrust3d ropero lote --cantidad 10 --estilo mixto --semilla 42 --out reparto.json --foto reparto.png`: genera `N` personajes Roblox únicos sin repetir combinaciones y saca su foto grupal en un solo paso.
+  - `xrust3d ropero probar --out qa.png`: renderiza una foto de control verificando articulaciones, reemplazo de cabello/gorro y todos los slots.
+
+## 16. Lo que todavía no hace
+
+Personajes que se derriten, trepar, simulación física de agua líquida en tiempo real y trazado de rayos por hardware (ray tracing). (Los cristales transparentes con `alphaMode: BLEND` en `.glb` y capas de tela dinámicas `cape` ya están soportados.)

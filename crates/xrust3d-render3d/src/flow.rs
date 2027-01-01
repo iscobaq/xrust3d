@@ -244,6 +244,34 @@ fn gesture(a: &Action<u32>, t: f32, k: &Ctx) -> Gesture {
     g
 }
 
+/// The same with the size the actor gives to every gesture.
+fn acted(a: &ResolvedActor, x: &Action<u32>, t: f32, k: &Ctx) -> Gesture {
+    let mut g = gesture(x, t, k);
+    if x.kind == ActionKind::SitFloor {
+        // When the take ends seated there is no stand-up beat. Preserve keyed arms.
+        let [first,last]=a.window.unwrap_or([0,u32::MAX]);
+        let total=(x.end()-x.at) as f32;
+        let mut sample=t;
+        if x.at<=first && x.until.is_some() && t>=0.0 {sample=sample.max(total*0.45);}
+        if x.end()>=last && t<total {sample=sample.min(total*0.55);}
+        if sample!=t {g=gesture(x,sample,k);}
+        for i in 0..2 {
+            if a.poses.iter().any(|(f,p)| *f<x.end() && (if i==0{p.arm_l}else{p.arm_r}).is_some_and(|arm|arm.iter().any(|v|v.abs()>8.0))){
+                g.weight[i]=0.0;
+            }
+        }
+    }
+    if a.energy != 1.0 {
+        let e = a.energy as f32;
+        // Hands go where they have to go; the body around them does more or less.
+        g.torso = g.torso.map(|v| (v * e).clamp(-v.abs().max(52.0), v.abs().max(52.0)));
+        g.head = g.head.map(|v| (v * e).clamp(-v.abs().max(44.0), v.abs().max(44.0)));
+        g.hop *= e;
+        g.legs.sag *= e.min(1.4);
+    }
+    g
+}
+
 /// What the actions need to know about whoever does them.
 fn context(a: &ResolvedActor, x: &Action<u32>) -> Ctx {
     let floor = a.poses.iter().rev().filter(|(f, _)| *f <= x.at).find_map(|(_, p)| p.loc).unwrap_or(a.loc)[2];
@@ -251,18 +279,18 @@ fn context(a: &ResolvedActor, x: &Action<u32>) -> Ctx {
 }
 
 /// Height added by gestures and how crouched they leave the body.
-fn hop(gestures: &[(&Action<u32>, Ctx)], f: f32) -> (f32, f32) {
+fn hop(a: &ResolvedActor, gestures: &[(&Action<u32>, Ctx)], f: f32) -> (f32, f32) {
     gestures.iter().fold((0.0, 0.0), |(h, c), (x, k)| {
-        let g = gesture(x, f - x.at as f32, k);
+        let g = acted(a, x, f - x.at as f32, k);
         (h + g.hop, c + g.crouch)
     })
 }
 
 /// Hips, knees and whole-body motion of every action at once, with the seat of whoever sits.
-fn lower(gestures: &[(&Action<u32>, Ctx)], f: f32) -> (Legs, [f32; 2], Option<[f64; 3]>) {
+fn lower(a: &ResolvedActor, gestures: &[(&Action<u32>, Ctx)], f: f32) -> (Legs, [f32; 2], Option<[f64; 3]>) {
     let (mut l, mut shake, mut snap, mut seat) = (Legs { stance: true, ..Default::default() }, 0.0_f32, 0.0_f32, None);
     for (x, k) in gestures {
-        let g = gesture(x, f - x.at as f32, k);
+        let g = acted(a, x, f - x.at as f32, k);
         (shake, snap) = (shake.max(g.shake), snap.max(g.snap));
         let g = g.legs;
         if g.weight > 0.0 {
@@ -309,6 +337,8 @@ pub(crate) struct Body {
     pub settle: f32,
     /// Height of the torso origin over a seat, and how much it counts.
     pub seat: Option<(f32, f32)>,
+    /// Where the eyes look inside the face: right and up, -1..1.
+    pub gaze: [f32; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -335,7 +365,7 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
     let span = span(a, &loc_keys, frame);
     let (since, until) = span;
     let yaws = yaw_keys(a);
-    let place = |f: f32| Vec3::from(curve(&loc_keys, f.clamp(since, until - 1.0), base, span));
+    let place = |f: f32| Vec3::from(curve(&loc_keys, f.clamp(since, (until - 1.0).max(since)), base, span));
 
     let (torso, head, arm_l, arm_r) = (keys(a, |p| p.torso), keys(a, |p| p.head), keys(a, |p| p.arm_l), keys(a, |p| p.arm_r));
     let elbows = keys(a, |p| p.elbows);
@@ -366,7 +396,7 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
             }
         }
         for (x, k) in &gestures {
-            let g = gesture(x, f - x.at as f32, k);
+            let g = acted(a, x, f - x.at as f32, k);
             for i in 0..3 {
                 p.torso[i] += g.torso[i];
                 p.head[i] += g.head[i];
@@ -403,7 +433,7 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
     let calm = still(&times) && !gestures.iter().any(|(x, _)| (x.at as f32) < hi && x.end() as f32 > lo) && !a.mood.iter().any(|m| m.0 as f32 > lo - 16.0 * tick && (m.0 as f32) < hi) && !(carried && frame - since < 24.0 * tick);
 
     let w = weights();
-    let (body, [mut shake, snap], seat) = lower(&gestures, frame);
+    let (body, [mut shake, snap], seat) = lower(a, &gestures, frame);
     let mut p = ask(frame);
     let raw = p;
     if !calm {
@@ -471,7 +501,7 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
     }
 
     // Leaps and landings.
-    let (rise, crouch) = hop(&gestures, frame);
+    let (rise, crouch) = hop(a, &gestures, frame);
     let size = a.size as f32;
     loc.z += rise * size;
     let still_w = 1.0 - smootherstep(v.length() / 0.5);
@@ -507,7 +537,7 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
             knees[i] += deg * 2.0;
         }
     }
-    let height = |f: f32| place(f).z + hop(&gestures, f).0;
+    let height = |f: f32| place(f).z + hop(a, &gestures, f).0;
     let climb = |f: f32| (height(f + 0.5 * tick) - height(f - 0.5 * tick)) * 30.0;
     let mut squash = 0.0;
     if moving || !gestures.is_empty() {
@@ -522,7 +552,8 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
 
     // Nobody is ever a statue: weight from one foot to the other, breath, glances and restless hands.
     let phi = name_phase(&a.name) + if a.who == a.name { 0.0 } else { name_phase(&a.who) - name_phase(&a.name) };
-    let (t, alive) = (frame / a.fps as f32, a.flow as f32 * up * (1.0 - smootherstep(v.length() / 1.2) * 0.8));
+    let more = (1.0 + 0.45 * a.alive as f32) * if a.energy == 1.0 { 1.0 } else { a.energy as f32 };
+    let (t, alive) = (frame / a.fps as f32, a.flow as f32 * up * (1.0 - smootherstep(v.length() / 1.2) * 0.8) * more);
     let wave = |hz: f32, k: f32| (TAU * hz * t + phi * k).sin();
     let sway = wave(0.31, 1.0) * 0.7 + wave(0.53, 1.9) * 0.3;
     let breath = wave(0.42, 1.3);
@@ -552,6 +583,57 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
         torso[0] += mood.drift * 0.6 * wave(0.21, 2.7) * k;
         head[1] += mood.drift * 1.3 * wave(0.33, 1.4) * k;
     }
+    // Eyes first, then the head, then a little of the chest.
+    let mut gaze = [0.0; 2];
+    if a.alive > 0.0 {
+        let eyes_z = loc.z + (build.hip() + 1.18 + 0.855 * (build.torso - 1.0)) * size;
+        let me = Vec3::new(loc.x, loc.y, eyes_z);
+        // Turn and nod that would face the target, and how much it matters.
+        let aim = |f: f32| -> [f32; 3] {
+            let i = a.gaze.partition_point(|k| k.0 as f32 <= f).clamp(1, a.gaze.len().max(2) - 1);
+            let Some((p, q)) = a.gaze.get(i - 1).zip(a.gaze.get(i).or(a.gaze.last())) else { return [0.0; 3] };
+            let u = ((f - p.0 as f32) / (q.0 as f32 - p.0 as f32).max(1.0)).clamp(0.0, 1.0);
+            // A target that jumps is looked at in one go.
+            let jumped = Vec3::new(p.1[0] as f32, p.1[1] as f32, p.1[2] as f32).distance(Vec3::new(q.1[0] as f32, q.1[1] as f32, q.1[2] as f32)) > 1.2;
+            let k: [f32; 4] = std::array::from_fn(|n| if jumped { q.1[n] as f32 } else { p.1[n] as f32 + (q.1[n] - p.1[n]) as f32 * u });
+            let to = Vec3::new(k[0], k[1], k[2]) - me;
+            let flat = to.truncate().length();
+            let turn = (to.x.atan2(-to.y).to_degrees() - yaw + 180.0).rem_euclid(360.0) - 180.0;
+            // Nobody has an owl's neck: what is behind is let go.
+            [turn, (-to.z).atan2(flat.max(0.2)).to_degrees(), k[3] * smootherstep((135.0 - turn.abs()) / 30.0)]
+        };
+        let soft = |lag: f32, wide: f32| -> [f32; 3] {
+            let mut out = [0.0; 3];
+            for i in 0..7 {
+                let [x, y, w] = aim(frame - (lag + (i as f32 - 3.0) / 3.0 * wide) * tick);
+                out = [out[0] + x * w / 7.0, out[1] + y * w / 7.0, out[2] + w / 7.0];
+            }
+            out
+        };
+        let busy = |given: f32, w: f32| if w > 0.8 { 1.0 } else { 1.0 - smootherstep((given.abs() - 7.0) / 14.0) };
+        let calm = up * (1.0 - body.settle);
+        if !a.gaze.is_empty() && calm > 0.0 {
+            let [x, y, w] = soft(3.0, 5.0);
+            let k = busy(raw.head[2], w) * calm;
+            // What the body already turned counts.
+            head[2] += (x * 0.70 - (head[2] + torso[2]) * w).clamp(-58.0, 58.0) * k;
+            head[0] += (y * 0.62 - head[0] * w * 0.8).clamp(-24.0, 26.0) * busy(raw.head[0], w) * calm;
+            let [x, _, w] = soft(6.0, 7.0);
+            torso[2] += (x * 0.16).clamp(-13.0, 13.0) * busy(raw.torso[2], w) * calm;
+        }
+        let [x, y, w] = aim(frame + 1.5 * tick);
+        // Without anyone to look at, the eyes go ahead of the head.
+        let idle = [look(n) - look(n - 1), 0.0].map(|v| v * (1.0 - smootherstep((turn.fract() * every - 5.0) / 14.0)) * 0.08);
+        let dart = |k: f32| {
+            let c = frame / tick / 23.0 + phi * k;
+            (hash01(phi + k, c.floor() as i32) - 0.5) * smootherstep(c.fract() * 23.0 / 2.0)
+        };
+        let ahead = (ahead / 26.0).clamp(-1.0, 1.0);
+        gaze = [
+            ((x - head[2] - torso[2]) / 34.0 * w + (idle[0] + ahead + 0.22 * dart(1.0)) * (1.0 - 0.8 * w.min(1.0))).clamp(-1.0, 1.0),
+            (-(y - head[0]) / 34.0 * w + 0.16 * dart(2.0) * (1.0 - 0.8 * w.min(1.0))).clamp(-1.0, 1.0),
+        ];
+    }
     if shake > 0.0 {
         let tremble = |hz: f32, k: f32| (TAU * hz * t + k).sin() * shake;
         torso[1] += 0.55 * tremble(9.7, 0.0);
@@ -563,7 +645,7 @@ pub(crate) fn body(a: &ResolvedActor, frame: f32) -> Body {
     let hips = (torso[2] * 0.72).clamp(-30.0, 30.0) * up;
     torso[2] -= hips;
     let tuck = ((torso[0].abs() + torso[1].abs() + torso[2].abs() * 1.4 - 1.5) / 14.0).clamp(0.0, 1.0) * 0.15;
-    Body { since, loc, yaw: yaw + hips + body.spin, root_rot, torso, head, arm_l, arm_r, elbows, legs, knees: knees.map(|k| k.clamp(0.0, 150.0)), foot_lift, squash, tuck, settle: body.settle, seat: sat }
+    Body { since, loc, yaw: yaw + hips + body.spin, root_rot, torso, head, arm_l, arm_r, elbows, legs, knees: knees.map(|k| k.clamp(0.0, 150.0)), foot_lift, squash, tuck, settle: body.settle, seat: sat, gaze }
 }
 
 #[cfg(test)]
@@ -580,6 +662,15 @@ mod tests {
 
     fn arm(deg: f64) -> ActorPose {
         ActorPose { arm_r: Some([deg, 0.0, 0.0]), torso: Some([-deg * 0.1, 0.0, 0.0]), ..Default::default() }
+    }
+
+    #[test]
+    fn last_frame_keeps_floor_pose_and_keyed_arm() {
+        let mut a = actor(vec![(0, arm(-58.0))]);
+        a.actions = vec![Action { kind: ActionKind::SitFloor, at: 0, frames: 120, side: Side::R, target: None, reps: 1, until: Some(120) }];
+        let seated = body(&a, 119.5);
+        assert!(seated.legs[0].abs() > 55.0, "{:?}", seated.legs);
+        assert!((seated.arm_r[0] + 58.0).abs() < 6.0, "{:?}", seated.arm_r);
     }
 
     #[test]

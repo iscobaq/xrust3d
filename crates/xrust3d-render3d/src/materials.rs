@@ -48,6 +48,13 @@ pub mod surface {
     /// scale carries the height of the drawing, the wetness its tremble and the clearcoat its brightness.
     pub const WAX_LINE: u32 = 22;
     pub const WAX_FILL: u32 = 23;
+    /// Flat ink of an anime accent (`accents.rs`): it reaches the screen in its own colour.
+    pub const INK: u32 = 24;
+    pub const ROCK: u32 = 25;
+    /// Patterned hand-painted storybook fabrics (`mouth.rgb` carries secondary pattern linear color).
+    pub const STRIPES: u32 = 26;
+    pub const PLAID: u32 = 27;
+    pub const FLORAL: u32 = 28;
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +76,9 @@ pub struct MaterialSpec {
     /// True alpha-blended transparent pass (glass, water, mist).
     pub is_transparent: bool,
     pub is_decal: bool,
+    /// Faces: the box of each eye, and how shut and where they look. Zero = as drawn. The last number marks a character.
+    pub live: [[f32; 4]; 3],
+    pub mouth: [f32; 4],
     pub surface: u32,
     pub detail_scale: f32,
     pub wetness: f32,
@@ -83,6 +93,8 @@ pub struct MaterialSpec {
     pub cast: bool,
     /// Hat, cap or beanie: it may jump off the head.
     pub hat: bool,
+    /// Built-in hair mesh: auto-hidden when a wardrobe HairAttachment is equipped.
+    pub hair: bool,
 }
 
 impl MaterialSpec {
@@ -100,6 +112,8 @@ impl MaterialSpec {
             alpha_cutoff: 0.0,
             is_transparent: false,
             is_decal: false,
+            live: [[0.0; 4]; 3],
+            mouth: [0.0; 4],
             surface: surface::PLAIN,
             detail_scale: 1.0,
             wetness: 0.0,
@@ -109,6 +123,7 @@ impl MaterialSpec {
             reveal: 1.0,
             cast: false,
             hat: false,
+            hair: false,
         }
     }
 
@@ -117,9 +132,14 @@ impl MaterialSpec {
         self
     }
 
+    pub fn worn_as_hair(mut self) -> Self {
+        self.hair = true;
+        self
+    }
+
     /// Glowing things cast no shadow. An emissive map lights only part of the model, which stays solid.
     pub fn casts_shadow(&self) -> bool {
-        if self.surface == surface::WAX_LINE || self.surface == surface::WAX_FILL {
+        if matches!(self.surface, surface::WAX_LINE | surface::WAX_FILL | surface::INK) {
             return false;
         }
         if self.emissive_tex.is_some() && self.surface != surface::CELESTIAL {
@@ -138,6 +158,14 @@ impl MaterialSpec {
     pub fn with_clearcoat(mut self, clearcoat: f32) -> Self {
         self.clearcoat = clearcoat.clamp(0.0, 1.0);
         self
+    }
+
+    /// Patterned hand-painted storybook cloth (`surface::STRIPES`, `PLAID`, or `FLORAL`) using `accent` as secondary color.
+    pub fn patterned_cloth(base_hex: &str, pattern_surface: u32, accent_hex: &str, scale: f32) -> Self {
+        let mut m = Self::solid(base_hex, 0.0, 0.78).with_surface(pattern_surface, scale, 0.0);
+        let c = hex_linear(accent_hex);
+        m.mouth = [c[0], c[1], c[2], 1.0];
+        m
     }
 
     pub fn cobble(hex: &str, wetness: f32) -> Self {
@@ -335,6 +363,19 @@ impl TextureCache {
         }
     }
 
+    /// Rebuild external textures on hot reload, keeping just the active procedural set.
+    pub fn retain_procedural(&mut self, keys: &std::collections::HashSet<String>) {
+        self.mat_bind_groups.clear();
+        self.views.retain(|key,_| keys.contains(key));
+        self.bind_groups.retain(|key,_| keys.contains(key));
+    }
+
+    pub fn release_unused_procedural(&mut self, keys: &std::collections::HashSet<String>) {
+        let keep = |key: &String| !key.starts_with("acad_") || keys.contains(key);
+        self.views.retain(|key,_| keep(key));
+        self.bind_groups.retain(|key,_| keep(key));
+    }
+
     pub fn load_if_missing(
         &mut self,
         device: &wgpu::Device,
@@ -382,7 +423,7 @@ impl TextureCache {
         if self.views.contains_key(key) {
             return;
         }
-        let mips = key.starts_with("glb:") || key.contains(":isco4");
+        let mips = w > 1 || h > 1;
         let view = create_texture_view(device, queue, key, w, h, rgba, srgb, mips);
         let sampler = if repeat { &self.sampler_repeat } else { &self.sampler_clamp };
         let bg = make_pbr_bind_group(
@@ -496,7 +537,7 @@ fn create_texture_view(
     srgb: bool,
     gen_mips: bool,
 ) -> wgpu::TextureView {
-    let levels = if gen_mips { w.min(h).ilog2().max(1) } else { 1 };
+    let levels = if gen_mips { w.max(h).ilog2() + 1 } else { 1 };
     let format = if srgb { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm };
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
@@ -525,11 +566,7 @@ fn create_texture_view(
     );
     let (mut lw, mut lh, mut px) = (w, h, Vec::new());
     for level in 1..levels {
-        px = if srgb {
-            halve_alpha_weighted(if level == 1 { rgba } else { &px }, lw, lh)
-        } else {
-            halve_linear(if level == 1 { rgba } else { &px }, lw, lh)
-        };
+        px = downsample(if level == 1 { rgba } else { &px }, lw, lh, srgb);
         (lw, lh) = ((lw / 2).max(1), (lh / 2).max(1));
         queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
@@ -541,40 +578,97 @@ fn create_texture_view(
     tex.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-/// Next mipmap level for sRGB albedo/cutout textures: alpha-weighted colour preserves sharp edges.
-fn halve_alpha_weighted(src: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let nw = (w / 2).max(1);
-    let nh = (h / 2).max(1);
-    let at = |x: u32, y: u32, c: u32| src[((y.min(h - 1) * w + x.min(w - 1)) * 4 + c) as usize] as u32;
-    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
-    for y in 0..nh {
-        for x in 0..nw {
-            let four = [(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)];
-            let a: u32 = four.iter().map(|&(i, j)| at(i, j, 3)).sum();
-            for c in 0..3 {
-                let v: u32 = four.iter().map(|&(i, j)| at(i, j, c) * at(i, j, 3)).sum();
-                out.push(if a == 0 { 0 } else { (v / a) as u8 });
+/// Average the whole source footprint, including the last row/column of NPOT images.
+/// Accumulate albedo in linear light with premultiplied alpha. Data maps stay linear.
+fn downsample(src: &[u8], w: u32, h: u32, srgb: bool) -> Vec<u8> {
+    static LINEAR: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    let linear = LINEAR.get_or_init(|| std::array::from_fn(|i| {
+        let c = i as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    }));
+    let encode = |v: f32| {
+        let c = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (c * 255.0).round() as u8
+    };
+    // The usual case is an exact 2x2 box. Skip the general area integrator,
+    // power functions and integer divisions for flat blocks (common on printed art).
+    if w % 2 == 0 && h % 2 == 0 {
+        use rayon::prelude::*;
+        let stride = w as usize * 4;
+        let mut out = vec![0u8; (w * h) as usize];
+        let row = |(y, dst): (usize, &mut [u8])| {
+            let top = &src[y * 2 * stride..][..stride];
+            let bottom = &src[(y * 2 + 1) * stride..][..stride];
+            for ((a,b), pixel) in top.chunks_exact(8).zip(bottom.chunks_exact(8)).zip(dst.chunks_exact_mut(4)) {
+                if a == b && a[..4] == a[4..] {
+                    if !srgb || a[3] != 0 { pixel.copy_from_slice(&a[..4]); }
+                } else if srgb {
+                    let alpha = u16::from(a[3]) + u16::from(a[7]) + u16::from(b[3]) + u16::from(b[7]);
+                    if alpha == 0 { continue; }
+                    for c in 0..3 {
+                        let pair = |v: &[u8]| linear[v[c] as usize] * v[3] as f32 + linear[v[4+c] as usize] * v[7] as f32;
+                        pixel[c] = encode((pair(a)+pair(b)) / alpha as f32);
+                    }
+                    pixel[3] = ((alpha + 2) / 4) as u8;
+                } else {
+                    for c in 0..4 {
+                        let total = u16::from(a[c]) + u16::from(a[4+c]) + u16::from(b[c]) + u16::from(b[4+c]);
+                        pixel[c] = ((total + 2) / 4) as u8;
+                    }
+                }
             }
-            out.push((a / 4) as u8);
+        };
+        if out.len() >= 128 * 1024 {
+            out.par_chunks_mut(stride / 2).with_min_len(8).enumerate().for_each(row);
+        } else {
+            out.chunks_mut(stride / 2).enumerate().for_each(row);
+        }
+        return out;
+    }
+    let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
+    // Integer boundaries in units of 1/nw and 1/nh avoid duplicate edge texels.
+    for y in 0..nh {
+        let (top, bottom) = (y * h, (y + 1) * h);
+        for x in 0..nw {
+            let (left, right) = (x * w, (x + 1) * w);
+            let mut sum = [0.0; 4];
+            for j in top / nh..bottom.div_ceil(nh) {
+                let dy = bottom.min((j + 1) * nh) - top.max(j * nh);
+                for i in left / nw..right.div_ceil(nw) {
+                    let dx = right.min((i + 1) * nw) - left.max(i * nw);
+                    let weight = (dx * dy) as f32;
+                    let k = ((j * w + i) * 4) as usize;
+                    let a = weight * src[k + 3] as f32;
+                    sum[3] += a;
+                    for c in 0..3 {
+                        let v = src[k + c];
+                        sum[c] += if srgb { linear[v as usize] * a } else { weight * v as f32 };
+                    }
+                }
+            }
+            let area = (w * h) as f32;
+            for c in &sum[..3] {
+                out.push(if srgb { encode(c / sum[3].max(1.0)) } else { (c / area).round() as u8 });
+            }
+            out.push((sum[3] / area).round() as u8);
         }
     }
     out
 }
 
-/// Simple linear box filter for normal maps and ORM maps.
-fn halve_linear(src: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let nw = (w / 2).max(1);
-    let nh = (h / 2).max(1);
-    let at = |x: u32, y: u32, c: u32| src[((y.min(h - 1) * w + x.min(w - 1)) * 4 + c) as usize] as u32;
-    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
-    for y in 0..nh {
-        for x in 0..nw {
-            let four = [(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)];
-            for c in 0..4 {
-                let v: u32 = four.iter().map(|&(i, j)| at(i, j, c)).sum();
-                out.push((v / 4) as u8);
-            }
-        }
-    }
-    out
+#[test]
+fn mipmaps_keep_light_alpha_and_odd_edges() {
+    let bw = [0, 0, 0, 255, 255, 255, 255, 255];
+    assert_eq!(downsample(&bw, 2, 1, true), [188, 188, 188, 255]);
+    assert_eq!(downsample(&bw.repeat(2), 2, 2, true), [188, 188, 188, 255]);
+    assert_eq!(downsample(&bw.repeat(2), 2, 2, false), [128, 128, 128, 255]);
+    let data = [32, 1, 21, 255, 0, 0, 255, 0].repeat(512 * 256);
+    assert!(downsample(&data, 512, 512, true).chunks_exact(4).all(|p| p == [32,1,21,128]));
+    assert_eq!(downsample(&bw, 1, 2, false), [128, 128, 128, 255]);
+    let edge = [0, 0, 255, 0, 0, 0, 255, 0, 255, 0, 0, 255];
+    assert_eq!(downsample(&edge, 3, 1, true), [255, 0, 0, 85]);
+    let mut row = [0; 20];
+    row[8] = 255;
+    assert_eq!(downsample(&row, 5, 1, false), [51, 0, 0, 0, 51, 0, 0, 0]);
 }

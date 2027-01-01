@@ -17,6 +17,7 @@ use xrust3d_core::plan::ResolvedActor;
 
 /// Shoulder ball: centre in torso space and radius.
 pub const SHOULDER: Vec3 = Vec3::new(0.512, 0.0, 0.742);
+pub const FEM_SHOULDER: Vec3 = Vec3::new(0.422, 0.0, 0.742);
 const BALL: f32 = 0.184;
 /// Sideways distance of each hip.
 pub const HIP_X: f32 = 0.180;
@@ -25,18 +26,31 @@ const HIP_BALL: f32 = 0.180;
 /// The same for the square body. The arms go a little into the torso, so an open arm leaves no gap.
 pub const BLOCK_SHOULDER: Vec3 = Vec3::new(0.630, 0.0, 0.742);
 pub const BLOCK_HIP_X: f32 = 0.231;
+/// Classic Roblox Woman / Girl body: iconic cinched-waist hourglass torso & slimmer arms on classic straight legs.
+pub const FEM_BLOCK_SHOULDER: Vec3 = Vec3::new(0.492, 0.0, 0.742);
+pub const FEM_BLOCK_HIP_X: f32 = BLOCK_HIP_X;
 /// Half sizes of its torso, arms and legs.
 const BLOCK_TORSO: Vec2 = Vec2::new(0.462, 0.234);
 const BLOCK_ARM: Vec2 = Vec2::new(0.216, 0.219);
 const BLOCK_LEG: Vec2 = Vec2::new(0.229, 0.222);
+
+pub fn wants_fem(spec: &ResolvedActor) -> bool {
+    if spec.opts.get("fem").and_then(|v| v.as_bool()) == Some(true) {
+        return true;
+    }
+    matches!(
+        spec.opts.get("body").and_then(|v| v.as_str()),
+        Some("bloque_mujer" | "unido_mujer" | "mujer" | "girl" | "woman")
+    )
+}
 
 pub fn wants(spec: &ResolvedActor) -> Joints {
     if spec.rig != xrust3d_core::plan::Rig::Articulated || !crate::isco::slim(&spec.kind) {
         return Joints::Loose;
     }
     match spec.opts.get("body").and_then(|v| v.as_str()) {
-        Some("unido") => Joints::Ball,
-        Some("bloque") => Joints::Block,
+        Some("unido" | "unido_mujer") => Joints::Ball,
+        Some("bloque" | "bloque_mujer" | "mujer" | "girl" | "woman") => Joints::Block,
         _ => Joints::Loose,
     }
 }
@@ -62,7 +76,7 @@ fn rounder(p: Vec2, h: Vec2, w: f32) -> Vec2 {
 }
 
 /// Move every vertex with `f` and turn the normals with it, so sharp edges stay sharp.
-fn reshape(m: &mut CpuMesh, f: impl Fn(Vec3) -> Vec3) {
+pub(crate) fn reshape(m: &mut CpuMesh, f: impl Fn(Vec3) -> Vec3) {
     const E: f32 = 1.5e-3;
     for v in &mut m.vertices {
         let p = Vec3::from(v.pos);
@@ -74,6 +88,94 @@ fn reshape(m: &mut CpuMesh, f: impl Fn(Vec3) -> Vec3) {
         v.pos = f(p).to_array();
         v.normal = n.try_normalize().unwrap_or(Vec3::from(v.normal)).to_array();
     }
+}
+
+fn smooth_bell(x: f32, center: f32, radius: f32) -> f32 {
+    let d = ((x - center) / radius).abs().clamp(0.0, 1.0);
+    1.0 - smooth(0.0, 1.0, d)
+}
+
+/// Classic Roblox Girl / Woman hourglass torso deformation (operates on classic `bloque` torso space).
+/// Slimmer shoulders (`0.78x`) & clearly cinched waist (`0.615x`) flaring cleanly back to `1.00x` hips
+/// flush on top of classic straight Roblox legs!
+pub(crate) fn fem_torso_point(p: Vec3) -> Vec3 {
+    let t = (p.z / 0.924).clamp(0.0, 1.0);
+    let sx = curve(
+        t,
+        &[
+            (0.00, 1.000),
+            (0.10, 0.955),
+            (0.24, 0.735),
+            (0.40, 0.615),
+            (0.58, 0.740),
+            (0.76, 0.805),
+            (0.92, 0.790),
+            (1.00, 0.780),
+        ],
+    );
+    let sy = curve(
+        t,
+        &[
+            (0.00, 1.000),
+            (0.14, 0.960),
+            (0.40, 0.770),
+            (0.72, 0.915),
+            (1.00, 0.840),
+        ],
+    );
+    let nx_norm = (p.x / BLOCK_TORSO.x).abs().clamp(0.0, 1.2);
+    let front_t = (-p.y / BLOCK_TORSO.y).clamp(0.0, 1.2);
+    // Subtle classic Roblox Girl chest contour on front (-Y); bottom seam stays 100% flush with classic legs.
+    let bust = -0.016 * smooth_bell(t, 0.70, 0.16) * front_t * (1.0 - 0.40 * nx_norm * nx_norm).max(0.25);
+    Vec3::new(p.x * sx, p.y * sy + bust, p.z)
+}
+
+/// Loose / relaxed (`shirt_fit: "holgada"`) feminine torso drape: hangs straighter & breezier
+/// around the waist (`0.885x`) over the curved bare skin waist (`0.615x`) underneath instead of clinging tight,
+/// while preserving >= 2.5 cm clearance over the entire skin torso (including front chest) so skin NEVER
+/// pokes through or Z-fights at any camera distance!
+pub(crate) fn fem_torso_loose_point(p: Vec3) -> Vec3 {
+    let t = (p.z / 0.924).clamp(0.0, 1.0);
+    let sx = curve(
+        t,
+        &[
+            (0.00, 1.035),
+            (0.16, 0.985),
+            (0.40, 0.885),
+            (0.74, 0.870),
+            (1.00, 0.835),
+        ],
+    );
+    let sy = curve(
+        t,
+        &[
+            (0.00, 1.045),
+            (0.16, 1.020),
+            (0.40, 0.975),
+            (0.72, 0.985),
+            (1.00, 0.920),
+        ],
+    );
+    let nx_norm = (p.x / BLOCK_TORSO.x).abs().clamp(0.0, 1.2);
+    let front_t = (-p.y / BLOCK_TORSO.y).clamp(0.0, 1.2);
+    let bust = -0.022 * smooth_bell(t, 0.70, 0.20) * front_t * (1.0 - 0.35 * nx_norm * nx_norm).max(0.30);
+    Vec3::new(p.x * sx, p.y * sy + bust, p.z)
+}
+
+/// Classic Roblox Girl / Woman slimmer rectangular arm matching the narrower female shoulders.
+pub(crate) fn fem_arm_point(p: Vec3) -> Vec3 {
+    let u = ((p.z + 0.825) / 1.009).clamp(0.0, 1.0);
+    let sx = curve(u, &[(0.00, 0.74), (0.50, 0.76), (0.85, 0.78), (1.00, 0.78)]);
+    let sy = curve(u, &[(0.00, 0.76), (0.50, 0.78), (0.85, 0.80), (1.00, 0.80)]);
+    Vec3::new(p.x * sx, p.y * sy, p.z)
+}
+
+/// Slightly looser sleeve drape (`shirt_fit: "holgada"`) over the slimmer feminine skin arm.
+pub(crate) fn fem_arm_loose_point(p: Vec3) -> Vec3 {
+    let u = ((p.z + 0.825) / 1.009).clamp(0.0, 1.0);
+    let sx = curve(u, &[(0.00, 0.79), (0.50, 0.81), (0.85, 0.83), (1.00, 0.82)]);
+    let sy = curve(u, &[(0.00, 0.81), (0.50, 0.83), (0.85, 0.85), (1.00, 0.84)]);
+    Vec3::new(p.x * sx, p.y * sy, p.z)
 }
 
 fn dome(z: f32, r: f32, e: f32) -> f32 {
@@ -167,17 +269,46 @@ pub fn join(pieces: &mut Vec<(BoneId, MeshPiece)>, k: Build, bare: Option<Materi
         }
         if k.joints == Joints::Block {
             match bone {
-                BoneId::ArmL | BoneId::ArmR => reshape(&mut piece.mesh, block_arm),
-                BoneId::LegL | BoneId::LegR => reshape(&mut piece.mesh, |p| block_leg(p, hip, naked)),
-                BoneId::Torso | BoneId::ScarfSec => block_torso(&mut piece.mesh),
+                BoneId::ArmL | BoneId::ArmR => {
+                    if k.fem {
+                        reshape(&mut piece.mesh, |p| fem_arm_point(block_arm(p)));
+                    } else {
+                        reshape(&mut piece.mesh, block_arm);
+                    }
+                }
+                BoneId::LegL | BoneId::LegR => {
+                    // Classic Roblox Girl keeps authentic straight classic blocky legs!
+                    reshape(&mut piece.mesh, |p| block_leg(p, hip, naked));
+                }
+                BoneId::Torso | BoneId::ScarfSec => {
+                    block_torso(&mut piece.mesh);
+                    if k.fem {
+                        reshape(&mut piece.mesh, fem_torso_point);
+                    }
+                }
                 _ => {}
             }
             continue;
         }
         match bone {
-            BoneId::ArmL | BoneId::ArmR => reshape(&mut piece.mesh, arm),
+            BoneId::ArmL | BoneId::ArmR => {
+                if k.fem {
+                    reshape(&mut piece.mesh, |p| {
+                        let a = arm(p);
+                        Vec3::new(a.x * 0.80, a.y * 0.82, a.z)
+                    });
+                } else {
+                    reshape(&mut piece.mesh, arm);
+                }
+            }
             BoneId::LegL | BoneId::LegR => reshape(&mut piece.mesh, |p| leg(p, hip, naked)),
-            BoneId::Torso | BoneId::ScarfSec => reshape(&mut piece.mesh, torso),
+            BoneId::Torso | BoneId::ScarfSec => {
+                if k.fem {
+                    reshape(&mut piece.mesh, |p| fem_torso_point(torso(p)));
+                } else {
+                    reshape(&mut piece.mesh, torso);
+                }
+            }
             _ => {}
         }
     }
@@ -226,5 +357,28 @@ mod tests {
         }
         let (lo, hi) = m.vertices.iter().fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(v.pos[2]), h.max(v.pos[2])));
         assert!((hi - BALL).abs() < 1e-3 && (lo + 0.825).abs() < 0.01, "{lo} {hi}");
+    }
+
+    #[test]
+    fn feminine_block_body_has_cinched_waist_wide_hips_and_zero_shoulder_gaps() {
+        // Torso hourglass check: waist (z=0.37) < shoulders (z=0.86) < hips (z=0.05)
+        let waist_x = fem_torso_point(Vec3::new(BLOCK_TORSO.x, 0.0, 0.37)).x;
+        let chest_x = fem_torso_point(Vec3::new(BLOCK_TORSO.x, 0.0, 0.68)).x;
+        let hip_x = fem_torso_point(Vec3::new(BLOCK_TORSO.x, 0.0, 0.04)).x;
+        assert!(waist_x < chest_x * 0.85, "waist {waist_x} must be visibly narrower than chest {chest_x}");
+        assert!(hip_x > chest_x * 1.15, "hips {hip_x} must be visibly wider than chest {chest_x}");
+        assert!(waist_x / hip_x < 0.68, "strong hourglass waist-to-hip ratio: {}", waist_x / hip_x);
+
+        // Female arm stays seated inside slimmer female shoulder at all key poses!
+        let mut m = soft_box(crate::isco::SLEEVE, -0.905, 0.0, 0.040, [80, 50], |_, _, _| 0.0);
+        reshape(&mut m, |p| fem_arm_point(block_arm(p)));
+        for (rx, ry) in [(0.0, 0.0), (-165.0, 0.0), (-90.0, 0.0), (0.0, -30.0), (-45.0, -35.0)] {
+            let r = Mat4::from_translation(FEM_BLOCK_SHOULDER) * euler_xyz_deg([rx, ry, 0.0]);
+            let sunk = m.vertices.iter()
+                .map(|v| r.transform_point3(Vec3::from(v.pos)))
+                .filter(|p| p.x < chest_x - 0.005 && p.z < 0.90 && p.z > 0.50 && p.y.abs() < 0.20)
+                .count();
+            assert!(sunk > 10, "hueco hombro femenino con {rx} {ry}: {sunk}");
+        }
     }
 }

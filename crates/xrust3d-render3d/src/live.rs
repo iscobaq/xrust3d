@@ -58,7 +58,7 @@ impl Render3dEngine {
             Some(t) => xrust3d_core::prepare_words(&raw, ir.end, Some(&t.colors))?,
             None => plain,
         };
-        let grade = track.as_ref().map(|t| GradeParams::from_spec(&t.grade)).unwrap_or_default();
+        let grade = crate::scene_grade(&ir, track.as_ref());
         Ok(LiveScene { ir, scene, track, words, grade, overlay: OverlayRenderer::new()? })
     }
 

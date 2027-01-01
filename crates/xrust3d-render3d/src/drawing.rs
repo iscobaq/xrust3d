@@ -8,7 +8,7 @@ use crate::materials::{surface, MaterialSpec};
 use crate::mesh::{CpuMesh, Vertex};
 use anyhow::{bail, Context, Result};
 use glam::{Mat4, Vec2, Vec3};
-use xrust3d_core::drawing::Drawing;
+use xrust3d_core::drawing::{Drawing, Hand};
 use xrust3d_core::plan::SceneIr;
 use xrust3d_render2d::{art_shapes, ArtShape};
 
@@ -24,16 +24,35 @@ fn length(l: &[[f32; 2]]) -> f32 {
     l.windows(2).map(|w| Vec2::from(w[0]).distance(w[1].into())).sum()
 }
 
+/// How a line changes its width on the way.
+#[derive(Clone, Copy, PartialEq)]
+enum Pen {
+    Even,
+    Crayon,
+    Brush,
+}
+
 /// Ribbon along `line` with round joints. `clock` turns metres drawn into its moment.
-fn ribbon(m: &mut CpuMesh, line: &[[f32; 2]], width: f32, y: f32, step: f32, wild: bool, clock: impl Fn(f32) -> f32) {
+fn ribbon(m: &mut CpuMesh, line: &[[f32; 2]], width: f32, y: f32, step: f32, pen: Pen, clock: impl Fn(f32) -> f32) {
     let mut pts: Vec<(Vec2, f32)> = vec![(line[0].into(), 0.0)];
     for w in line.windows(2) {
         let (a, b) = (Vec2::from(w[0]), Vec2::from(w[1]));
         let (from, n) = (pts.last().map_or(0.0, |p| p.1), (a.distance(b) / step).ceil().max(1.0) as usize);
         pts.extend((1..=n).map(|k| (a.lerp(b, k as f32 / n as f32), from + a.distance(b) * k as f32 / n as f32)));
     }
-    // A hand never presses evenly.
-    let half = |s: f32| width * 0.5 * if wild { 1.0 + 0.16 * (s / step * 0.9 + line[0][0] * 31.0).sin() } else { 1.0 };
+    let whole = pts.last().map_or(1.0, |p| p.1).max(1e-6);
+    let closed = Vec2::from(line[0]).distance(pts[pts.len() - 1].0) < width;
+    let half = |s: f32| {
+        let swell = match pen {
+            Pen::Even => 1.0,
+            // A hand never presses evenly.
+            Pen::Crayon => 1.0 + 0.16 * (s / step * 0.9 + line[0][0] * 31.0).sin(),
+            // Outlines breathe once or twice around; loose lines start and end in a point.
+            Pen::Brush if closed => 1.0 + 0.32 * (s / whole * std::f32::consts::TAU * 2.0 + 0.8).sin(),
+            Pen::Brush => 0.12 + 1.08 * (s / whole * std::f32::consts::PI).sin().max(0.0).powf(0.6),
+        };
+        width * 0.5 * swell
+    };
     for w in pts.windows(2) {
         let ((a, sa), (b, sb)) = (w[0], w[1]);
         let n = (b - a).perp().normalize_or_zero();
@@ -53,8 +72,9 @@ fn ribbon(m: &mut CpuMesh, line: &[[f32; 2]], width: f32, y: f32, step: f32, wil
     }
 }
 
-/// Inside of a shape, cut in horizontal bands. `clock` tells when each point is painted.
-fn wash(m: &mut CpuMesh, lines: &Vec<Vec<[f32; 2]>>, y: f32, clock: impl Fn(Vec2) -> f32) {
+/// Inside of a shape, cut in horizontal bands. `clock` tells when each point is painted and `dusk` how far it is from the light.
+/// Bands overlap by `lap`, so that no seam shows between them.
+fn wash(m: &mut CpuMesh, lines: &Vec<Vec<[f32; 2]>>, y: f32, lap: f32, clock: impl Fn(Vec2) -> f32, dusk: impl Fn(Vec2) -> f32) {
     let mut cuts: Vec<f32> = lines.iter().flatten().map(|p| p[1]).collect();
     cuts.sort_by(f32::total_cmp);
     cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
@@ -62,13 +82,31 @@ fn wash(m: &mut CpuMesh, lines: &Vec<Vec<[f32; 2]>>, y: f32, clock: impl Fn(Vec2
         for [l, r] in spans(&[lines], (w[0] + w[1]) * 0.5) {
             let x = |e: ([f32; 2], [f32; 2]), z: f32| e.0[0] + (e.1[0] - e.0[0]) * (z - e.0[1]) / (e.1[1] - e.0[1]);
             let base = m.vertices.len() as u32;
-            for (e, z) in [(l, w[0]), (r, w[0]), (r, w[1]), (l, w[1])] {
+            for (e, z) in [(l, w[0] - lap), (r, w[0] - lap), (r, w[1] + lap), (l, w[1] + lap)] {
                 let p = Vec2::new(x(e, z), z);
-                m.vertices.push(vertex(p, y, clock(p), 0.0));
+                m.vertices.push(vertex(p, y, clock(p), dusk(p)));
             }
             m.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
         }
     }
+}
+
+/// Rounds the facets of a curve and keeps its corners: those that turn more than 40 degrees.
+fn rounded(l: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let mut out = l.to_vec();
+    for _ in 0..3 {
+        let p: Vec<Vec2> = out.iter().map(|p| Vec2::from(*p)).collect();
+        out = Vec::with_capacity(p.len() * 2);
+        for (i, c) in p.iter().enumerate() {
+            let bend = (i > 0 && i + 1 < p.len()).then(|| (*c - p[i - 1]).angle_to(p[i + 1] - *c).abs()).unwrap_or(9.0);
+            if (0.01..0.7).contains(&bend) {
+                out.extend([p[i - 1], p[i + 1]].map(|q| c.lerp(q, 0.25).to_array()));
+            } else {
+                out.push(c.to_array());
+            }
+        }
+    }
+    out
 }
 
 fn hex([r, g, b]: [u8; 3]) -> String {
@@ -78,12 +116,28 @@ fn hex([r, g, b]: [u8; 3]) -> String {
 fn wax(color: &str, id: u32, d: &Drawing<u32>) -> MaterialSpec {
     let mut m = MaterialSpec::solid(color, 0.0, 0.9);
     (m.surface, m.detail_scale, m.wetness, m.clearcoat) = (id, d.height as f32, d.boil as f32, d.light as f32);
+    match d.hand {
+        Hand::Clean | Hand::Auto => {
+            m.wetness = 0.0;
+            m.live[2][3] = 2.0;
+        }
+        Hand::Anime => {
+            m.wetness *= 0.12;
+            m.live[2][3] = 1.0;
+        }
+        Hand::Crayon => {}
+    }
     m
 }
 
 /// Shapes of one page as layers, in metres.
 fn page(shapes: &[ArtShape], d: &Drawing<u32>, writing: bool) -> Vec<MeshPiece> {
     let size = d.height as f32;
+    let pen = match d.hand {
+        Hand::Clean | Hand::Auto => Pen::Even,
+        Hand::Anime => Pen::Brush,
+        Hand::Crayon => Pen::Crayon,
+    };
     let layer = 0.0016 * size.max(0.6);
     let area = |s: &ArtShape| {
         let pts = || s.lines.iter().flatten().map(|p| Vec2::from(*p));
@@ -119,7 +173,8 @@ fn page(shapes: &[ArtShape], d: &Drawing<u32>, writing: bool) -> Vec<MeshPiece> 
         };
         if let Some(rgb) = s.fill {
             let mut m = CpuMesh::new();
-            wash(&mut m, &s.lines, y, swept);
+            let shaded = d.hand == Hand::Anime && !writing;
+            wash(&mut m, &s.lines, y, if shaded { 0.0008 * size } else { 0.0 }, swept, |p| if shaded { across(p) } else { 0.0 });
             // Letters are too thin to be hatched.
             piece(m, rgb, if writing { surface::WAX_LINE } else { surface::WAX_FILL });
         }
@@ -129,7 +184,7 @@ fn page(shapes: &[ArtShape], d: &Drawing<u32>, writing: bool) -> Vec<MeshPiece> 
             let mut m = CpuMesh::new();
             let mut done = 0.0;
             for l in &s.lines {
-                ribbon(&mut m, l, width, y - layer, step, true, |x| t0 + (t1 - t0) * (done + x) / whole);
+                ribbon(&mut m, l, width, y - layer, step, pen, |x| t0 + (t1 - t0) * (done + x) / whole);
                 done += length(l);
             }
             piece(m, rgb, surface::WAX_LINE);
@@ -137,10 +192,10 @@ fn page(shapes: &[ArtShape], d: &Drawing<u32>, writing: bool) -> Vec<MeshPiece> 
         if d.paper > 0.0 {
             let width = s.stroke.map_or(0.0, |s| s.1) + 2.0 * d.paper as f32 * size;
             if s.fill.is_some() {
-                wash(&mut paper, &s.lines, 0.0, |_| t0);
+                wash(&mut paper, &s.lines, 0.0, 0.0, |_| t0, |_| 0.0);
             }
             for l in &s.lines {
-                ribbon(&mut paper, l, width, 0.0, step, false, |_| t0);
+                ribbon(&mut paper, l, width, 0.0, step, Pen::Even, |_| t0);
             }
         }
     }
@@ -158,6 +213,9 @@ pub fn drawing_meshes(d: &Drawing<u32>, who: &str) -> Result<Vec<Vec<MeshPiece>>
             s.lines.iter_mut().flatten().for_each(|p| *p = p.map(|v| v * k));
             if let Some((_, w)) = &mut s.stroke {
                 *w *= k;
+            }
+            if d.hand == Hand::Anime {
+                s.lines.iter_mut().for_each(|l| *l = rounded(l));
             }
         }
         shapes
@@ -214,6 +272,27 @@ mod tests {
 
     fn drawing(v: serde_json::Value) -> Drawing<u32> {
         serde_json::from_value::<Drawing<FrameRef>>(v).unwrap().resolve(&TimeResolver::new(&[], &[]), &[], "x").unwrap()
+    }
+
+    #[test]
+    fn rounding_keeps_corners_and_ends() {
+        let l = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.8, 1.9]];
+        let r = rounded(&l);
+        assert!(r.len() > l.len() && r[0] == l[0] && r[r.len() - 1] == l[3]);
+        assert!(r.contains(&l[1]) && !r.contains(&l[2]));
+    }
+
+    #[test]
+    fn the_anime_hand_shades_one_side_and_thins_loose_lines() {
+        let of = |hand: &str| drawing_meshes(&drawing(serde_json::json!({"show": "corazon", "height": 2.0, "hand": hand})), "x").unwrap().remove(0);
+        let (wax, ink, clean) = (of("crayon"), of("anime"), of("clean"));
+        assert!(clean.iter().all(|p| p.mat.live[2][3] == 2.0 && p.mat.wetness == 0.0));
+        let dusk = |p: &[MeshPiece]| p[0].mesh.vertices.iter().map(|v| v.uv[1]).fold(0.0, f32::max);
+        assert!(dusk(&wax) == 0.0 && dusk(&ink) > 0.7);
+        assert!(ink.iter().all(|p| p.mat.live[2][3] == 1.0) && wax.iter().all(|p| p.mat.live[2][3] == 0.0));
+        // The last ribbon is the glint, a loose line.
+        let start = |p: &[MeshPiece]| { let v = &p[p.len() - 1].mesh.vertices; Vec3::from(v[0].pos).distance(v[3].pos.into()) };
+        assert!(start(&ink) < start(&wax) * 0.4);
     }
 
     #[test]

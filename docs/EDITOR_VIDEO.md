@@ -1,5 +1,7 @@
 # xrust3d — Editor de Video NLE por GPU (`xrust3d-edit`)
 
+Para un máster de vídeo RGB sin pérdida, usa `xrust3d edit render edit.json --limpio --encoder lossless --out master.mp4`. Requiere FFmpeg con `libx264rgb`. Las escenas 3D administradas por el editor se vuelven a renderizar si la caché usa compresión con pérdida o cambia el WAV de un personaje. Los archivos externos aportados por el usuario se conservan. El audio sigue en AAC.
+
 `xrust3d` integra un motor completo de edición de video no lineal (**NLE**) acelerado por GPU (`wgpu`) + gráficos vectoriales (`resvg`) + mezcla de audio broadcast (`xrust3d-audio`, `-14.5 LUFS`) + codificación directa NVENC/x264 — **todo dentro del mismo binario Rust**, sin tocar nada del pipeline 3D y sin depender de Chromium ni archivos temporales de fotogramas.
 
 Puedes editar tus propios videos reales (tú hablando a cámara + B-roll + fotos + música + SFX + subtítulos dinámicos) e incluso **intercalar escenas 3D nativas de `xrust3d`** (`"kind": "scene3d"`) dentro de la misma línea de tiempo.
@@ -32,7 +34,9 @@ xrust3d edit auto `
   --out .\proyecto\edit.json
 ```
 
-Opciones de `--style`: `youtube` (16:9 dinámico con `clean_pro`), `shorts` (9:16 con `vivid_pop`, subtítulos karaoke en mayúsculas y barra de progreso) o `documentary` (`film_warm`, viñeta suave y grano cinematográfico).
+En el montaje automático, `--style` elige el ritmo y la composición. Puedes usar `youtube`, `shorts` o `documentary`. Los tres parten del color de origen, sin LUT, viñeta ni grano automáticos. Añade estos efectos en `color` cuando los necesites.
+
+En un montaje que ya tiene corrección de color, usa `xrust3d edit render edit.json --limpio --out revision.mp4` para omitir el color de los clips y del proyecto, incluidas las LUT. Se conservan las transiciones del montaje, los recortes, el diseño, los gráficos y el audio. La opción se hereda en las escenas 3D generadas y su caché. Los filtros ya grabados en un archivo de vídeo forman parte de sus píxeles.
 
 ### 3. Previsualizar en vivo, revisar storyboard y renderizar el MP4 final
 

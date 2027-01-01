@@ -7,6 +7,10 @@ pub enum VideoEncoder {
     Auto,
     Nvenc,
     X264,
+    Lossless,
+    Master10,
+    Alpha,
+    Graphics,
 }
 
 const NVENC: &[&str] = &[
@@ -28,6 +32,26 @@ impl VideoEncoder {
         match self {
             Self::Nvenc => Ok(NVENC),
             Self::X264 => Ok(X264),
+            Self::Master10 => Ok(&["-c:v","libx264","-preset","fast","-crf","0","-pix_fmt","yuv444p10le"]),
+            Self::Alpha | Self::Graphics => Ok(&["-c:v","qtrle","-pix_fmt","argb"]),
+            Self::Lossless => Ok(&[
+                "-c:v",
+                "libx264rgb",
+                "-preset",
+                "fast",
+                "-crf",
+                "0",
+                "-pix_fmt",
+                "rgb24",
+                "-colorspace",
+                "rgb",
+                "-color_range",
+                "pc",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "iec61966-2-1",
+            ]),
             Self::Auto => bail!("Elige nvenc o x264 para la prueba individual"),
         }
     }
@@ -48,7 +72,11 @@ impl VideoEncoder {
                 "-f",
                 "rawvideo",
                 "-pix_fmt",
-                "yuv420p",
+                if self == Self::Lossless {
+                    "rgb24"
+                } else {
+                    "yuv420p"
+                },
                 "-s",
                 &format!("{w}x{h}"),
                 "-framerate",
@@ -68,7 +96,13 @@ impl VideoEncoder {
         let mut stdin = proc.stdin.take().context("FFmpeg sin entrada")?;
         let write = (|| -> std::io::Result<()> {
             let mut size = u64::from(w) * u64::from(h);
-            for value in [16, 128] {
+            let planes: &[u8] = if self == Self::Lossless {
+                size *= 3;
+                &[0]
+            } else {
+                &[16, 128]
+            };
+            for &value in planes {
                 let bytes = [value; 16384];
                 let mut left = size;
                 while left > 0 {
@@ -108,6 +142,27 @@ impl VideoEncoder {
 
     pub(crate) fn configure(self, cmd: &mut Command, w: u32, h: u32, fps: u32) -> Result<()> {
         let selected = self.resolve(|enc| enc.probe(w, h, fps))?;
+        // Set frame metadata as well as encoder options. Some FFmpeg builds prefer
+        // the frame tags and otherwise emit unspecified transfer and primaries.
+        if selected == Self::Master10 {
+            cmd.args(["-vf", "scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv444p10le,setparams=range=limited:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709",
+                "-colorspace","bt709","-color_trc","iec61966-2-1","-color_primaries","bt709"]);
+        } else if matches!(selected, Self::Alpha | Self::Graphics) {
+            cmd.args(["-f", "mov"]);
+        } else if selected == Self::Lossless {
+            cmd.args(["-vf", "format=rgb24,setparams=range=full:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=gbr"]);
+        } else {
+            cmd.args([
+                "-vf",
+                "scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+                "-colorspace",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+            ]);
+        }
         cmd.args(selected.args()?);
         Ok(())
     }
@@ -130,7 +185,7 @@ mod tests {
             X264
         );
         assert!(Auto.resolve(|_| bail!("sin FFmpeg")).is_err());
-        for fixed in [Nvenc, X264] {
+        for fixed in [Nvenc, X264, Lossless] {
             assert_eq!(
                 fixed
                     .resolve(|_| panic!("explicit selection must skip probing"))

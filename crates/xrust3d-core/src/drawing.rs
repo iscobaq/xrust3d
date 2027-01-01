@@ -7,6 +7,25 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// Hand that draws it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hand {
+    /// Omitted hand follows the plan's finish.
+    #[default]
+    Auto,
+    /// Constant strokes, original fill, no procedural texture.
+    Clean,
+    /// Wax over paper: grain, hatching and a line that trembles.
+    Crayon,
+    /// Brush line that swells and thins, flat colour and one hard shadow. Still.
+    Anime,
+}
+
+fn automatic(h: &Hand) -> bool {
+    *h == Hand::Auto
+}
+
 /// A drawing, a cartoon of several drawings or handwriting.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, bound(deserialize = "F: Deserialize<'de>"))]
@@ -29,6 +48,8 @@ pub struct Drawing<F> {
     /// Metres from top to bottom; of one line when it is text.
     #[serde(default = "one")]
     pub height: f64,
+    #[serde(default, skip_serializing_if = "automatic")]
+    pub hand: Hand,
     /// Colour of whatever the drawing leaves to you (`currentColor`) and of the text.
     #[serde(default = "color")]
     pub color: String,
@@ -142,6 +163,7 @@ impl Drawing<FrameRef> {
             every: self.every,
             text: self.text.clone(),
             height: self.height,
+            hand: self.hand,
             color: self.color.clone(),
             reveal: resolve_track(r, &self.reveal)?,
             boil: self.boil,
@@ -183,6 +205,10 @@ pub enum Look {
     Tinta,
     /// Glowing outlines in the dark.
     Neon,
+    /// Neutral black and white, using linear luminance.
+    Plata,
+    /// A two-tone print in blue and amber.
+    Duotono,
 }
 
 /// How the look comes in while its `amount` grows.

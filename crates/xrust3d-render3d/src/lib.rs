@@ -1,7 +1,11 @@
+mod accents;
 mod acting;
+pub mod alive;
+mod speech;
 pub mod academy_textures;
 pub mod academy_world;
 pub mod anim;
+mod bounce;
 mod batch;
 pub mod cast;
 pub mod continuity;
@@ -23,9 +27,12 @@ pub mod label;
 pub mod live;
 pub mod isco;
 pub mod star_village;
+pub mod surroundings;
 pub mod ugc_hair;
 mod unido;
 pub mod vecino;
+mod wardrobe;
+pub mod vfx;
 pub mod weather;
 pub mod worlds;
 
@@ -40,7 +47,7 @@ use glam::{Mat4, Vec3};
 use batch::{Batch, DrawList, Frustum, Instances, Still};
 use objects::SceneMotion;
 use shade::{Lamp, ShadowView, Target, WideUniform};
-use physics::{eval_pendulum_sway, solve_actor_secondary_physics, SecondaryPose, StageWind};
+use physics::{eval_pendulum_sway, SecondaryTrack, SecondaryPose, StageWind};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -51,7 +58,7 @@ use xrust3d_core::drawing::On;
 use xrust3d_core::plan::{ResolvedStageProp, Rig};
 use xrust3d_core::{AnchorTrackFile, CompiledTrack, SceneIr, StudioPaths, WordTiming};
 use xrust3d_render2d::{
-    apply_transition_fx_rgb24, encode_video_frames_from_callback, overlay_rgb_frame_in_place,
+    apply_transition_fx_rgb24, encode_video_frames_from_callback_depth, overlay_rgb_frame_in_place,
     GradeParams, OverlayRenderer, VideoEncoder,
 };
 use materials::{MaterialSpec, TextureCache};
@@ -84,6 +91,9 @@ struct CameraUniform {
     style: [f32; 4],
     air: [f32; 4],
     bank: [f32; 4],
+    rim_cfg: [f32; 4],
+    polish: [f32; 4],
+    cutaway: [f32; 4],
 }
 
 #[repr(C)]
@@ -116,6 +126,9 @@ struct DrawUniform {
     surface_fx: [f32; 4],
     pbr2: [f32; 4],
     look: [f32; 4],
+    /// Eyes of a face (`MaterialSpec::live`), or how the wind carries an object.
+    live: [[f32; 4]; 3],
+    mouth: [f32; 4],
 }
 
 #[repr(C)]
@@ -180,6 +193,46 @@ impl GpuMesh {
     }
 }
 
+/// One GPU allocation per animated primitive. Negative scale may reverse winding,
+/// so retain the previous index order and update it only when needed.
+struct DynamicMesh {
+    gpu: GpuMesh,
+    indices: Vec<u32>,
+}
+
+impl DynamicMesh {
+    fn upload(device: &wgpu::Device, queue: &wgpu::Queue, pool: &mut Vec<Self>, index: usize, p: MeshPiece) {
+        let v = bytemuck::cast_slice(&p.mesh.vertices);
+        let i = bytemuck::cast_slice(&p.mesh.indices);
+        if let Some(slot) = pool.get_mut(index).filter(|s| s.gpu.vbuf.size() >= v.len() as u64 && s.gpu.ibuf.size() >= i.len() as u64) {
+            queue.write_buffer(&slot.gpu.vbuf, 0, v);
+            if slot.indices != p.mesh.indices {
+                queue.write_buffer(&slot.gpu.ibuf, 0, i);
+                slot.indices = p.mesh.indices;
+            }
+            slot.gpu.index_count = slot.indices.len() as u32;
+            slot.gpu.local_mat = p.local_mat;
+            slot.gpu.sphere = batch::sphere(&p.mesh.vertices);
+            slot.gpu.mat = p.mat;
+            return;
+        }
+        let make = |label, contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label), contents, usage: usage | wgpu::BufferUsages::COPY_DST,
+        });
+        let gpu = GpuMesh {
+            vbuf: make("skinned_vertices", v, wgpu::BufferUsages::VERTEX),
+            ibuf: make("skinned_indices", i, wgpu::BufferUsages::INDEX),
+            index_count: p.mesh.indices.len() as u32,
+            mat: p.mat,
+            local_mat: p.local_mat,
+            sphere: batch::sphere(&p.mesh.vertices),
+            lighter: Vec::new(),
+        };
+        let slot = Self { gpu, indices: p.mesh.indices };
+        if index == pool.len() { pool.push(slot); } else { pool[index] = slot; }
+    }
+}
+
 struct GpuChestStar {
     main: Vec<GpuMesh>,
     blue: Option<GpuMesh>,
@@ -201,6 +254,8 @@ struct GpuActor {
     timed_pieces: Vec<(BoneId, Option<[u32; 2]>, GpuMesh)>,
     chest_star: Option<GpuChestStar>,
     face_gpu: Option<GpuMesh>,
+    voice: speech::Voice,
+    secondary: Option<RefCell<SecondaryTrack>>,
     wrist_gpu: Option<(GpuMesh, Option<GpuMesh>)>,
     hand_props: Vec<(BoneId, Option<[u32; 2]>, Vec<GpuMesh>)>,
 }
@@ -208,9 +263,10 @@ struct GpuActor {
 struct GpuStageProp {
     spec_idx: usize,
     stage_idx: usize,
-    meshes: Vec<GpuMesh>,
+    meshes: std::sync::Arc<Vec<GpuMesh>>,
     /// Animated / skinned GLB clips evaluated smoothly per sub-frame.
     anim_glbs: Vec<(glb::Playback, Mat4)>,
+    dynamic: RefCell<Vec<DynamicMesh>>,
     /// Pieces of a `shatter` prop.
     chunks: Vec<Vec<GpuMesh>>,
     /// Colour, energy and centre of the light a glowing model casts.
@@ -306,11 +362,21 @@ impl DrawUniform {
                 mat.sketch,
                 if matches!(mat.surface, materials::surface::WAX_LINE | materials::surface::WAX_FILL) { mat.reveal } else { f32::from(u8::from(mat.cast)) },
             ],
+            live: mat.live,
+            mouth: mat.mouth,
         }
     }
 
     fn at(self, m: &Mat4) -> Self {
         Self { model: m.to_cols_array_2d(), normal_mat: m.inverse().transpose().to_cols_array_2d(), ..self }
+    }
+
+    /// Something the wind carries; heights are in the world.
+    fn swayed(mut self, [x, y, foot, slope, flutter, phase]: &[f32; 6]) -> Self {
+        self.live[0] = [*x, *y, *foot, *slope];
+        self.live[1][0] = *flutter;
+        self.live[1][1] = *phase;
+        self
     }
 
     /// A sheet that gives way: the numbers travel in the corner of the normal matrix nobody reads.
@@ -327,6 +393,7 @@ struct DrawCmd<'a> {
     mats: Vec<Mat4>,
     /// How each copy bends, if it can.
     bends: Vec<[f32; 5]>,
+    sways: Vec<[f32; 6]>,
     /// Copies that never move, instead of `mats`.
     still: Option<&'a Still>,
     mat_override: Option<MaterialSpec>,
@@ -338,7 +405,7 @@ struct DrawCmd<'a> {
 
 impl<'a> DrawCmd<'a> {
     fn one(mesh: &'a GpuMesh, mat: Mat4, mat_override: Option<MaterialSpec>) -> Self {
-        Self { mesh, mats: vec![mat], bends: Vec::new(), still: None, mat_override, owner: None, crowd: false }
+        Self { mesh, mats: vec![mat], bends: Vec::new(), sways: Vec::new(), still: None, mat_override, owner: None, crowd: false }
     }
 
     fn mat(&self) -> &MaterialSpec {
@@ -434,7 +501,17 @@ fn frame_bind_group(
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("frame_bg"), layout, entries: &entries })
 }
 
+// Preview, live playback and export must honor the same plan, even without CLI overrides.
+fn scene_grade(ir: &SceneIr, track: Option<&CompiledTrack>) -> GradeParams {
+    use xrust3d_core::plan::Finish;
+    match ir.finish {
+        Finish::Original | Finish::Master | Finish::Isco => GradeParams::default(),
+        _ => track.map(|t| GradeParams::from_spec(&t.grade)).unwrap_or_default(),
+    }
+}
+
 pub struct Render3dEngine {
+    output: VideoEncoder,
     device: wgpu::Device,
     queue: wgpu::Queue,
     width: u32,
@@ -470,6 +547,7 @@ pub struct Render3dEngine {
     frame_bgl: wgpu::BindGroupLayout,
     shadow_sampler: wgpu::Sampler,
     instances: RefCell<Instances>,
+    flame_vertices: RefCell<Option<wgpu::Buffer>>,
     /// `XRUST3D_DATOS=1`: print what every frame draws.
     stats: bool,
     /// Uniforms of every shadow view of a sub-frame, one per slot.
@@ -534,6 +612,7 @@ pub struct Render3dEngine {
     post_bg_taa_b: wgpu::BindGroup,
     post_bg_dof_a: wgpu::BindGroup,
     post_bg_dof_b: wgpu::BindGroup,
+    post_bg_dof_clean: wgpu::BindGroup,
     post_bg_extract: wgpu::BindGroup,
     post_bg_blur_h: wgpu::BindGroup,
     post_bg_blur_v: wgpu::BindGroup,
@@ -542,11 +621,16 @@ pub struct Render3dEngine {
     post_bg_q_blur_v: wgpu::BindGroup,
     post_bg_bloom_add: wgpu::BindGroup,
     post_bg_tone: wgpu::BindGroup,
+    post_bg_clean: wgpu::BindGroup,
+    post_bg_clean_a: wgpu::BindGroup,
+    post_bg_clean_b: wgpu::BindGroup,
+    post_bg_clean_dof: wgpu::BindGroup,
 
     // TAA Temporal Reprojection State (auto-resets on shot cuts & board jumps!)
     /// Render only these authored frames (first, one past the last) when making a video.
     pub only: Option<[u32; 2]>,
     taa_prev_vp: Cell<Mat4>,
+    taa_prev_scene: Cell<u64>,
     taa_prev_shot: Cell<u32>,
     taa_prev_center: Cell<f32>,
     taa_step: Cell<u32>,
@@ -554,6 +638,8 @@ pub struct Render3dEngine {
     taa_initialized: Cell<bool>,
 
     textures: TextureCache,
+    /// Where the eyes are on each face already loaded.
+    eyes: HashMap<String, alive::Eyes>,
     rig_heads: HashMap<String, RigHeadMeshes>,
     weather_rain_mesh: GpuMesh,
     weather_snow_mesh: GpuMesh,
@@ -564,12 +650,12 @@ pub struct Render3dEngine {
 impl Render3dEngine {
     /// Engine for final videos: always the same compiler, so that a re-render matches.
     pub fn new(paths: &StudioPaths, width: u32, height: u32) -> Result<Self> {
-        Self::with_compiler(paths, width, height, false)
+        Self::with_compiler(paths, width, height, false, VideoEncoder::Auto)
     }
 
     /// Engine for previews: starts several seconds sooner. Pictures differ by rounding only.
     pub fn quick(paths: &StudioPaths, width: u32, height: u32) -> Result<Self> {
-        Self::with_compiler(paths, width, height, true)
+        Self::with_compiler(paths, width, height, true, VideoEncoder::Auto)
     }
 
     fn select_adapter(quick: bool) -> Result<wgpu::Adapter> {
@@ -614,7 +700,12 @@ impl Render3dEngine {
         }))
     }
 
-    fn with_compiler(paths: &StudioPaths, width: u32, height: u32, quick: bool) -> Result<Self> {
+    pub fn with_compiler(paths: &StudioPaths, width: u32, height: u32, quick: bool, output: VideoEncoder) -> Result<Self> {
+        let (entry, format) = match output {
+            VideoEncoder::Master10 => ("fs_master", wgpu::TextureFormat::Rgb10a2Unorm),
+            VideoEncoder::Alpha => ("fs_alpha", wgpu::TextureFormat::Rgba8UnormSrgb),
+            _ => ("fs_tonemap", wgpu::TextureFormat::Rgba8UnormSrgb),
+        };
         let adapter = Self::select_adapter(quick)?;
         let info = adapter.get_info();
         let adapter_name = format!("{} ({:?})", info.name, info.backend);
@@ -1283,7 +1374,7 @@ impl Render3dEngine {
             let dof_pipeline = s.spawn(|| make_post("dof", "fs_dof", wgpu::TextureFormat::Rgba16Float));
             let bloom_extract_pipeline = s.spawn(|| make_post("bloom_extract", "fs_bloom_extract", wgpu::TextureFormat::Rgba16Float));
             let bloom_blur_pipeline = s.spawn(|| make_post("bloom_blur", "fs_bloom_blur", wgpu::TextureFormat::Rgba16Float));
-            let tonemap_pipeline = s.spawn(|| make_post("tonemap", "fs_tonemap", wgpu::TextureFormat::Rgba8UnormSrgb));
+            let tonemap_pipeline = s.spawn(|| make_post("tonemap", entry, format));
             [shadow_pipeline, lamp_shadow_pipeline, alpha_shadow_pipeline, sky_pipeline, opaque_pipeline, decal_pipeline, transparent_pipeline, flame_pipeline, accum_pipeline, ssgi_contact_pipeline, bilateral_gi_pipeline, volumetric_pipeline, lighting_composite_pipeline, taa_pipeline, dof_pipeline, bloom_extract_pipeline, bloom_blur_pipeline, tonemap_pipeline].map(|p| p.join().expect("pipeline"))
         });
 
@@ -1412,7 +1503,7 @@ impl Render3dEngine {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
@@ -1545,6 +1636,7 @@ impl Render3dEngine {
         let post_bg_taa_b = mk_post_bg4(&hdr_lit_view, &taa_a_view, &hdr_lit_view, &hdr_lit_view, &post_buf_full_inv);
         let post_bg_dof_a = mk_post_bg4(&taa_a_view, &taa_a_view, &taa_a_view, &taa_a_view, &post_buf_dof);
         let post_bg_dof_b = mk_post_bg4(&taa_b_view, &taa_b_view, &taa_b_view, &taa_b_view, &post_buf_dof);
+        let post_bg_dof_clean = mk_post_bg4(&hdr_lit_view, &hdr_lit_view, &hdr_lit_view, &hdr_lit_view, &post_buf_dof);
         let post_bg_extract = mk_post_bg4(&hdr_dof_view, &hdr_dof_view, &hdr_dof_view, &hdr_dof_view, &post_buf_extract);
         let post_bg_blur_h = mk_post_bg4(&bloom_a_view, &bloom_a_view, &bloom_a_view, &bloom_a_view, &post_buf_blur_h);
         let post_bg_blur_v = mk_post_bg4(&bloom_b_view, &bloom_b_view, &bloom_b_view, &bloom_b_view, &post_buf_blur_v);
@@ -1552,6 +1644,14 @@ impl Render3dEngine {
         let post_bg_q_blur_h = mk_post_bg4(&bloom_qa_view, &bloom_qa_view, &bloom_qa_view, &bloom_qa_view, &post_buf_q_blur_h);
         let post_bg_q_blur_v = mk_post_bg4(&bloom_qb_view, &bloom_qb_view, &bloom_qb_view, &bloom_qb_view, &post_buf_q_blur_v);
         let post_bg_bloom_add = mk_post_bg4(&bloom_qa_view, &bloom_qa_view, &bloom_qa_view, &bloom_qa_view, &post_buf_bloom_add);
+        // A clean finish never binds a bloom texture left over from an earlier shot.
+        let clean_bg = |color: &wgpu::TextureView| {
+            mk_post_bg4(color, color, &gbuf_center_view, &hdr_accum_view, &post_buf_tone)
+        };
+        let post_bg_clean = clean_bg(&hdr_lit_view);
+        let post_bg_clean_a = clean_bg(&taa_a_view);
+        let post_bg_clean_b = clean_bg(&taa_b_view);
+        let post_bg_clean_dof = clean_bg(&hdr_dof_view);
         let post_bg_tone = mk_post_bg4(&hdr_dof_view, &bloom_a_view, &gbuf_center_view, &hdr_accum_view, &post_buf_tone);
 
         let textures = TextureCache::new(&device, &queue, tex_bgl);
@@ -1602,6 +1702,7 @@ impl Render3dEngine {
         .expect("spark mesh");
 
         Ok(Self {
+            output,
             device,
             queue,
             width,
@@ -1635,6 +1736,7 @@ impl Render3dEngine {
             shadow_sampler,
             stats: std::env::var_os("XRUST3D_DATOS").is_some(),
             instances,
+            flame_vertices: RefCell::new(None),
             shadow_view_buf,
             wide_buf,
             wide: None,
@@ -1693,6 +1795,7 @@ impl Render3dEngine {
             post_bg_taa_b,
             post_bg_dof_a,
             post_bg_dof_b,
+            post_bg_dof_clean,
             post_bg_extract,
             post_bg_blur_h,
             post_bg_blur_v,
@@ -1701,14 +1804,20 @@ impl Render3dEngine {
             post_bg_q_blur_v,
             post_bg_bloom_add,
             post_bg_tone,
+            post_bg_clean,
+            post_bg_clean_a,
+            post_bg_clean_b,
+            post_bg_clean_dof,
             only: None,
             taa_prev_vp: Cell::new(Mat4::IDENTITY),
+            taa_prev_scene: Cell::new(u64::MAX),
             taa_prev_shot: Cell::new(u32::MAX),
             taa_prev_center: Cell::new(-1.0e9),
             taa_step: Cell::new(0),
             taa_parity: Cell::new(false),
             taa_initialized: Cell::new(false),
             textures,
+            eyes: HashMap::new(),
             rig_heads,
             weather_rain_mesh,
             weather_snow_mesh,
@@ -1726,11 +1835,43 @@ impl Render3dEngine {
         let ropa2d_dir = self.paths.work.join("ropa2d");
         let faces_dir = assets_dir.join("faces");
         let mut needed_textures: Vec<(String, PathBuf, bool)> = Vec::new();
-        for img in glb::load(&ir.models, &self.paths.root)? {
+        let mut wardrobe_textures: Vec<wardrobe::BuiltTexture> = Vec::new();
+        let mut wardrobe_tex_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let active = |set: &str| self.only.is_none_or(|[first,last]| ir.shots.iter()
+            .any(|sh| sh.set == set && sh.start < last && first < sh.end));
+        // Animation and physics still use the full cast from the IR. Only upload
+        // actors whose visibility overlaps a requested shot in their set.
+        let in_shot = |a: &xrust3d_core::plan::ResolvedActor| self.only.is_none_or(|[first, last]| {
+            let [lo, hi] = a.window.unwrap_or([0, ir.end]);
+            ir.shots.iter().any(|sh| sh.set == a.set && first.max(lo).max(sh.start) < last.min(hi).min(sh.end))
+        });
+        let mut needed = std::collections::HashSet::new();
+        for st in ir.stages.iter().filter(|s|active(&s.name)) {
+            for c in &st.components { needed.insert(c.as_str()); }
+        }
+        let mut outfits = std::collections::HashMap::new();
+        for (i,a) in ir.actors.iter().enumerate().filter(|(_,a)|in_shot(a)) {
+            if let Some(outfit) = wardrobe::Wardrobe::read(a, &self.paths.root, &ir.models)? {
+                outfits.insert(i, outfit);
+            }
+            needed.insert(&a.kind);
+            for p in &a.props { needed.insert(&p.model); }
+        }
+        for p in &ir.stage_props { if active(&p.set) { needed.insert(&p.kind); } }
+        let worn: std::collections::HashSet<_> = outfits.values().flat_map(|w|w.models()).collect();
+        let mut visible_models: xrust3d_core::motion::Models = ir.models.iter().filter(|(k,_)| self.only.is_none() || worn.contains(k.as_str()) ||
+            needed.contains(format!("model:{k}").as_str())).map(|(k,v)|(k.clone(),v.clone())).collect();
+        for w in outfits.values() {
+            visible_models.extend(w.direct_glbs());
+        }
+        let keep = self.textures.bind_groups.keys().filter(|key|key.starts_with("acad_")).cloned().collect();
+        self.textures.retain_procedural(&keep);
+        self.eyes.retain(|key,_|keep.contains(key));
+        for img in glb::load(&visible_models, &self.paths.root, matches!(ir.finish, xrust3d_core::plan::Finish::Original | xrust3d_core::plan::Finish::Master))? {
             self.textures.upload_rgba_typed(&self.device, &self.queue, &img.key, img.size[0], img.size[1], &img.rgba, true, img.srgb);
         }
 
-        for p in ir.models.values().flatten().filter(|p| p.shape == xrust3d_core::motion::PartShape::Sheet) {
+        for p in visible_models.values().flatten().filter(|p| p.shape == xrust3d_core::motion::PartShape::Sheet) {
             let Some(file) = &p.file else { continue };
             let (key, path) = (models::print_key(p), self.paths.root.join(file));
             if file.to_lowercase().ends_with(".png") {
@@ -1746,10 +1887,12 @@ impl Render3dEngine {
 
         let mut stage_map = HashMap::new();
         let mut stages = Vec::with_capacity(ir.stages.len());
-        for (idx, st) in ir.stages.iter().enumerate() {
+        for st in &ir.stages {
+            if !active(&st.name) { continue; }
+            let idx = stages.len();
             stage_map.insert(st.name.clone(), idx);
             let origin = Vec3::new(st.origin[0] as f32, st.origin[1] as f32, st.origin[2] as f32);
-            let built: BuiltStage = build_stage(
+            let mut built: BuiltStage = build_stage(
                 &st.name,
                 origin,
                 &st.components,
@@ -1759,9 +1902,14 @@ impl Render3dEngine {
                 &mut needed_textures,
                 &ir.models,
             )?;
+            if ir.bake {
+                let samples=bounce::bake(&built.static_pieces,&built.lighting,origin);
+                built.lighting.lights.extend(samples);
+            }
             let static_meshes: Vec<GpuMesh> = built
                 .static_pieces
                 .iter()
+                .filter(|_| self.output != VideoEncoder::Alpha)
                 .filter_map(|p| {
                     self.textures.ensure_material(&self.device, &p.mat);
                     GpuMesh::from_piece(&self.device, p)
@@ -1801,9 +1949,13 @@ impl Render3dEngine {
 
         let mut actors = Vec::with_capacity(ir.actors.len());
         for (spec_idx, a) in ir.actors.iter().enumerate() {
+            if !in_shot(a) { continue; }
             let stage_idx = *stage_map.get(&a.set).ok_or_else(|| anyhow::anyhow!("Set desconocido {}", a.set))?;
             let origin = stages[stage_idx].origin;
-            let built = build_actor(a, origin, &self.rig_heads, &ropa2d_dir, &faces_dir, &mut needed_textures, &ir.models);
+            let mut built = build_actor(a, origin, &self.rig_heads, &ropa2d_dir, &faces_dir, &mut needed_textures, &ir.models);
+            if let Some(outfit) = outfits.get(&spec_idx) {
+                outfit.dress(a, &mut built, &self.paths.root, &ir.models, &mut wardrobe_textures, &mut wardrobe_tex_keys)?;
+            }
             let pieces: Vec<(BoneId, GpuMesh)> = built
                 .pieces
                 .iter()
@@ -1852,6 +2004,8 @@ impl Render3dEngine {
                 base_scale: cs.base_scale,
             });
 
+            let a_needs_springs = pieces.iter().any(|(bone,_)| matches!(bone, BoneId::HairSec | BoneId::ScarfSec))
+                || timed_pieces.iter().any(|(bone,_,_)| matches!(bone, BoneId::HairSec | BoneId::ScarfSec));
             actors.push(GpuActor {
                 spec_idx,
                 stage_idx,
@@ -1861,20 +2015,49 @@ impl Render3dEngine {
                 timed_pieces,
                 chest_star,
                 face_gpu,
+                voice: speech::Voice::load(a.speech.as_ref(), &self.paths.root)?,
+                secondary: (ir.secondary_physics && a_needs_springs).then(RefCell::default),
                 wrist_gpu,
                 hand_props,
             });
         }
 
-        let prop_pieces = ir
-            .stage_props
-            .iter()
-            .map(|sp| build_stage_prop_meshes(sp, &ir.models))
-            .collect::<Result<Vec<_>>>()?;
-        let motion = SceneMotion::new(ir, &prop_pieces)?;
+        // A prop instance owns its transform, animation and material overrides.
+        // Share unmodified model geometry, including GLBs, across all shots.
+        use std::sync::Arc;
+        let mut cpu_models:HashMap<&str,Arc<Vec<MeshPiece>>>=HashMap::new();
+        let mut gpu_models:HashMap<(&str,bool),Arc<Vec<GpuMesh>>>=HashMap::new();
+        let reusable=|p:&ResolvedStageProp|p.kind.starts_with("model:") && !p.opts.contains_key("ripple");
+        let mut prop_pieces=Vec::with_capacity(ir.stage_props.len());
+        let mut saved=0u64;
+        let mut reused=0u32;
+        for prop in &ir.stage_props {
+            if !active(&prop.set){prop_pieces.push(Arc::new(Vec::new()));continue;}
+            if reusable(prop){
+                if let Some(pieces)=cpu_models.get(prop.kind.as_str()){
+                    prop_pieces.push(pieces.clone());
+                    continue;
+                }
+            }
+            let mut pieces=build_stage_prop_meshes(prop,&ir.models)?;
+            if let Some(event)=prop.opts.get("ripple") {
+                let [x,y,at,strength]:[f32;4]=serde_json::from_value(event.clone())
+                    .with_context(||format!("{} necesita ripple [x,y,fotograma,intensidad]",prop.name))?;
+                let base=stages[stage_map[&prop.set]].origin;
+                for piece in pieces.iter_mut().filter(|p|p.mat.surface==materials::surface::WATER){
+                    piece.mat.mouth=[x+base.x,y+base.y,at/ir.fps as f32,strength.clamp(0.0,2.0)];
+                }
+            }
+            let pieces=Arc::new(pieces);
+            if reusable(prop){cpu_models.insert(&prop.kind,pieces.clone());}
+            prop_pieces.push(pieces);
+        }
+        let refs=prop_pieces.iter().map(|p|p.as_slice()).collect::<Vec<_>>();
+        let motion = SceneMotion::from_slices(ir,&refs)?;
         let mut still_draws: Vec<DrawUniform> = Vec::new();
         let mut stage_props = Vec::with_capacity(ir.stage_props.len());
         for (spec_idx, sp) in ir.stage_props.iter().enumerate() {
+            if !active(&sp.set) { continue; }
             let stage_idx = *stage_map.get(&sp.set).ok_or_else(|| anyhow::anyhow!("Set desconocido {}", sp.set))?;
             let anim_glbs = sp
                 .kind
@@ -1882,7 +2065,7 @@ impl Render3dEngine {
                 .and_then(|m| ir.models.get(m))
                 .map(|parts| models::animated_glb_parts(parts)).transpose()?
                 .unwrap_or_default();
-            for p in &prop_pieces[spec_idx] {
+            for p in prop_pieces[spec_idx].iter() {
                 self.textures.ensure_material(&self.device, &p.mat);
             }
             if let Some(m) = &motion.props[spec_idx] {
@@ -1896,10 +2079,17 @@ impl Render3dEngine {
                 pcs.iter().filter_map(|p| GpuMesh::from_piece(&self.device, p)).collect()
             };
             let crowd = is_crowd(ir, sp);
-            let meshes = if crowd {
-                prop_pieces[spec_idx].iter().filter_map(|p| GpuMesh::for_crowd(&self.device, p)).collect()
-            } else {
-                upload(&prop_pieces[spec_idx])
+            let key=(sp.kind.as_str(),crowd);
+            let meshes=if let Some(existing)=gpu_models.get(&key).filter(|_|reusable(sp)){
+                saved+=existing.iter().map(|m|m.vbuf.size()+m.ibuf.size()).sum::<u64>();
+                reused+=1;
+                existing.clone()
+            }else{
+                let uploaded=Arc::new(if crowd {
+                    prop_pieces[spec_idx].iter().filter_map(|p|GpuMesh::for_crowd(&self.device,p)).collect()
+                }else{upload(&prop_pieces[spec_idx])});
+                if reusable(sp){gpu_models.insert(key,uploaded.clone());}
+                uploaded
             };
             let chunks = motion.props[spec_idx].as_ref().map_or(Vec::new(), |m| m.chunks.iter().map(|c| upload(c)).collect());
             let glow = model_glow(ir, sp);
@@ -1909,26 +2099,54 @@ impl Render3dEngine {
                 let ready = meshes.iter().map(|gm| Still::new(gm, &placed, &mut still_draws)).collect();
                 (placed, ready)
             });
-            stage_props.push(GpuStageProp { spec_idx, stage_idx, meshes, anim_glbs, chunks, glow, still });
+            stage_props.push(GpuStageProp { spec_idx, stage_idx, meshes, anim_glbs, dynamic: RefCell::default(), chunks, glow, still });
+        }
+
+        drop(cpu_models);
+        drop(prop_pieces);
+        if self.stats || std::env::var_os("XRUST3D_DATOS").is_some(){
+            eprintln!("[geometría] {reused} instancias compartidas, {:.2} MiB de buffers duplicados evitados",saved as f64/1048576.0);
         }
 
         // Upload every required PNG or procedural SVG texture (`acad_tex:*` / `acad_face:*` / `acad_hair:*`) to GPU once!
+        let generated = |key: &str| key.starts_with("acad_tex:") || key.starts_with("acad_face:") || key.starts_with("acad_hair:");
+        let active_keys: std::collections::HashSet<_> = needed_textures.iter().map(|(k,_,_)|k.clone()).collect();
+        let mut unique = std::collections::HashSet::new();
+        let jobs: Vec<_> = needed_textures.iter().filter(|(key,_,_)|
+            generated(key) && !self.textures.bind_groups.contains_key(key) && unique.insert(key.clone())
+        ).collect();
         let mut proc_svg: Option<OverlayRenderer> = None;
-        for (key, path, repeat) in needed_textures {
-            if key.starts_with("acad_tex:") || key.starts_with("acad_face:") || key.starts_with("acad_hair:") {
-                if !self.textures.bind_groups.contains_key(&key) {
-                    if proc_svg.is_none() {
-                        proc_svg = Some(OverlayRenderer::new()?);
-                    }
-                    if let Some((tw, th, rgba)) =
-                        academy_textures::try_generate_academy_texture(&key, proc_svg.as_ref().unwrap())?
-                    {
-                        self.textures
-                            .upload_rgba_if_missing(&self.device, &self.queue, &key, tw, th, &rgba, repeat);
+        if !jobs.is_empty() {
+            use rayon::prelude::*;
+            let renderer = OverlayRenderer::new()?;
+            // Bound the staging memory. Generate independent drawings in parallel,
+            // then upload in plan order on the original device and queue.
+            for chunk in jobs.chunks(8) {
+                let ready = chunk.par_iter().map(|(key,_,_)|
+                    academy_textures::try_generate_academy_texture(key, &renderer)
+                ).collect::<Result<Vec<_>>>()?;
+                for ((key,_,repeat), image) in chunk.iter().zip(ready) {
+                    if let Some((tw, th, rgba)) = image {
+                        if key.starts_with("acad_face:") {
+                            self.eyes.insert(key.clone(), alive::find_eyes(&rgba, tw as usize, th as usize));
+                        }
+                        self.textures.upload_rgba_if_missing(&self.device, &self.queue, key, tw, th, &rgba, *repeat);
                     }
                 }
-            } else if path.is_file() {
-                self.textures.load_if_missing(&self.device, &self.queue, &key, &path, repeat)?;
+            }
+            proc_svg = Some(renderer);
+        }
+        for (key, path, repeat) in needed_textures {
+            if generated(&key) { continue; }
+            if path.is_file() {
+                if (key.starts_with("bface:") || key.starts_with("aface:")) && !self.eyes.contains_key(&key) {
+                    let img = image::open(&path)?.to_rgba8();
+                    let (w,h) = img.dimensions();
+                    self.eyes.insert(key.clone(), alive::find_eyes(img.as_raw(), w as usize, h as usize));
+                    self.textures.upload_rgba_if_missing(&self.device,&self.queue,&key,w,h,img.as_raw(),repeat);
+                } else {
+                    self.textures.load_if_missing(&self.device, &self.queue, &key, &path, repeat)?;
+                }
             } else if key.starts_with("bface:") && !faces_dir.is_dir() && !self.textures.bind_groups.contains_key(&key) {
                 // Only without a faces folder: in a studio that has one, a name with no file means "no face".
                 if proc_svg.is_none() {
@@ -1936,10 +2154,17 @@ impl Render3dEngine {
                 }
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
                 let rgba = proc_svg.as_ref().unwrap().render_svg_to_rgba(&fabrica::face_svg(&name), 512, 512)?;
+                self.eyes.insert(key.clone(), alive::find_eyes(&rgba, 512, 512));
                 self.textures.upload_rgba_if_missing(&self.device, &self.queue, &key, 512, 512, &rgba, repeat);
             }
         }
 
+        for bt in wardrobe_textures {
+            self.textures.upload_rgba_if_missing(&self.device, &self.queue, &bt.key, bt.width, bt.height, &bt.rgba, false);
+        }
+
+        self.textures.release_unused_procedural(&active_keys);
+        self.eyes.retain(|key,_|active_keys.contains(key));
         let far = ir.lights.values().flatten().any(|(_, k)| k.shadow_reach.is_some_and(|r| r > 0.0));
         if self.wide.is_none() && (far || ir.stage_props.iter().any(|p| p.lamp.is_some())) {
             let maps = WideMaps::new(&self.device, SHADOW_RES, shade::LAMP_RES);
@@ -1999,7 +2224,7 @@ impl Render3dEngine {
         let st = &stages[st_idx];
 
         // Tight orthographic shadow frustum centered on active stage
-        let light_keys = ir.lights.get(&ir.stages[st_idx].name);
+        let light_keys = ir.lights.get(&shot.set);
         let (lighting, extra_exposure, storm, haze, cinema) = weather::light_at(&st.lighting, light_keys, sample_center);
         let shadow_center = st.origin + Vec3::new(0.0, 1.5, 1.5);
         let sun_dir = lighting.sun_dir.normalize_or_zero();
@@ -2009,11 +2234,28 @@ impl Render3dEngine {
         let light_view = Mat4::look_at_rh(light_eye, shadow_center, Vec3::Z);
         let light_proj = Mat4::orthographic_rh(-sh_half, sh_half, -sh_half, sh_half, 1.0, ease(56.0, 76.0));
         let mut light_view_proj = light_proj * light_view;
-        let (reach, lamp_level) = weather::large_set(light_keys, sample_center); let mut air = weather::air(light_keys, sample_center); air[3] = self.height as f32; let bank = weather::fog_bank(light_keys, sample_center);
+        let (reach, lamp_level) = weather::large_set(light_keys, sample_center);
+        let mut air = weather::air(light_keys, sample_center);
+        air[3] = self.height as f32;
+        let bank = weather::fog_bank(light_keys, sample_center);
+        let (rim_cfg, mut polish) = weather::polish(light_keys, sample_center);
+        if let Some(b) = shot.bg_blur {
+            polish[3] = (b as f32).clamp(0.0, 1.0);
+        }
+        let cutaway = shot.cutaway.map_or([0.0; 4], |c| {
+            let n = Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32).normalize_or_zero();
+            if n.length_squared() < 0.25 {
+                [0.0; 4]
+            } else {
+                [n.x, n.y, n.z, c[3] as f32 + n.dot(st.origin)]
+            }
+        });
 
         // Exposure multiplier: crisp sunlit anime daylight vs rich dramatic twilight contrast!
         let is_daylight = st.lighting.sky_color[2] > 0.62 && st.lighting.sun_energy >= 1.65;
-        let exp_bias = if is_daylight { 0.14 } else { 0.12 };
+        let cinematic = ir.finish == xrust3d_core::plan::Finish::Cinema;
+        let isco_light = ir.finish == xrust3d_core::plan::Finish::Isco;
+        let exp_bias = if !cinematic && !isco_light { 0.0 } else if is_daylight { 0.14 } else { 0.12 };
         let exp_mult = (2.0_f32).powf(ir.exposure as f32 + exp_bias + extra_exposure);
         let center_cam = eval_camera(shot, st.origin, sample_center, self.width, self.height);
         let focus_dist = (center_cam.target - center_cam.eye).length().clamp(1.6, 18.0);
@@ -2040,6 +2282,7 @@ impl Render3dEngine {
         let is_continuous = self.taa_initialized.get()
             && ir.taa
             && ir.sharp < 0.5
+            && self.taa_prev_scene.get() == scene.id
             && self.taa_prev_shot.get() == shot.start
             && dt_center > 0.0
             && dt_center <= sample_span * 1.35;
@@ -2065,7 +2308,7 @@ impl Render3dEngine {
             };
             stage_lights += 1;
         }
-        if ir.gi {
+        if ir.gi && !ir.bake {
             let base_n = stage_lights;
             for i in 0..base_n {
                 if stage_lights >= 26 {
@@ -2152,29 +2395,47 @@ impl Render3dEngine {
 
             // Evaluate animated/skinned GLB stage props at exact sub-frame time before building draw commands.
             let anim_t = sub_f / ir.fps.max(1) as f32;
-            let mut anim_prop_gpu: Vec<(usize, Vec<Mat4>, Vec<GpuMesh>)> = Vec::new();
+            let mut anim_prop_gpu = Vec::new();
             for sp in stage_props {
-                if sp.stage_idx != st_idx || sp.anim_glbs.is_empty() || !prop_visible(ir, sp, frame) {
+                if sp.stage_idx != st_idx || !prop_visible(ir, sp, frame) {
                     continue;
                 }
                 let spec = &ir.stage_props[sp.spec_idx];
-                let mats: Vec<Mat4> = if spec.is_procedural() {
-                    motion.instances(ir, sp.spec_idx, sub_f).into_iter().map(|p| Mat4::from_translation(st.origin) * p.mat).collect()
-                } else {
-                    let (loc, rot, sc) = eval_stage_prop_pose(spec, sub_f);
-                    vec![Mat4::from_translation(st.origin + loc) * trs_deg([0.0; 3], rot, [sc; 3])]
-                };
-                if mats.is_empty() { continue; }
-                // Instances share the local pose. Skin and upload once per prop and sample.
-                let mut gms = Vec::new();
-                for (clip, local_m) in &sp.anim_glbs {
-                    for p in clip.eval(sub_f, ir.fps, *local_m) {
-                        if let Some(gm) = GpuMesh::from_piece(&self.device, &p) {
-                            gms.push(gm);
+                if !sp.anim_glbs.is_empty() {
+                    let mats: Vec<Mat4> = if spec.is_procedural() {
+                        motion.instances(ir, sp.spec_idx, sub_f).into_iter().map(|p| Mat4::from_translation(st.origin) * p.mat).collect()
+                    } else {
+                        let (loc, rot, sc) = eval_stage_prop_pose(spec, sub_f);
+                        vec![Mat4::from_translation(st.origin + loc) * trs_deg([0.0; 3], rot, [sc; 3])]
+                    };
+                    if mats.is_empty() { continue; }
+                    // Instances share the local pose. Skin and upload once per prop and sample.
+                    let mut gms = sp.dynamic.borrow_mut();
+                    let mut used = 0;
+                    for (clip, local_m) in &sp.anim_glbs {
+                        for p in clip.eval(sub_f, ir.fps, *local_m) {
+                            if p.mesh.vertices.is_empty() || p.mesh.indices.is_empty() { continue; }
+                            DynamicMesh::upload(&self.device, &self.queue, &mut gms, used, p);
+                            used += 1;
                         }
                     }
+                    drop(gms);
+                    anim_prop_gpu.push((sp.spec_idx, mats, sp.dynamic.borrow(), used));
+                } else if spec.is_vfx() {
+                    let pieces = vfx::eval(ir, spec, &st.components, st.origin, f_min, sub_f, cam.eye);
+                    if pieces.is_empty() { continue; }
+                    let mut gms = sp.dynamic.borrow_mut();
+                    let mut used = 0;
+                    for p in pieces {
+                        if p.mesh.vertices.is_empty() || p.mesh.indices.is_empty() { continue; }
+                        DynamicMesh::upload(&self.device, &self.queue, &mut gms, used, p);
+                        used += 1;
+                    }
+                    drop(gms);
+                    if used > 0 {
+                        anim_prop_gpu.push((sp.spec_idx, vec![Mat4::from_translation(st.origin)], sp.dynamic.borrow(), used));
+                    }
                 }
-                anim_prop_gpu.push((sp.spec_idx, mats, gms));
             }
 
             let mut opaque_cmds: Vec<DrawCmd> = Vec::with_capacity(128);
@@ -2192,9 +2453,10 @@ impl Render3dEngine {
                 }
             }
 
-            for (spec_idx, mats, gms) in &anim_prop_gpu {
+            for (spec_idx, mats, gms, used) in &anim_prop_gpu {
                 let spec = &ir.stage_props[*spec_idx];
-                for gm in gms {
+                for slot in &gms[..*used] {
+                    let gm = &slot.gpu;
                     let mat_ov = weather::paint(spec, sub_f, &gm.mat);
                     let target = if mat_ov.as_ref().unwrap_or(&gm.mat).is_transparent {
                         &mut transparent_cmds
@@ -2252,7 +2514,7 @@ impl Render3dEngine {
                 if !prop_visible(ir, sp, frame) {
                     continue;
                 }
-                if !sp.anim_glbs.is_empty() {
+                if !sp.anim_glbs.is_empty() || spec.is_vfx() {
                     continue;
                 }
                 let placed = if sp.still.is_some() {
@@ -2288,7 +2550,7 @@ impl Render3dEngine {
                 }
                 if let Some((_, ready)) = &sp.still {
                     for (gm, s) in sp.meshes.iter().zip(ready) {
-                        let cmd = DrawCmd { mesh: gm, mats: Vec::new(), bends: Vec::new(), still: Some(s), mat_override: None, owner: Some(sp.spec_idx), crowd: true };
+                        let cmd = DrawCmd { mesh: gm, mats: Vec::new(), bends: Vec::new(), sways: Vec::new(), still: Some(s), mat_override: None, owner: Some(sp.spec_idx), crowd: true };
                         if gm.mat.is_transparent {
                             transparent_cmds.push(cmd);
                         } else {
@@ -2300,11 +2562,12 @@ impl Render3dEngine {
                 let whole = !placed.is_empty() && placed.iter().all(|p| p.chunk.is_none());
                 if whole {
                     let crowd = is_crowd(ir, spec);
-                    for gm in &sp.meshes {
+                    for gm in sp.meshes.iter() {
                         let mat_override = weather::paint(spec, sub_f, &gm.mat);
                         let mats = placed.iter().map(|p| at_origin * p.mat * gm.local_mat).collect();
                         let bends = placed.iter().filter_map(|p| p.bend).collect();
-                        let cmd = DrawCmd { mesh: gm, mats, bends, still: None, mat_override, owner: Some(sp.spec_idx), crowd };
+                        let sways = placed.iter().filter_map(|p| p.sway).map(|mut s| { s[2] += st.origin.z; s }).collect();
+                        let cmd = DrawCmd { mesh: gm, mats, bends, sways, still: None, mat_override, owner: Some(sp.spec_idx), crowd };
                         if cmd.mat().is_transparent {
                             transparent_cmds.push(cmd);
                         } else {
@@ -2314,7 +2577,7 @@ impl Render3dEngine {
                 }
                 for p in placed.iter().filter(|_| !whole) {
                     let world = at_origin * p.mat;
-                    for gm in p.chunk.map_or(&sp.meshes, |c| &sp.chunks[c]) {
+                    for gm in p.chunk.map_or(sp.meshes.as_ref(), |c| &sp.chunks[c]) {
                         let mat_ov = weather::paint(spec, sub_f, &gm.mat);
                         let is_tr = mat_ov.as_ref().unwrap_or(&gm.mat).is_transparent;
                         let cmd = DrawCmd::one(gm, world * gm.local_mat, mat_ov);
@@ -2349,7 +2612,7 @@ impl Render3dEngine {
                     rot[1] += sway[1];
                 }
                 let m = Mat4::from_translation(st.origin + loc) * trs_deg([0.0; 3], rot, [sc; 3]);
-                for gm in &sp.meshes {
+                for gm in sp.meshes.iter() {
                     let mat_ov = weather::paint(spec, sub_f, &gm.mat);
                     let is_tr = mat_ov.as_ref().unwrap_or(&gm.mat).is_transparent;
                     let mut cmd = DrawCmd::one(gm, m * gm.local_mat, mat_ov);
@@ -2387,8 +2650,8 @@ impl Render3dEngine {
                     }
                 }
                 let pose = eval_actor_pose_ik(&ir.actors[a.spec_idx], &st.components, sub_f, f_min, ir.ik);
-                let sec = if ir.secondary_physics {
-                    solve_actor_secondary_physics(&ir.actors[a.spec_idx], sub_f, f_min, st.wind)
+                let sec = if let Some(track) = &a.secondary {
+                    track.borrow_mut().at(&ir.actors[a.spec_idx], sub_f, f_min, st.wind)
                 } else {
                     SecondaryPose::default()
                 };
@@ -2545,7 +2808,18 @@ impl Render3dEngine {
                         .or_else(|| a.built.face_keys.first())
                         .map(|(_, k)| k.clone());
                     if let Some(tk) = active_tex.filter(|k| k != vecino::NO_FACE) {
-                        decal_cmds.push(DrawCmd::one(fgm, bones.head * fgm.local_mat, Some(MaterialSpec::face_decal(&tk))));
+                        let mut mat = MaterialSpec::face_decal(&tk);
+                        if let Some([l, r]) = self.eyes.get(&tk).filter(|_| ir.actors[a.spec_idx].alive > 0.0) {
+                            mat.live = [*l, *r, [alive::lids(&ir.actors[a.spec_idx], sub_f), pose.gaze[0], pose.gaze[1], 0.0]];
+                        }
+                        let actor = &ir.actors[a.spec_idx];
+                        let fixed_face = ir.finish == xrust3d_core::plan::Finish::Isco && actor.kind == "isco_v4";
+                        if let Some(s) = actor.speech.as_ref().filter(|_| !fixed_face) {
+                            let [open, rounding] = a.voice.at(s, sub_f, ir.fps);
+                            mat.live[2][3] = if s.expression && open>=0.0 {3.0+open} else {1.0+open};
+                            mat.mouth = [s.mouth[0], s.mouth[1], s.mouth[2], rounding];
+                        }
+                        decal_cmds.push(DrawCmd::one(fgm, bones.head * fgm.local_mat, Some(mat)));
                     }
                 }
                 restyle(&mut opaque_cmds[before.0..], a);
@@ -2611,7 +2885,7 @@ impl Render3dEngine {
                         * pmesh.local_mat;
                     mats.push(wm);
                 }
-                opaque_cmds.push(DrawCmd { mesh: pmesh, mats, bends: Vec::new(), still: None, mat_override: None, owner: None, crowd: false });
+                opaque_cmds.push(DrawCmd { mesh: pmesh, mats, bends: Vec::new(), sways: Vec::new(), still: None, mat_override: None, owner: None, crowd: false });
             }
 
             let fires = flames.draws(ir, &shot.set, st.origin, [f_min, f_max], sub_f, &cam);
@@ -2621,16 +2895,25 @@ impl Render3dEngine {
                     light_count += 1;
                 }
             }
-            let fire_bufs: Vec<wgpu::Buffer> = fires
-                .iter()
-                .map(|f| {
-                    self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            // One grow-only vertex arena, reused after each submitted subframe.
+            let mut flame_vertices = self.flame_vertices.borrow_mut();
+            let bytes = fires.iter().map(|f| std::mem::size_of_val(f.vertices.as_slice()) as u64).sum::<u64>();
+            if bytes > 0 {
+                if flame_vertices.as_ref().is_none_or(|buf| buf.size() < bytes) {
+                    *flame_vertices = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("flames"),
-                        contents: bytemuck::cast_slice(&f.vertices),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    })
-                })
-                .collect();
+                        size: bytes.next_power_of_two(),
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }));
+                }
+                let mut offset = 0;
+                for f in &fires {
+                    let vertices = bytemuck::cast_slice(&f.vertices);
+                    self.queue.write_buffer(flame_vertices.as_ref().unwrap(), offset, vertices);
+                    offset += vertices.len() as u64;
+                }
+            }
 
             if sample_idx == center_sample_idx {
                 center_lights_gpu = lights_gpu;
@@ -2669,7 +2952,12 @@ impl Render3dEngine {
                 shadow_params: [0.0014, 1.0 / SHADOW_RES as f32, lighting.shadow_strength, focus_dist],
                 fog_params: fog_p,
                 v38_flags,
-                style: [if lighting.day { 1.0 } else { 0.0 }, storm, 1.0 - haze, cinema], air, bank,
+                style: [if lighting.day { 1.0 } else { 0.0 }, storm, 1.0 - haze, cinema],
+                air,
+                bank,
+                rim_cfg,
+                polish,
+                cutaway,
             };
             self.queue.write_buffer(&self.cam_buf, 0, bytemuck::bytes_of(&cam_u));
             self.queue.write_buffer(&self.contacts_buf, 0, bytemuck::bytes_of(&contacts));
@@ -2710,6 +2998,8 @@ impl Render3dEngine {
                     surface_fx: [0.0; 4],
                     pbr2: [0.0; 4],
                     look: [0.0; 4],
+                    live: [[0.0; 4]; 3],
+                    mouth: [0.0; 4],
                 });
             }
             if self.stats && sample_idx == 0 {
@@ -2828,15 +3118,18 @@ impl Render3dEngine {
                     }
                 }
 
-                if !fires.is_empty() {
+                if bytes > 0 {
                     rp.set_pipeline(&self.flame_pipeline);
+                    rp.set_vertex_buffer(0, flame_vertices.as_ref().unwrap().slice(..));
+                    let mut first = 0;
                     rp.set_bind_group(0, &self.frame_bg, &[]);
                     rp.set_bind_group(2, self.textures.get(None), &[]);
                     for (i, f) in fires.iter().enumerate() {
                         rp.set_blend_constant(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: f.distance as f64 });
                         let id = fire_base + i as u32;
-                        rp.set_vertex_buffer(0, fire_bufs[i].slice(..));
-                        rp.draw(0..f.vertices.len() as u32, id..id + 1);
+                        let end = first + f.vertices.len() as u32;
+                        rp.draw(first..end, id..id + 1);
+                        first = end;
                     }
                 }
             }
@@ -2906,7 +3199,12 @@ impl Render3dEngine {
             shadow_params: [0.0014, 1.0 / SHADOW_RES as f32, lighting.shadow_strength, focus_dist],
             fog_params: fog_post,
             v38_flags,
-            style: [if lighting.day { 1.0 } else { 0.0 }, storm, 1.0 - haze, cinema], air, bank,
+            style: [if lighting.day { 1.0 } else { 0.0 }, storm, 1.0 - haze, cinema],
+            air,
+            bank,
+            rim_cfg,
+            polish,
+            cutaway,
         };
         self.queue.write_buffer(&self.cam_buf, 0, bytemuck::bytes_of(&cam_post));
 
@@ -2917,17 +3215,37 @@ impl Render3dEngine {
         // 4) Temporal Anti-Aliasing (TAA Reprojection + 3x3 YCoCg Variance Clipping)
         // 5) 12-Tap Golden-Angle Bokeh Depth of Field (DoF)
         // 6) 3-Tier Wide Creamy Bloom + ACES Filmic Split-Grade Tonemap -> `out_view`
-        let post_dof = PostParams {
-            dir_and_thresh: [1.0 / self.width as f32, 1.0 / self.height as f32, focus_dist, 0.50 * (1.0 - 0.8 * ir.sharp as f32) * self.width.max(self.height) as f32 / 1920.0],
-            tone: [1.0, 1.0, 0.0, 0.0], look: [0.0; 4]
+        let res_scale = self.width.max(self.height) as f32 / 1920.0;
+        let bg_dof = !cinematic && polish[3] > 0.01;
+        let post_dof = if bg_dof {
+            PostParams {
+                dir_and_thresh: [1.0 / self.width as f32, 1.0 / self.height as f32, focus_dist, polish[3] * 0.90 * res_scale],
+                tone: [1.0, 1.0, 1.0, 0.0],
+                look: [0.0; 4],
+            }
+        } else {
+            let cine_str = (0.50 * (1.0 - 0.8 * ir.sharp as f32)).max(polish[3] * 0.90) * res_scale;
+            PostParams {
+                dir_and_thresh: [1.0 / self.width as f32, 1.0 / self.height as f32, focus_dist, cine_str],
+                tone: [1.0, 1.0, if polish[3] > 0.01 { 1.0 } else { 0.0 }, 0.0],
+                look: [0.0; 4],
+            }
         };
         let post_ex = PostParams { dir_and_thresh: [0.0, 0.0, 1.24, 0.28], tone: [exp_mult, 1.0, 0.0, 0.0], look: [0.0; 4] };
         let look = shot.style.as_ref().map_or([0.0; 4], |s| {
             [s.kind as u32 as f32 + 1.0, weather::number(&s.amount, sample_center, 1.0), s.wipe as u32 as f32, s.on as u32 as f32]
         });
-        let post_tn = PostParams { dir_and_thresh: [self.width as f32, self.height as f32, 1.0, 0.16], tone: [exp_mult, 1.0, 0.18, 0.0], look };
-        self.queue.write_buffer(&self.post_buf_dof, 0, bytemuck::bytes_of(&post_dof));
-        self.queue.write_buffer(&self.post_buf_extract, 0, bytemuck::bytes_of(&post_ex));
+        let post_tn = PostParams {
+            dir_and_thresh: [self.width as f32, self.height as f32, 1.0, if cinematic { 0.16 } else { 0.0 }],
+            tone: [exp_mult, 1.0, if cinematic { 0.18 } else { 0.0 }, if cinematic { 1.0 } else if isco_light { -1.0 } else { 0.0 }],
+            look,
+        };
+        if cinematic || bg_dof {
+            self.queue.write_buffer(&self.post_buf_dof, 0, bytemuck::bytes_of(&post_dof));
+        }
+        if cinematic {
+            self.queue.write_buffer(&self.post_buf_extract, 0, bytemuck::bytes_of(&post_ex));
+        }
         self.queue.write_buffer(&self.post_buf_tone, 0, bytemuck::bytes_of(&post_tn));
 
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("post_enc") });
@@ -2964,35 +3282,54 @@ impl Render3dEngine {
         // Pass 3: Full-Res Deferred Composite + 20-Step Hierarchical GPU SSR (`hdr_lit`)
         run_post(&mut enc, &self.lighting_composite_pipeline, &self.post_bg_composite, &self.hdr_lit_view, true);
 
-        // Pass 4 & 5: Temporal Anti-Aliasing (Ping-Pong) + 12-Tap Golden-Angle Bokeh DoF (`hdr_dof`)
+        // MSAA 4x already resolved geometry edges. In clean mode keep the current
+        // linear image and skip both history and lens passes unless TAA or bg_blur was requested.
         let write_a = !self.taa_parity.get();
-        if write_a {
-            run_post(&mut enc, &self.taa_pipeline, &self.post_bg_taa_a, &self.taa_a_view, true);
-            run_post(&mut enc, &self.dof_pipeline, &self.post_bg_dof_a, &self.hdr_dof_view, true);
+        let temporal = ir.taa && ir.sharp < 0.5;
+        let output = if temporal || cinematic {
+            let (taa, target, dof, clean) = if write_a {
+                (&self.post_bg_taa_a, &self.taa_a_view, &self.post_bg_dof_a, &self.post_bg_clean_a)
+            } else {
+                (&self.post_bg_taa_b, &self.taa_b_view, &self.post_bg_dof_b, &self.post_bg_clean_b)
+            };
+            run_post(&mut enc, &self.taa_pipeline, taa, target, true);
+            if cinematic {
+                run_post(&mut enc, &self.dof_pipeline, dof, &self.hdr_dof_view, true);
+                &self.post_bg_tone
+            } else if bg_dof {
+                run_post(&mut enc, &self.dof_pipeline, dof, &self.hdr_dof_view, true);
+                &self.post_bg_clean_dof
+            } else {
+                clean
+            }
+        } else if bg_dof {
+            run_post(&mut enc, &self.dof_pipeline, &self.post_bg_dof_clean, &self.hdr_dof_view, true);
+            &self.post_bg_clean_dof
         } else {
-            run_post(&mut enc, &self.taa_pipeline, &self.post_bg_taa_b, &self.taa_b_view, true);
-            run_post(&mut enc, &self.dof_pipeline, &self.post_bg_dof_b, &self.hdr_dof_view, true);
-        }
+            &self.post_bg_clean
+        };
         self.taa_prev_vp.set(center_cam.view_proj);
+        self.taa_prev_scene.set(scene.id);
         self.taa_prev_shot.set(shot.start);
         self.taa_prev_center.set(sample_center);
         self.taa_step.set(taa_step);
         self.taa_parity.set(write_a);
-        self.taa_initialized.set(true);
+        self.taa_initialized.set(temporal);
 
-        // Pass 6: Extract + tight half-res bloom (`bloom_a`)
-        run_post(&mut enc, &self.bloom_extract_pipeline, &self.post_bg_extract, &self.bloom_a_view, true);
-        run_post(&mut enc, &self.bloom_blur_pipeline, &self.post_bg_blur_h, &self.bloom_b_view, true);
-        run_post(&mut enc, &self.bloom_blur_pipeline, &self.post_bg_blur_v, &self.bloom_a_view, true);
-        // Pass 7: Wide dreamy atmospheric quarter-res bloom (`bloom_qa`)
-        run_post(&mut enc, &self.bloom_blur_pipeline, &self.post_bg_q_down, &self.bloom_qb_view, true);
-        run_post(&mut enc, &self.bloom_blur_pipeline, &self.post_bg_q_blur_v, &self.bloom_qa_view, true);
-        run_post(&mut enc, &self.bloom_blur_pipeline, &self.post_bg_q_blur_h, &self.bloom_qb_view, true);
-        run_post(&mut enc, &self.bloom_blur_pipeline, &self.post_bg_q_blur_v, &self.bloom_qa_view, true);
-        // Pass 8: Additive-blend wide halo onto tight bloom (`bloom_a`)
-        run_post(&mut enc, &self.accum_pipeline, &self.post_bg_bloom_add, &self.bloom_a_view, false);
-        // Pass 9: ACES Filmic Tonemap + Split-Grade + Vignette
-        run_post(&mut enc, &self.tonemap_pipeline, &self.post_bg_tone, &self.out_view, true);
+        if cinematic {
+            // Pass 6: Extract + tight half-res bloom (`bloom_a`)
+            run_post(&mut enc, &self.bloom_extract_pipeline, &self.post_bg_extract, &self.bloom_a_view, true);
+            run_post(&mut enc, &self.bloom_blur_pipeline, &self.post_bg_blur_h, &self.bloom_b_view, true);
+            run_post(&mut enc, &self.bloom_blur_pipeline, &self.post_bg_blur_v, &self.bloom_a_view, true);
+            // Pass 7: Wide dreamy atmospheric quarter-res bloom (`bloom_qa`)
+            run_post(&mut enc, &self.bloom_blur_pipeline, &self.post_bg_q_down, &self.bloom_qb_view, true);
+            run_post(&mut enc, &self.bloom_blur_pipeline, &self.post_bg_q_blur_v, &self.bloom_qa_view, true);
+            run_post(&mut enc, &self.bloom_blur_pipeline, &self.post_bg_q_blur_h, &self.bloom_qb_view, true);
+            run_post(&mut enc, &self.bloom_blur_pipeline, &self.post_bg_q_blur_v, &self.bloom_qa_view, true);
+            // Pass 8: Additive-blend wide halo onto tight bloom (`bloom_a`)
+            run_post(&mut enc, &self.accum_pipeline, &self.post_bg_bloom_add, &self.bloom_a_view, false);
+        }
+        run_post(&mut enc, &self.tonemap_pipeline, output, &self.out_view, true);
 
         enc.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -3029,12 +3366,27 @@ impl Render3dEngine {
         let w = self.width as usize;
         let h = self.height as usize;
         let stride = self.padded_bytes_per_row as usize;
-        rgb_out.resize(w * h * 3, 0);
-        for (src, dst) in mapped.chunks_exact(stride).zip(rgb_out.chunks_exact_mut(w * 3)) {
-            for (rgba, rgb) in src.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
-                rgb.copy_from_slice(&rgba[..3]);
+        let wide = self.output == VideoEncoder::Master10;
+        let bytes = if wide {6} else if self.output == VideoEncoder::Alpha {4} else {3};
+        rgb_out.resize(w*h*bytes, 0);
+        use rayon::prelude::*;
+        mapped.par_chunks_exact(stride).zip(rgb_out.par_chunks_exact_mut(w*bytes)).for_each(|(src,dst)| {
+            if bytes == 4 {
+                dst.copy_from_slice(&src[..w*4]);
+            } else if wide {
+                for (raw, rgb) in src.chunks_exact(4).zip(dst.chunks_exact_mut(6)) {
+                    let packed = u32::from_le_bytes(raw.try_into().unwrap());
+                    for (ch, shift) in rgb.chunks_exact_mut(2).zip([0,10,20]) {
+                        let v = ((packed >> shift) & 1023u32) as u16;
+                        ch.copy_from_slice(&((v<<6)|(v>>4)).to_le_bytes());
+                    }
+                }
+            } else {
+                for (rgba,rgb) in src.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
+                    rgb.copy_from_slice(&rgba[..3]);
+                }
             }
-        }
+        });
         drop(mapped);
         readback.unmap();
         Ok(())
@@ -3064,27 +3416,34 @@ impl Render3dEngine {
         }
 
         let mut rgb = Vec::new();
-        let mut tiles: Vec<Vec<u8>> = Vec::with_capacity(frames.len());
-        for &f in &frames {
+        // A row per shot. Fill the board as we go, keeping only one full frame.
+        let portrait = self.height > self.width;
+        let tw = (self.width / 2).clamp(if portrait { 180 } else { 320 }, if portrait { 270 } else { 480 });
+        let th = (tw * self.height / self.width).max(1);
+        let row_height = th + 22;
+        let rows = ir.shots.len() as u32;
+        let groups = (rows * row_height).div_ceil(65000).max(1);
+        let rows_per_group = rows.div_ceil(groups).max(1);
+        let mut sheet = image::RgbImage::new(3 * tw * groups, row_height * rows_per_group);
+        let labels = OverlayRenderer::new()?;
+        for (idx, &f) in frames.iter().enumerate() {
+            self.taa_initialized.set(false);
             self.render_frame_rgb(ir, &scene, f, f as f32, 1.0, &mut rgb)?;
-            let img = image::RgbImage::from_raw(self.width, self.height, rgb.clone())
+            let img = image::RgbImage::from_raw(self.width, self.height, std::mem::take(&mut rgb))
                 .ok_or_else(|| anyhow::anyhow!("Buffer RGB inválido"))?;
             img.save_with_format(out_dir.join(format!("f{f:04}.jpg")), image::ImageFormat::Jpeg)?;
-            tiles.push(rgb.clone());
-        }
-
-        // Compose 3-column contact sheet directly in pure Rust!
-        let cols = 3usize;
-        let rows = (tiles.len() + cols - 1) / cols;
-        let tw = (self.width / 2).max(if self.height > self.width { 180 } else { 320 });
-        let th = tw * self.height / self.width;
-        let mut sheet = image::RgbImage::new(tw * cols as u32, th * rows as u32);
-        for (idx, tile_rgb) in tiles.iter().enumerate() {
-            let src = image::RgbImage::from_raw(self.width, self.height, tile_rgb.clone()).unwrap();
-            let resized = image::imageops::resize(&src, tw, th, image::imageops::FilterType::Triangle);
-            let cx = (idx % cols) as u32 * tw;
-            let cy = (idx / cols) as u32 * th;
+            let resized = image::imageops::resize(&img, tw, th, image::imageops::FilterType::Triangle);
+            rgb = img.into_raw();
+            let shot = idx as u32 / 3;
+            let cx = (idx as u32 % 3 + 3 * (shot / rows_per_group)) * tw;
+            let cy = (shot % rows_per_group) * row_height;
             image::imageops::overlay(&mut sheet, &resized, cx as i64, cy as i64);
+            let label = format!("T{:03}   f{f}   {:.2} s", shot + 1, f as f64 / ir.fps.max(1) as f64);
+            let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{tw}" height="22"><rect width="100%" height="100%" fill="black"/><text x="7" y="16" fill="white" font-family="Arial,DejaVu Sans,sans-serif" font-weight="700" font-size="13">{label}</text></svg>"#);
+            let row = labels.render_svg_to_rgba(&svg, tw, 22)?;
+            for (i, p) in row.chunks_exact(4).enumerate() {
+                sheet.put_pixel(cx + i as u32 % tw, cy + th + i as u32 / tw, image::Rgb([p[0], p[1], p[2]]));
+            }
         }
         if let Some(p) = board_jpg.parent() {
             std::fs::create_dir_all(p)?;
@@ -3125,7 +3484,7 @@ impl Render3dEngine {
 
         if track.is_some() || subtitles {
             let ov = OverlayRenderer::new()?;
-            let grade = track.map(|t| GradeParams::from_spec(&t.grade)).unwrap_or_default();
+            let grade = scene_grade(ir, track);
             overlay_rgb_frame_in_place(&ov, &mut rgb, self.width, self.height, frame, track, words, subtitles, &grade)?;
         }
         if let Some(p) = out_png.parent() {
@@ -3156,6 +3515,9 @@ impl Render3dEngine {
         let t0 = Instant::now();
         std::fs::create_dir_all(work_meta_dir)?;
         let scene = self.build_gpu_scene(ir)?;
+        if self.stats {
+            println!("[perfil] Escena y texturas {:.1} ms", t0.elapsed().as_secs_f64()*1000.0);
+        }
 
         // Write cuts.json + exact 3D->2D projected anclas.json
         let cuts = ir.cuts();
@@ -3177,7 +3539,7 @@ impl Render3dEngine {
         } else {
             initial_words
         };
-        let grade = track.as_ref().map(|t| GradeParams::from_spec(&t.grade)).unwrap_or_default();
+        let grade = scene_grade(ir, track.as_ref());
         let overlay = OverlayRenderer::new()?;
 
         println!(
@@ -3195,10 +3557,15 @@ impl Render3dEngine {
         std::fs::write(work_meta_dir.join("cuts_output.json"), serde_json::to_string_pretty(&output_cuts)?)?;
         println!("[xrust3d-render3d] Salida {delivery} fps, {total} fotogramas");
         // Limit RGB working memory at 4K. Staging buffers are needed only for streaming.
-        let rgb_bytes = w as usize * h as usize * 3;
+        let wide = encoder == VideoEncoder::Master10;
+        let alpha = matches!(encoder, VideoEncoder::Alpha | VideoEncoder::Graphics);
+        let rgb_bytes = w as usize * h as usize * if wide {6} else if alpha {4} else {3};
         let batch_sz = (128 * 1024 * 1024 / rgb_bytes).clamp(1, 16).min(total as usize);
+        let budget = std::env::var("XRUST3D_STAGING_MB").ok().and_then(|v|v.parse::<usize>().ok())
+            .unwrap_or(96).clamp(1,4096)*1024*1024;
+        let max_depth = (budget / self.readback_buf.size() as usize).clamp(1,3);
         let depth = std::env::var("XRUST3D_READBACKS").ok()
-            .and_then(|v| v.parse::<usize>().ok()).unwrap_or(3).clamp(1, 3).min(batch_sz);
+            .and_then(|v| v.parse::<usize>().ok()).unwrap_or(3).clamp(1, max_depth).min(batch_sz);
         let extra: Vec<_> = (1..depth).map(|_| self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("video_readback"),
             size: self.readback_buf.size(),
@@ -3214,7 +3581,7 @@ impl Render3dEngine {
 
         use rayon::prelude::*;
 
-        let stats = encode_video_frames_from_callback(
+        let stats = encode_video_frames_from_callback_depth(
             w,
             h,
             delivery,
@@ -3222,12 +3589,19 @@ impl Render3dEngine {
             audio_wav,
             out_mp4,
             encoder,
+            wide,
             |f, frame_rgb| {
                 if batch_start == u32::MAX || f >= batch_start + batch_sz as u32 {
                     batch_start = f;
                     let count = ((total - f) as usize).min(batch_sz);
                     // Keep the temporal passes ordered, but only wait for the oldest copy
                     // before reusing its slot. The final partial batch is drained in order.
+                    if encoder == VideoEncoder::Graphics {
+                        for buf in &mut batch_bufs[..count] {
+                            buf.resize(rgb_bytes, 0);
+                            buf.fill(0);
+                        }
+                    } else {
                     let mut pending = std::collections::VecDeque::with_capacity(depth);
                     for k in 0..count {
                         let index = skip + f + k as u32;
@@ -3248,6 +3622,7 @@ impl Render3dEngine {
                         self.read_frame(slots[i % depth], job, &mut batch_bufs[i])?;
                     }
                     read_secs += start.elapsed().as_secs_f64();
+                    }
                     let overlay_start = Instant::now();
                     // 2) Parallel multi-core Rust whip-pan cut transition FX + color grade + resvg 2D overlay & subtitles!
                     let tr_ref = track.as_ref();
@@ -3262,6 +3637,7 @@ impl Render3dEngine {
                             let cur_f = (skip + batch_start + k as u32) / rate;
                             // Smooth 2–3 frame directional whip-blur on explicit shot transitions (applied BEFORE crisp 2D subs!)
                             for sh in shots_ref {
+                                if alpha { break; }
                                 if let Some(t_kind) = sh.transition.as_deref() {
                                     if cur_f >= sh.start && cur_f < sh.start + 3 {
                                         let amt = match cur_f - sh.start {
@@ -3278,12 +3654,18 @@ impl Render3dEngine {
                                     }
                                 }
                             }
-                            overlay_rgb_frame_in_place(
+                            let at = (skip + batch_start + k as u32) as f64;
+                            let mut sample = (at + 0.5) / rate as f64 - 0.5;
+                            if let Some(sh) = shots_ref.iter().find(|sh| sh.start <= cur_f && cur_f < sh.end) {
+                                sample = sample.clamp(sh.start as f64, sh.end.saturating_sub(1) as f64);
+                            }
+                            xrust3d_render2d::overlay_rgb_sample(
                                 ov_ref,
                                 rgb,
                                 w,
                                 h,
                                 cur_f,
+                                sample,
                                 tr_ref,
                                 words_ref,
                                 subtitles,
@@ -3400,7 +3782,14 @@ pub fn check_scene(ir: &SceneIr, paths: &StudioPaths) -> Result<()> {
 /// CPU preflight and rendering share projection, IK and authored timing.
 /// This also checks procedural targets and drawings before starting the GPU.
 pub fn check_scene_with_anchors(ir: &SceneIr, paths: &StudioPaths) -> Result<AnchorTrackFile> {
-    glb::load(&ir.models, &paths.root)?;
+    let mut check_models = ir.models.clone();
+    for actor in &ir.actors {
+        speech::Voice::load(actor.speech.as_ref(), &paths.root)?;
+        if let Some(w) = wardrobe::Wardrobe::read(actor, &paths.root, &ir.models)? {
+            check_models.extend(w.direct_glbs());
+        }
+    }
+    glb::load(&check_models, &paths.root, matches!(ir.finish, xrust3d_core::plan::Finish::Original | xrust3d_core::plan::Finish::Master))?;
     let mut textures = Vec::new();
     for st in &ir.stages {
         build_stage(&st.name, Vec3::ZERO, &st.components, &ir.sky_color, 1.0, &paths.public_assets, &mut textures, &ir.models)?;

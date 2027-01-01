@@ -33,6 +33,8 @@ pub struct Build {
     pub torso: f32,
     pub arm: f32,
     pub joints: Joints,
+    /// Feminine Roblox Woman/Girl silhouette (slimmer shoulders/waist/arms, fuller curved hips).
+    pub fem: bool,
 }
 
 /// How the limbs meet the torso.
@@ -48,15 +50,22 @@ pub enum Joints {
 
 impl Build {
     pub fn of(kind: &str) -> Self {
-        if kind == crate::isco::KIND { crate::isco::ISCO } else if crate::isco::slim(kind) { crate::isco::BUILD } else { Self { leg: 1.0, torso: 1.0, arm: 1.0, joints: Joints::Loose } }
+        if kind == crate::isco::KIND {
+            crate::isco::ISCO
+        } else if crate::isco::slim(kind) {
+            crate::isco::BUILD
+        } else {
+            Self { leg: 1.0, torso: 1.0, arm: 1.0, joints: Joints::Loose, fem: false }
+        }
     }
     pub fn of_actor(spec: &ResolvedActor) -> Self {
         let k = Self::of(&spec.kind);
+        let fem = crate::unido::wants_fem(spec);
         match crate::unido::wants(spec) {
-            Joints::Loose => k,
-            joints @ Joints::Ball => Self { arm: 1.0, joints, ..k },
+            Joints::Loose => Self { fem, ..k },
+            joints @ Joints::Ball => Self { arm: 1.0, joints, fem, ..k },
             // Shorter legs, so the torso stops looking narrow.
-            joints @ Joints::Block => Self { arm: 1.0, leg: k.leg * 0.9, joints, ..k },
+            joints @ Joints::Block => Self { arm: 1.0, leg: k.leg * 0.9, joints, fem, ..k },
         }
     }
     pub fn joined(&self) -> bool {
@@ -67,7 +76,13 @@ impl Build {
         match self.joints {
             Joints::Loose => 0.215,
             Joints::Ball => crate::unido::HIP_X,
-            Joints::Block => crate::unido::BLOCK_HIP_X,
+            Joints::Block => {
+                if self.fem {
+                    crate::unido::FEM_BLOCK_HIP_X
+                } else {
+                    crate::unido::BLOCK_HIP_X
+                }
+            }
         }
     }
     /// Torso origin above the floor.
@@ -77,7 +92,17 @@ impl Build {
     }
     pub fn shoulder(&self, right: bool) -> Vec3 {
         if self.joined() {
-            let s = if self.joints == Joints::Block { crate::unido::BLOCK_SHOULDER } else { crate::unido::SHOULDER };
+            let s = if self.joints == Joints::Block {
+                if self.fem {
+                    crate::unido::FEM_BLOCK_SHOULDER
+                } else {
+                    crate::unido::BLOCK_SHOULDER
+                }
+            } else if self.fem {
+                crate::unido::FEM_SHOULDER
+            } else {
+                crate::unido::SHOULDER
+            };
             return Vec3::new(if right { s.x } else { -s.x }, s.y, s.z);
         }
         Vec3::new(if right { 0.635 } else { -0.635 }, 0.0, 0.82 * self.torso)
@@ -265,20 +290,21 @@ fn split_piece(bone: BoneId, piece: &MeshPiece, k: Build) -> (Split, Option<(f32
 
 /// Turn a freshly built one-piece actor into an articulated one.
 pub fn articulate(built: &mut BuiltActor, k: Build) {
-    let mut joints: Vec<(BoneId, f32, MeshPiece)> = Vec::new();
+    let mut joints: Vec<(BoneId, bool, f32, MeshPiece)> = Vec::new();
     let mut pieces = Vec::with_capacity(built.pieces.len() + 8);
     for (bone, piece) in &built.pieces {
         let (split, joint) = split_piece(*bone, piece, k);
         pieces.extend(split);
         if let Some((per, jp)) = joint {
-            match joints.iter_mut().find(|(b, ..)| b == bone) {
-                Some(cur) if per > cur.1 => (cur.1, cur.2) = (per, jp),
+            let masked = jp.mat.alpha_cutoff > 0.0;
+            match joints.iter_mut().find(|(b, m, ..)| *b == *bone && *m == masked) {
+                Some(cur) if per > cur.2 => (cur.2, cur.3) = (per, jp),
                 Some(_) => {}
-                None => joints.push((*bone, per, jp)),
+                None => joints.push((*bone, masked, per, jp)),
             }
         }
     }
-    pieces.extend(joints.into_iter().map(|(b, _, p)| (b, p)));
+    pieces.extend(joints.into_iter().map(|(b, _, _, p)| (b, p)));
     built.pieces = pieces;
 
     let mut timed = Vec::new();
@@ -728,6 +754,17 @@ fn hand_goal(spec: &ResolvedActor, frame: f32, right: bool) -> Option<(Vec3, f32
     (hold > 0.0).then_some((v0, hold))
 }
 
+/// Subtle clavicle lift when a joined (`bloque` / `ball`) arm reaches above horizontal.
+fn clavicle_lift(arm: [f32; 3], right: bool) -> Vec3 {
+    let side = if right { 1.0 } else { -1.0 };
+    let dir = euler_xyz_deg(arm).transform_vector3(Vec3::NEG_Z);
+    let up = smootherstep((dir.z - 0.05) / 0.85);
+    if up <= 0.0 {
+        return Vec3::ZERO;
+    }
+    Vec3::new(-0.022 * side, 0.0, 0.048) * up
+}
+
 /// The arm hinges on the middle of its flat top, so opening or raising it would leave a gap beside
 /// the torso. Slide that end into the torso the way a real shoulder turns inside the sleeve.
 fn shoulder_slide(arm: [f32; 3], right: bool) -> Vec3 {
@@ -778,6 +815,41 @@ pub fn hands(p: &mut EvalActorPose, spec: &ResolvedActor, frame: f32) {
             reach(p, right, goal, w, FOREARM);
         }
     }
+    // A named contact target is in stage coordinates. A carried object uses the
+    // actor's torso space so the grip survives turns and adjoining actions.
+    use ActionKind as K;
+    let holds=|kind|matches!(kind,K::Carry|K::Lift|K::PickUp|K::Push|K::Pull);
+    let half=spec.opts.get("grip_width").and_then(|v|v.as_f64()).map(|x|(x*0.5).clamp(0.06,0.65) as f32);
+    for a in &spec.actions {
+        let start=a.at as f32;
+        let end=a.end() as f32;
+        if frame<start || frame>=end {continue}
+        let ease=((end-start)*0.27).min(9.0*spec.fps as f32/30.0);
+        let mut enter=smootherstep((frame-start)/ease);
+        let mut leave=smootherstep((end-frame)/ease);
+        if let Some(target)=a.target.filter(|_|holds(a.kind)||matches!(a.kind,K::Hug|K::Climb)){
+            let center=Vec3::from(target.map(|v|v as f32));
+            let across=torso_matrix(p).transform_vector3(Vec3::X).normalize_or_zero();
+            for right in [false,true] {
+                let sign=if right{1.0}else{-1.0};
+                let offset=if a.kind==K::Climb{Vec3::Z*sign*0.22*((frame-start)*TAU/(end-start)*a.reps as f32).sin()}else{Vec3::ZERO};
+                reach(p,right,center+across*sign*half.unwrap_or(0.3)*p.size+offset,enter*leave,FOREARM);
+            }
+        } else if let Some(span)=half.filter(|_|holds(a.kind)){
+            if spec.actions.iter().any(|b|holds(b.kind)&&b.end()==a.at){enter=1.0;}
+            if spec.actions.iter().any(|b|holds(b.kind)&&b.at==a.end()){leave=1.0;}
+            let t=(frame-start)/(end-start);
+            let lift=if a.kind==K::Lift {smootherstep(t/0.32)*smootherstep((1.0-t)/0.28)}else{0.0};
+            let low=if a.kind==K::PickUp {smootherstep(t/0.36)*smootherstep((1.0-t)/0.5)}else{0.0};
+            let height=if matches!(a.kind,K::Push|K::Pull){0.62}else{0.30+lift*1.08-low*0.19};
+            let front=0.6+low*0.06-lift*0.34;
+            let torso=torso_matrix(p);
+            for right in [false,true] {
+                let goal=torso.transform_point3(Vec3::new(if right{span}else{-span},-front,height*p.build.torso));
+                reach(p,right,goal,enter*leave,FOREARM);
+            }
+        }
+    }
     for a in spec.actions.iter().filter(|a| a.kind == ActionKind::Point) {
         let (Some(target), right) = (a.target, a.side == Side::R) else { continue };
         let w = action_weight(spec, frame, ActionKind::Point, Some(a.side), 7.0);
@@ -806,6 +878,9 @@ pub fn hands(p: &mut EvalActorPose, spec: &ResolvedActor, frame: f32) {
     if !p.build.joined() {
         p.shoulders[0] += shoulder_slide(p.arm_l, false);
         p.shoulders[1] += shoulder_slide(p.arm_r, true);
+    } else {
+        p.shoulders[0] += clavicle_lift(p.arm_l, false);
+        p.shoulders[1] += clavicle_lift(p.arm_r, true);
     }
 }
 

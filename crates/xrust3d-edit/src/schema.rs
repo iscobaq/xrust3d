@@ -375,6 +375,18 @@ pub struct ColorGradeSpec {
     pub grain: f64,
 }
 
+impl ColorGradeSpec {
+    pub(crate) fn is_neutral(&self) -> bool {
+        self.exposure == 0.0 && self.contrast.unwrap_or(1.0) == 1.0
+            && self.saturation.unwrap_or(1.0) == 1.0 && self.vibrance == 0.0
+            && self.temperature == 0.0 && self.tint == 0.0
+            && self.lift.unwrap_or([0.0; 3]) == [0.0; 3]
+            && self.gamma.unwrap_or([1.0; 3]) == [1.0; 3]
+            && self.gain.unwrap_or([1.0; 3]) == [1.0; 3]
+            && self.lut.is_none() && self.vignette == 0.0 && self.grain == 0.0
+    }
+}
+
 /// A clip placed on the visual timeline.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClipSpec {

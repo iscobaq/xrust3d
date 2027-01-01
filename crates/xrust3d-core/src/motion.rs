@@ -106,6 +106,16 @@ pub enum ActionKind {
     Backflip,
     Float,
     Fly,
+    // Small habits of someone who waits; `alive` adds them by itself.
+    /// Rest on the other leg.
+    ShiftWeight,
+    HandHip,
+    /// Scratch the back of the head.
+    Scratch,
+    /// Pull the braces with both hands.
+    Straps,
+    FootTap,
+    RollShoulders,
 }
 
 /// How someone feels, seen in the way they stand and walk.
@@ -509,10 +519,14 @@ pub struct Follow {
     /// Frames it takes to catch up: `0` = glued, `5` = floats behind.
     #[serde(default)]
     pub lag: f64,
+    /// Rotate the local attachment with the bone, in addition to following its position.
+    #[serde(default)]
+    pub rotate: bool,
 }
 
 impl Follow {
     pub fn check(&self, actors: &[String], who: &str) -> Result<()> {
+        if self.rotate && self.lag!=0.0 {bail!("'{who}': follow.rotate requiere lag 0");}
         let ok = self.to.split_once('.').is_some_and(|(a, b)| actors.iter().any(|n| n == a) && TARGET_BONES.contains(&b));
         if !ok || !(self.lag >= 0.0) {
             bail!("'{who}': `follow` necesita \"Actor.hueso\" con hueso en {TARGET_BONES:?} y lag >= 0");
@@ -905,6 +919,24 @@ pub struct LightKey {
     /// Multiplies the lamps of the set.
     #[serde(default)]
     pub lamps: Option<f64>,
+    /// Cinematographic silhouette rim light strength (0 = off, 0.5..1.5 = dramatic edge glow).
+    #[serde(default)]
+    pub rim: Option<f64>,
+    /// Hex color for rim light (defaults to warm gold-white).
+    #[serde(default)]
+    pub rim_color: Option<String>,
+    /// Soft camera-aligned fill light lifting shadowed faces/characters (0 = off, 0.3..1.0).
+    #[serde(default)]
+    pub face_fill: Option<f64>,
+    /// Micro-cavity AO darkening in seams + subtle beveled edge highlight (0 = off, 0.4..1.2).
+    #[serde(default)]
+    pub cavity: Option<f64>,
+    /// Ultra-clean SoyGelo-style material-tinted thin outline on characters/props (0 = off, 0.3..1.0).
+    #[serde(default)]
+    pub ink_edge: Option<f64>,
+    /// Clean background-only soft bokeh separation keeping actors razor sharp (0 = off, 0.3..1.0).
+    #[serde(default)]
+    pub bg_blur: Option<f64>,
 }
 
 impl LightKey {
@@ -912,7 +944,7 @@ impl LightKey {
         if self.shadow_reach.is_some_and(|r| r != 0.0 && !(40.0..=400.0).contains(&r)) {
             bail!("lights.{set}: `shadow_reach` va de 40 a 400 metros (0 lo apaga)");
         }
-        [&self.sky, &self.ground, &self.sun].into_iter().flatten().try_for_each(|h| check_hex(h, &format!("lights.{set}")))
+        [&self.sky, &self.ground, &self.sun, &self.rim_color].into_iter().flatten().try_for_each(|h| check_hex(h, &format!("lights.{set}")))
     }
 }
 
@@ -1003,6 +1035,8 @@ pub enum PartMaterial {
     Leaves,
     /// Trunks and roots, with the grain going up.
     Bark,
+    /// Natural stone with irregular strata, distinct from masonry.
+    Rock,
 }
 
 /// Playback on the plan's authoring clock. Use zero-based indices for unnamed clips.
@@ -1155,4 +1189,223 @@ pub fn check_model_ref(models: &Models, kind: &str, who: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// ---------- Cinema 3D VFX: Puff, Trail, Cape, Motes ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PuffStyle {
+    #[default]
+    Burst,
+    Stream,
+    Ring,
+}
+
+fn puff_frames() -> u32 { 24 }
+fn puff_count() -> u32 { 14 }
+fn puff_radius() -> f64 { 0.24 }
+fn puff_spread() -> f64 { 1.1 }
+fn puff_rise() -> f64 { 0.75 }
+fn puff_color() -> String { "e8e4dc".into() }
+
+/// Stylized 3D volumetric smoke/dust clouds (`kind: "puff"`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "F: Deserialize<'de>"))]
+pub struct Puff<F> {
+    #[serde(default)]
+    pub style: PuffStyle,
+    pub at: F,
+    #[serde(default = "puff_frames")]
+    pub frames: u32,
+    #[serde(default = "puff_count")]
+    pub count: u32,
+    #[serde(default = "puff_radius")]
+    pub radius: f64,
+    #[serde(default = "puff_spread")]
+    pub spread: f64,
+    #[serde(default = "puff_rise")]
+    pub rise: f64,
+    #[serde(default = "puff_color")]
+    pub color: String,
+    #[serde(default)]
+    pub glow: f64,
+    #[serde(default = "one_u32")]
+    pub seed: u32,
+    #[serde(default)]
+    pub amount: Track<F>,
+}
+
+fn one_u32() -> u32 { 1 }
+
+impl Puff<FrameRef> {
+    pub fn resolve(&self, r: &TimeResolver, who: &str) -> Result<Puff<u32>> {
+        check_hex(&self.color, who)?;
+        if !(2..=600).contains(&self.frames) || !(1..=60).contains(&self.count) || !(self.radius > 0.0) {
+            bail!("Puff '{who}': frames en 2..600, count en 1..60 y radius > 0");
+        }
+        Ok(Puff {
+            style: self.style,
+            at: frame(r, &self.at)?,
+            frames: self.frames,
+            count: self.count,
+            radius: self.radius,
+            spread: self.spread.max(0.0),
+            rise: self.rise,
+            color: self.color.clone(),
+            glow: self.glow.max(0.0),
+            seed: self.seed,
+            amount: track(r, &self.amount)?,
+        })
+    }
+}
+
+fn trail_frames() -> u32 { 9 }
+fn trail_width() -> f64 { 0.16 }
+fn trail_color() -> String { "74d8ff".into() }
+fn trail_glow() -> f64 { 2.6 }
+
+/// Glowing 3D motion ribbon following an actor bone or weapon tip (`kind: "trail"`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "F: Deserialize<'de>"))]
+pub struct Trail<F> {
+    /// `"Actor.bone"` (e.g., `"Hero.palm_r"`, `"Hero.torso"`).
+    pub to: String,
+    /// Local offset inside the bone (e.g. `[0, -0.85, 0]` for a held blade tip).
+    #[serde(default)]
+    pub offset: [f64; 3],
+    #[serde(default = "trail_frames")]
+    pub frames: u32,
+    #[serde(default = "trail_width")]
+    pub width: f64,
+    #[serde(default = "trail_color")]
+    pub color: String,
+    #[serde(default = "trail_glow")]
+    pub glow: f64,
+    #[serde(default)]
+    pub amount: Track<F>,
+}
+
+impl Trail<FrameRef> {
+    pub fn resolve(&self, r: &TimeResolver, actors: &[String], who: &str) -> Result<Trail<u32>> {
+        check_hex(&self.color, who)?;
+        let ok = self.to.split_once('.').is_some_and(|(a, b)| actors.iter().any(|n| n == a) && TARGET_BONES.contains(&b));
+        if !ok {
+            bail!("Trail '{who}': `to` necesita \"Actor.hueso\" con hueso en {TARGET_BONES:?}");
+        }
+        if !(2..=36).contains(&self.frames) || !(self.width > 0.0) {
+            bail!("Trail '{who}': frames en 2..36 y width > 0");
+        }
+        Ok(Trail {
+            to: self.to.clone(),
+            offset: self.offset,
+            frames: self.frames,
+            width: self.width,
+            color: self.color.clone(),
+            glow: self.glow.max(0.0),
+            amount: track(r, &self.amount)?,
+        })
+    }
+}
+
+fn cape_width() -> f64 { 0.78 }
+fn cape_length() -> f64 { 1.12 }
+fn cape_flare() -> f64 { 1.38 }
+fn cape_color() -> String { "8c1d2c".into() }
+fn cape_wind() -> [f64; 2] { [0.25, 0.75] }
+
+/// Deterministic flowing 3D cloth cape attached to an actor's shoulders (`kind: "cape"`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cape {
+    pub actor: String,
+    #[serde(default = "cape_width")]
+    pub width: f64,
+    #[serde(default = "cape_length")]
+    pub length: f64,
+    #[serde(default = "cape_flare")]
+    pub flare: f64,
+    #[serde(default = "cape_color")]
+    pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim: Option<String>,
+    #[serde(default = "cape_wind")]
+    pub wind: [f64; 2],
+    #[serde(default = "one")]
+    pub billow: f64,
+}
+
+impl Cape {
+    pub fn check(&self, actors: &[String], who: &str) -> Result<()> {
+        check_hex(&self.color, who)?;
+        if let Some(t) = &self.trim {
+            check_hex(t, who)?;
+        }
+        if !actors.iter().any(|n| n == &self.actor) {
+            bail!("Cape '{who}': actor desconocido '{}'", self.actor);
+        }
+        if !(self.width > 0.1 && self.length > 0.15 && self.flare > 0.3) {
+            bail!("Cape '{who}': width, length y flare deben ser positivos");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotesStyle {
+    #[default]
+    Dust,
+    Sparks,
+    Petals,
+}
+
+fn motes_size() -> [f64; 3] { [6.0, 6.0, 3.2] }
+fn motes_count() -> u32 { 65 }
+fn motes_scale() -> f64 { 0.028 }
+fn motes_color() -> String { "fff2cc".into() }
+fn motes_glow() -> f64 { 1.6 }
+
+/// Floating ambient 3D dust motes, glowing embers or drifting petals (`kind: "motes"`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "F: Deserialize<'de>"))]
+pub struct Motes<F> {
+    #[serde(default)]
+    pub style: MotesStyle,
+    #[serde(default = "motes_size")]
+    pub size: [f64; 3],
+    #[serde(default = "motes_count")]
+    pub count: u32,
+    #[serde(default = "motes_scale")]
+    pub scale: f64,
+    #[serde(default = "one")]
+    pub speed: f64,
+    #[serde(default = "motes_color")]
+    pub color: String,
+    #[serde(default = "motes_glow")]
+    pub glow: f64,
+    #[serde(default = "one_u32")]
+    pub seed: u32,
+    #[serde(default)]
+    pub amount: Track<F>,
+}
+
+impl Motes<FrameRef> {
+    pub fn resolve(&self, r: &TimeResolver, who: &str) -> Result<Motes<u32>> {
+        check_hex(&self.color, who)?;
+        if self.size.iter().any(|v| !(*v > 0.0)) || !(1..=400).contains(&self.count) || !(self.scale > 0.0) {
+            bail!("Motes '{who}': size > 0, count en 1..400 y scale > 0");
+        }
+        Ok(Motes {
+            style: self.style,
+            size: self.size,
+            count: self.count,
+            scale: self.scale,
+            speed: self.speed,
+            color: self.color.clone(),
+            glow: self.glow.max(0.0),
+            seed: self.seed,
+            amount: track(r, &self.amount)?,
+        })
+    }
 }

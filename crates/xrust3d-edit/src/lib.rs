@@ -6,7 +6,7 @@ pub mod live;
 pub mod lut;
 pub mod media;
 pub mod project;
-mod scene_cache;
+pub mod scene_cache;
 pub mod schema;
 pub mod timeline;
 
@@ -277,7 +277,7 @@ pub fn render_edit_to_mp4(
         proj.height = Some(h);
     }
 
-    let edit = compile_edit(&proj, base_dir, studio_root, scene3d_renderer)?;
+    let edit = timeline::compile_output(&proj, base_dir, studio_root, scene3d_renderer, encoder == VideoEncoder::Lossless)?;
 
     // 1) Mix broadcast audio track first (48 kHz 24-bit WAV with J/L-cuts, vocal chain, ducking, SFX, -14.5 LUFS)
     let tmp_wav = out_mp4.with_extension("edit_mix.tmp.wav");

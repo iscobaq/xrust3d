@@ -118,6 +118,19 @@ pub fn fog_bank(keys: Option<&Vec<(u32, LightKey)>>, frame: f32) -> [f32; 4] {
     [b[0], b[1], b[2].max(0.0), soft]
 }
 
+/// Cinema polish controls: `rim_cfg = [r, g, b, rim_strength]`, `polish = [face_fill, cavity, ink_edge, bg_blur]`.
+pub fn polish(keys: Option<&Vec<(u32, LightKey)>>, frame: f32) -> ([f32; 4], [f32; 4]) {
+    let Some(keys) = keys else { return ([0.0; 4], [0.0; 4]) };
+    let num = |get: fn(&LightKey) -> Option<f64>| sample(keys, frame, |k| get(k).map(|v| [v as f32])).map(|v| v[0]);
+    let rim_col = sample(keys, frame, |k| k.rim_color.as_deref().map(rgb)).unwrap_or([1.0, 0.90, 0.72]);
+    let rim = num(|k| k.rim).unwrap_or(0.0).clamp(0.0, 2.5);
+    let face_fill = num(|k| k.face_fill).unwrap_or(0.0).clamp(0.0, 1.5);
+    let cavity = num(|k| k.cavity).unwrap_or(0.0).clamp(0.0, 1.5);
+    let ink_edge = num(|k| k.ink_edge).unwrap_or(0.0).clamp(0.0, 1.0);
+    let bg_blur = num(|k| k.bg_blur).unwrap_or(0.0).clamp(0.0, 1.0);
+    ([rim_col[0], rim_col[1], rim_col[2], rim], [face_fill, cavity, ink_edge, bg_blur])
+}
+
 // ---------- Rain ----------
 
 /// Long drop: two four-sided points joined, thicker near the front.
@@ -346,5 +359,17 @@ mod tests {
         let mid = at(&base, vec![(0, dark(Some(0.0))), (10, dark(Some(1.0)))], 5.0);
         assert!((mid - 0.5).abs() < 1e-3, "{mid}");
         assert_eq!(at(&StageLighting { day: true, ..base.clone() }, vec![(0, dark(Some(1.0)))], 5.0), 0.0);
+    }
+
+    #[test]
+    fn polish_defaults_to_zero_and_interpolates_keys() {
+        assert_eq!(polish(None, 5.0), ([0.0; 4], [0.0; 4]));
+        let keys = vec![
+            (0, LightKey { rim: Some(0.0), rim_color: Some("ffffff".into()), face_fill: Some(0.2), cavity: Some(0.0), ink_edge: Some(0.0), bg_blur: Some(0.0), ..Default::default() }),
+            (10, LightKey { rim: Some(1.6), rim_color: Some("66aaff".into()), face_fill: Some(0.8), cavity: Some(1.0), ink_edge: Some(0.6), bg_blur: Some(0.8), ..Default::default() }),
+        ];
+        let (rim, pol) = polish(Some(&keys), 5.0);
+        assert!((rim[3] - 0.8).abs() < 1e-3, "rim={rim:?}");
+        assert!((pol[0] - 0.5).abs() < 1e-3 && (pol[1] - 0.5).abs() < 1e-3 && (pol[2] - 0.3).abs() < 1e-3 && (pol[3] - 0.4).abs() < 1e-3, "pol={pol:?}");
     }
 }
