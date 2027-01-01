@@ -1,10 +1,12 @@
-//! Props and animated skinned characters modelled outside the engine (Bob 1.3, Blender...) and exported as GLB.
+//! Props and animated skinned/morphed characters modelled outside the engine (Bob 2.0, Blender...) and exported as GLB.
 //!
 //! `load` reads every file a plan mentions once, before the scene is built:
 //! - Static meshes return via `pieces(file)` for zero-overhead GPU upload (with full PBR textures:
-//!   albedo, normal map, metallic-roughness/AO, emissive map, alpha cutout & transparency).
-//! - Animated / skinned GLB clips (e.g., Bob 1.3 `skeleton("biped")` + `bind(p)` + `render(frames=...)`)
-//!   are evaluated smoothly at any sub-frame `time_sec` via `eval_animated(file, time_sec, scale)`.
+//!   albedo, normal map, metallic-roughness/AO, emissive map, `KHR_materials_clearcoat`,
+//!   `KHR_materials_sheen`, `KHR_materials_ior`, alpha cutout & transparency, default morph weights).
+//! - Animated / skinned / morphed GLB clips (e.g., Bob 2.0 `skeleton("biped")` + `bind(p)`,
+//!   `morph()`, `cloth()`, `soft()`, `tree()`/`leaves()`) are evaluated smoothly at any sub-frame
+//!   `time_sec` via `eval_animated(file, time_sec, scale)`.
 
 use crate::cast::MeshPiece;
 use crate::materials::{surface, MaterialSpec};
@@ -31,6 +33,13 @@ struct AnimNode {
     base_t: Vec3,
     base_r: Quat,
     base_s: Vec3,
+    base_weights: Vec<f32>,
+}
+
+#[derive(Clone)]
+struct MorphTargetData {
+    pos_deltas: Vec<Vec3>,
+    nrm_deltas: Vec<Vec3>,
 }
 
 #[derive(Clone)]
@@ -38,6 +47,7 @@ enum ChannelValues {
     Translation(Vec<Vec3>),
     Rotation(Vec<Quat>),
     Scale(Vec<Vec3>),
+    Weights { stride: usize, values: Vec<f32> },
 }
 
 #[derive(Clone)]
@@ -65,9 +75,10 @@ struct SkinnedPrim {
     joints: Vec<[u16; 4]>,
     weights: Vec<[f32; 4]>,
     indices: Vec<u32>,
+    morphs: Vec<MorphTargetData>,
 }
 
-/// Skeletal / node animation clip stored for animated GLB assets.
+/// Skeletal / node / morph-target animation clip stored for animated GLB assets.
 pub struct AnimatedGlb {
     nodes: Vec<AnimNode>,
     skins: Vec<SkinData>,
@@ -81,7 +92,12 @@ struct Clip {
     duration: f32,
 }
 
-type LocalPose = (Vec<Vec3>, Vec<Quat>, Vec<Vec3>);
+struct LocalPose {
+    t: Vec<Vec3>,
+    r: Vec<Quat>,
+    s: Vec<Vec3>,
+    w: Vec<Vec<f32>>,
+}
 
 /// A model part shares geometry and clips with other users of the same file.
 pub struct Playback {
@@ -115,10 +131,15 @@ impl Playback {
             let prev = sample(current - 1);
             let u = (elapsed / cue.fade as f32).clamp(0.0, 1.0);
             let u = u * u * (3.0 - 2.0 * u);
-            for j in 0..pose.0.len() {
-                pose.0[j] = prev.0[j].lerp(pose.0[j], u);
-                pose.1[j] = prev.1[j].slerp(pose.1[j], u).normalize();
-                pose.2[j] = prev.2[j].lerp(pose.2[j], u);
+            for j in 0..pose.t.len() {
+                pose.t[j] = prev.t[j].lerp(pose.t[j], u);
+                pose.r[j] = prev.r[j].slerp(pose.r[j], u).normalize();
+                pose.s[j] = prev.s[j].lerp(pose.s[j], u);
+                if prev.w[j].len() == pose.w[j].len() {
+                    for (pw, nw) in prev.w[j].iter().zip(&mut pose.w[j]) {
+                        *nw = *pw + (*nw - *pw) * u;
+                    }
+                }
             }
         }
         self.asset.deform(pose, extra_mat)
@@ -139,7 +160,7 @@ impl AnimatedGlb {
         };
         if let Some(i) = idx.filter(|&i| i < self.clips.len()) {
             if self.clips[i].channels.is_empty() {
-                bail!("El clip {id:?} no tiene canales de transformación compatibles");
+                bail!("El clip {id:?} no tiene canales de animación compatibles");
             }
             return Ok(i);
         }
@@ -159,6 +180,7 @@ impl AnimatedGlb {
         let mut loc_t: Vec<Vec3> = self.nodes.iter().map(|nd| nd.base_t).collect();
         let mut loc_r: Vec<Quat> = self.nodes.iter().map(|nd| nd.base_r).collect();
         let mut loc_s: Vec<Vec3> = self.nodes.iter().map(|nd| nd.base_s).collect();
+        let mut loc_w: Vec<Vec<f32>> = self.nodes.iter().map(|nd| nd.base_weights.clone()).collect();
 
         for ch in &clip.channels {
             if ch.node >= n || ch.times.is_empty() {
@@ -174,6 +196,21 @@ impl AnimatedGlb {
                         loc_r[ch.node] = Quat::from_vec4(hermite(&q, 0, 1, alpha, span)).normalize();
                     }
                     ChannelValues::Scale(vs) => loc_s[ch.node] = hermite(vs, i0, i1, alpha, span),
+                    ChannelValues::Weights { stride, values } if *stride > 0 => {
+                        if loc_w[ch.node].len() < *stride {
+                            loc_w[ch.node].resize(*stride, 0.0);
+                        }
+                        let (u2, u3) = (alpha * alpha, alpha * alpha * alpha);
+                        let b0 = i0 * 3 * stride;
+                        let b1 = i1 * 3 * stride;
+                        for k in 0..*stride {
+                            loc_w[ch.node][k] = values[b0 + stride + k] * (2.0 * u3 - 3.0 * u2 + 1.0)
+                                + values[b0 + 2 * stride + k] * ((u3 - 2.0 * u2 + alpha) * span)
+                                + values[b1 + stride + k] * (3.0 * u2 - 2.0 * u3)
+                                + values[b1 + k] * ((u3 - u2) * span);
+                        }
+                    }
+                    ChannelValues::Weights { .. } => {}
                 }
                 continue;
             }
@@ -182,13 +219,25 @@ impl AnimatedGlb {
                 ChannelValues::Translation(vs) => loc_t[ch.node] = vs[i0].lerp(vs[i1], alpha),
                 ChannelValues::Rotation(vs) => loc_r[ch.node] = vs[i0].slerp(vs[i1], alpha).normalize(),
                 ChannelValues::Scale(vs) => loc_s[ch.node] = vs[i0].lerp(vs[i1], alpha),
+                ChannelValues::Weights { stride, values } if *stride > 0 => {
+                    if loc_w[ch.node].len() < *stride {
+                        loc_w[ch.node].resize(*stride, 0.0);
+                    }
+                    for k in 0..*stride {
+                        let a = values[i0 * stride + k];
+                        let b = values[i1 * stride + k];
+                        loc_w[ch.node][k] = a + (b - a) * alpha;
+                    }
+                }
+                ChannelValues::Weights { .. } => {}
             }
         }
 
-        (loc_t, loc_r, loc_s)
+        LocalPose { t: loc_t, r: loc_r, s: loc_s, w: loc_w }
     }
 
-    fn deform(&self, (loc_t, loc_r, loc_s): LocalPose, extra_mat: Mat4) -> Vec<MeshPiece> {
+    fn deform(&self, pose: LocalPose, extra_mat: Mat4) -> Vec<MeshPiece> {
+        let LocalPose { t: loc_t, r: loc_r, s: loc_s, w: loc_w } = pose;
         let n = self.nodes.len();
         // Compute world matrices in glTF Y-up space (resolve parents iteratively/memoized).
         let mut world: Vec<Option<Mat4>> = vec![None; n];
@@ -232,12 +281,38 @@ impl AnimatedGlb {
             mesh.vertices.reserve(pr.positions.len());
             mesh.indices = pr.indices.clone();
 
+            let node_w = loc_w.get(pr.node).map(|v| v.as_slice()).unwrap_or(&[]);
+            let active_morphs: Vec<(usize, f32)> = node_w
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(k, w)| k < pr.morphs.len() && w.abs() > 1e-6)
+                .collect();
+            let morphed = |i: usize| -> (Vec3, Vec3) {
+                let mut p = pr.positions[i];
+                let mut nrm = pr.normals[i];
+                if active_morphs.is_empty() {
+                    return (p, nrm);
+                }
+                for &(k, w) in &active_morphs {
+                    let mt = &pr.morphs[k];
+                    if let Some(&dp) = mt.pos_deltas.get(i) {
+                        p += dp * w;
+                    }
+                    if let Some(&dn) = mt.nrm_deltas.get(i) {
+                        nrm += dn * w;
+                    }
+                }
+                (p, nrm.normalize_or(Vec3::Y))
+            };
+
             if let Some(sk_idx) = pr.skin {
                 let mats = &skin_mats[sk_idx];
                 if flip_extra {
                     mesh.indices.chunks_exact_mut(3).for_each(|tri| tri.swap(1, 2));
                 }
                 for i in 0..pr.positions.len() {
+                    let (mp, mn) = morphed(i);
                     let j = pr.joints[i];
                     let w = pr.weights[i];
                     let mut sm = Mat4::ZERO;
@@ -251,8 +326,8 @@ impl AnimatedGlb {
                         sm = Mat4::IDENTITY;
                     }
                     // Transform from glTF Y-up space -> Z-up -> extra_mat.
-                    let p_y = sm.transform_point3(pr.positions[i]);
-                    let n_y = sm.transform_vector3(pr.normals[i]).normalize_or(Vec3::Y);
+                    let p_y = sm.transform_point3(mp);
+                    let n_y = sm.transform_vector3(mn).normalize_or(Vec3::Y);
                     let p_z = extra_mat.transform_point3(Vec3::from(gltf_to_zup(p_y.to_array())));
                     let n_z = extra_nm
                         .transform_vector3(Vec3::from(gltf_to_zup(n_y.to_array())))
@@ -270,9 +345,10 @@ impl AnimatedGlb {
                 }
                 let nm = m.inverse().transpose();
                 for i in 0..pr.positions.len() {
-                    let p = m.transform_point3(Vec3::from(gltf_to_zup(pr.positions[i].to_array())));
+                    let (mp, mn) = morphed(i);
+                    let p = m.transform_point3(Vec3::from(gltf_to_zup(mp.to_array())));
                     let n = nm
-                        .transform_vector3(Vec3::from(gltf_to_zup(pr.normals[i].to_array())))
+                        .transform_vector3(Vec3::from(gltf_to_zup(mn.to_array())))
                         .normalize_or(Vec3::Z);
                     mesh.vertices.push(Vertex {
                         pos: p.to_array(),
@@ -386,7 +462,7 @@ fn read(path: &PathBuf, file: &str, original: bool) -> Result<(Vec<MeshPiece>, O
     if has_anim {
         let node_count = doc.nodes().len();
         anim_nodes = vec![
-            AnimNode { parent: None, base_t: Vec3::ZERO, base_r: Quat::IDENTITY, base_s: Vec3::ONE };
+            AnimNode { parent: None, base_t: Vec3::ZERO, base_r: Quat::IDENTITY, base_s: Vec3::ONE, base_weights: Vec::new() };
             node_count
         ];
         for node in doc.nodes() {
@@ -395,6 +471,17 @@ fn read(path: &PathBuf, file: &str, original: bool) -> Result<(Vec<MeshPiece>, O
             anim_nodes[idx].base_t = Vec3::from(t);
             anim_nodes[idx].base_r = Quat::from_xyzw(r[0], r[1], r[2], r[3]).normalize();
             anim_nodes[idx].base_s = Vec3::from(s);
+            let max_targets = node.mesh().map_or(0, |m| {
+                m.primitives().map(|p| p.morph_targets().len()).max().unwrap_or(0)
+            });
+            let mut base_w = node
+                .weights()
+                .or_else(|| node.mesh().and_then(|m| m.weights()))
+                .map_or_else(Vec::new, |w| w.to_vec());
+            if base_w.len() < max_targets {
+                base_w.resize(max_targets, 0.0);
+            }
+            anim_nodes[idx].base_weights = base_w;
             for child in node.children() {
                 anim_nodes[child.index()].parent = Some(idx);
             }
@@ -431,14 +518,22 @@ fn read(path: &PathBuf, file: &str, original: bool) -> Result<(Vec<MeshPiece>, O
                     gltf::animation::util::ReadOutputs::Scales(it) => {
                         ChannelValues::Scale(it.map(Vec3::from).collect())
                     }
-                    _ => continue,
+                    gltf::animation::util::ReadOutputs::MorphTargetWeights(w) => {
+                        let stride = anim_nodes.get(node).map_or(0, |nd| nd.base_weights.len());
+                        if stride == 0 {
+                            continue;
+                        }
+                        ChannelValues::Weights { stride, values: w.into_f32().collect() }
+                    }
                 };
                 let curve = ch.sampler().interpolation();
-                let count = match &values {
-                    ChannelValues::Translation(v) | ChannelValues::Scale(v) => v.len(),
-                    ChannelValues::Rotation(v) => v.len(),
+                let factor = if curve == Interpolation::CubicSpline { 3 } else { 1 };
+                let ok = match &values {
+                    ChannelValues::Translation(v) | ChannelValues::Scale(v) => v.len() == times.len() * factor,
+                    ChannelValues::Rotation(v) => v.len() == times.len() * factor,
+                    ChannelValues::Weights { stride, values } => values.len() == times.len() * stride * factor,
                 };
-                if count != times.len() * if curve == Interpolation::CubicSpline { 3 } else { 1 } {
+                if !ok {
                     bail!("El GLB '{file}' está dañado: una animación no tiene un valor por cada tiempo");
                 }
                 anim_channels.push(AnimChannel { node, times, values, curve });
@@ -459,13 +554,12 @@ fn read(path: &PathBuf, file: &str, original: bool) -> Result<(Vec<MeshPiece>, O
             let reader = prim.reader(|b| buffers.get(b.index()).map(|d| &d[..]));
             let Some(pos_raw) = reader.read_positions() else { continue };
             let pos_raw: Vec<[f32; 3]> = pos_raw.collect();
-            let pos: Vec<Vec3> = pos_raw.iter().map(|&p| m.transform_point3(Vec3::from(gltf_to_zup(p)))).collect();
             let mut idx: Vec<u32> = match reader.read_indices() {
                 Some(i) => i.into_u32().collect(),
-                None => (0..pos.len() as u32).collect(),
+                None => (0..pos_raw.len() as u32).collect(),
             };
             idx.truncate(idx.len() / 3 * 3);
-            if idx.iter().any(|&i| i as usize >= pos.len()) {
+            if idx.iter().any(|&i| i as usize >= pos_raw.len()) {
                 bail!("El GLB '{file}' está dañado: apunta a vértices que no existen");
             }
             let raw_normals: Vec<Vec3> = match reader.read_normals() {
@@ -480,6 +574,13 @@ fn read(path: &PathBuf, file: &str, original: bool) -> Result<(Vec<MeshPiece>, O
                     n.into_iter().map(|n| n.normalize_or(Vec3::Y)).collect()
                 }
             };
+            let morphs: Vec<MorphTargetData> = reader
+                .read_morph_targets()
+                .map(|(dp, dn, _)| MorphTargetData {
+                    pos_deltas: dp.map_or_else(Vec::new, |it| it.map(Vec3::from).collect()),
+                    nrm_deltas: dn.map_or_else(Vec::new, |it| it.map(Vec3::from).collect()),
+                })
+                .collect();
             let uv: Vec<[f32; 2]> = reader.read_tex_coords(0).map_or(Vec::new(), |t| t.into_f32().collect());
             let (mat, imgs) = material(&prim.material(), realistic, original, &key_srgb, &key_lin);
             for (k, uimg) in imgs {
@@ -500,16 +601,44 @@ fn read(path: &PathBuf, file: &str, original: bool) -> Result<(Vec<MeshPiece>, O
                     joints,
                     weights,
                     indices: idx.clone(),
+                    morphs: morphs.clone(),
                 });
             }
 
-            // Static rest-pose mesh (also used for bounds() calculation!).
+            // Static rest-pose mesh with default morph weights applied (also used for bounds() calculation!).
+            let default_w = node.weights().or_else(|| mesh.weights()).unwrap_or(&[]);
+            let active_static: Vec<(usize, f32)> = default_w
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(k, w)| k < morphs.len() && w.abs() > 1e-6)
+                .collect();
+            let mut static_pos_raw = pos_raw;
+            let mut static_nrm_raw = raw_normals;
+            if !active_static.is_empty() {
+                for i in 0..static_pos_raw.len() {
+                    let mut p = Vec3::from(static_pos_raw[i]);
+                    let mut nrm = static_nrm_raw[i];
+                    for &(k, w) in &active_static {
+                        let mt = &morphs[k];
+                        if let Some(&dp) = mt.pos_deltas.get(i) {
+                            p += dp * w;
+                        }
+                        if let Some(&dn) = mt.nrm_deltas.get(i) {
+                            nrm += dn * w;
+                        }
+                    }
+                    static_pos_raw[i] = p.to_array();
+                    static_nrm_raw[i] = nrm.normalize_or(Vec3::Y);
+                }
+            }
+            let pos: Vec<Vec3> = static_pos_raw.iter().map(|&p| m.transform_point3(Vec3::from(gltf_to_zup(p)))).collect();
             let mut static_idx = idx;
             if m.determinant() < 0.0 {
                 static_idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
             }
             let nm = m.inverse().transpose();
-            let normals: Vec<Vec3> = raw_normals
+            let normals: Vec<Vec3> = static_nrm_raw
                 .iter()
                 .map(|&n| nm.transform_vector3(Vec3::from(gltf_to_zup(n.to_array()))).normalize_or(Vec3::Z))
                 .collect();
@@ -602,12 +731,18 @@ fn material(
     let max_glow = glow.iter().fold(0.0_f32, |a, b| a.max(*b));
     let name = if original { String::new() } else { m.name().unwrap_or_default().to_lowercase() };
     let is_foliage_cutout = [
-        "hoja", "follaje", "pino", "aguja", "helecho", "pasto", "leaf", "needle", "fern", "foliage", "grass", "branch",
+        "hoja", "follaje", "pino", "aguja", "helecho", "pasto", "leaf", "leaves", "needle", "fern", "foliage", "grass", "branch",
     ]
     .iter()
     .any(|k| name.contains(k));
 
     let has_transmission = m.transmission().is_some_and(|t| t.transmission_factor() > 0.05);
+    let has_sheen = m.extension_value("KHR_materials_sheen").is_some();
+    let bob_shader = m
+        .extras()
+        .as_ref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok())
+        .and_then(|v| v.get("bob_shader").and_then(|s| s.as_str()).map(str::to_lowercase));
     let is_blend = m.alpha_mode() == gltf::material::AlphaMode::Blend;
     let is_mask = m.alpha_mode() == gltf::material::AlphaMode::Mask;
 
@@ -638,6 +773,14 @@ fn material(
         )
     };
 
+    if let Some(cc) = m
+        .extension_value("KHR_materials_clearcoat")
+        .and_then(|v| v.get("clearcoatFactor"))
+        .and_then(|v| v.as_f64())
+    {
+        out.clearcoat = out.clearcoat.max((cc as f32).clamp(0.0, 1.0));
+    }
+
     out.base_color = [color[0], color[1], color[2], if original && (is_blend || is_mask) { color[3] } else if out.is_transparent { color[3].clamp(0.08, 0.95) } else { 1.0 }];
 
     if is_mask {
@@ -649,7 +792,7 @@ fn material(
     }
 
     // Procedural fallback surface by material prefix when NO explicit image/normal map is supplied.
-    let by_name: [(&str, fn(&str) -> MaterialSpec); 14] = [
+    let by_name: [(&str, fn(&str) -> MaterialSpec); 16] = [
         ("teja", MaterialSpec::shingles),
         ("tabla", MaterialSpec::wood),
         ("estuco", MaterialSpec::stucco),
@@ -658,19 +801,43 @@ fn material(
         ("follaje", MaterialSpec::foliage),
         ("hojas", |c| MaterialSpec::solid(c, 0.0, 0.74).with_surface(surface::LEAVES, 1.4, 0.0)),
         ("corteza", |c| MaterialSpec::solid(c, 0.0, 0.86).with_surface(surface::BARK, 1.5, 0.0)),
+        ("bark", |c| MaterialSpec::solid(c, 0.0, 0.86).with_surface(surface::BARK, 1.5, 0.0)),
         ("pasto", |c| MaterialSpec::solid(c, 0.0, 0.88).with_surface(surface::TURF, 1.2, 0.0)),
         ("tela", MaterialSpec::cloth),
+        ("fabric", MaterialSpec::cloth),
         ("cristal", MaterialSpec::glass),
         ("baldosa", MaterialSpec::tile),
         ("nieve", MaterialSpec::snow),
         ("piel", MaterialSpec::skin),
     ];
-    if albedo_idx.is_none() && normal_info.is_none() {
+    if !original && albedo_idx.is_none() && normal_info.is_none() {
         if let Some((_, make)) = by_name.iter().find(|(k, _)| name.starts_with(k)) {
             let preserve_alpha = out.base_color[3];
             let preserve_trans = out.is_transparent;
+            let preserve_cc = out.clearcoat;
             out = MaterialSpec { base_color: [out.base_color[0], out.base_color[1], out.base_color[2], preserve_alpha], ..make("ffffff") };
             out.is_transparent = preserve_trans;
+            out.clearcoat = out.clearcoat.max(preserve_cc);
+        }
+        if name.contains("water") || name.contains("agua") {
+            out.surface = surface::WATER;
+            out.wetness = 1.0;
+            out.clearcoat = 1.0;
+        } else if out.surface == surface::PLAIN {
+            if has_sheen {
+                out.surface = surface::CLOTH;
+            } else {
+                match bob_shader.as_deref() {
+                    Some("wood") => out.surface = surface::WOOD,
+                    Some("brick") => out.surface = surface::STONE,
+                    Some("ripple") => {
+                        out.surface = surface::WATER;
+                        out.wetness = 1.0;
+                        out.clearcoat = 1.0;
+                    }
+                    _ => {}
+                }
+            }
         }
     } else if is_foliage_cutout {
         out.surface = surface::FOLIAGE;
@@ -678,7 +845,7 @@ fn material(
         out.surface = surface::SKIN;
     } else if name.contains("hair") || name.contains("pelo") {
         out.surface = surface::HAIR;
-    } else if name.contains("cloth") || name.contains("hoodie") || name.contains("tela") || name.contains("denim") {
+    } else if name.contains("cloth") || name.contains("hoodie") || name.contains("tela") || name.contains("denim") || name.contains("fabric") || (!original && has_sheen) {
         out.surface = surface::CLOTH;
     } else if name.contains("water") || name.contains("agua") {
         out.surface = surface::WATER;
@@ -871,7 +1038,7 @@ mod tests {
     #[test]
     fn curved_and_stepped_animations_reach_their_keys() {
         let clip = |curve, values: Vec<Vec3>| AnimatedGlb {
-            nodes: vec![AnimNode { parent: None, base_t: Vec3::ZERO, base_r: Quat::IDENTITY, base_s: Vec3::ONE }],
+            nodes: vec![AnimNode { parent: None, base_t: Vec3::ZERO, base_r: Quat::IDENTITY, base_s: Vec3::ONE, base_weights: Vec::new() }],
             skins: vec![],
             prims: vec![SkinnedPrim {
                 node: 0,
@@ -883,6 +1050,7 @@ mod tests {
                 joints: vec![],
                 weights: vec![],
                 indices: vec![0, 1, 2],
+                morphs: vec![],
             }],
             clips: vec![Clip {
                 name: None,
@@ -898,5 +1066,257 @@ mod tests {
         assert!((height(&cubic, 1.0) - 1.5).abs() < 1e-5 && (height(&cubic, 0.5) - 0.75).abs() < 1e-5 && height(&cubic, 2.0).abs() < 1e-5);
         let step = clip(Interpolation::Step, vec![z, up, z]);
         assert!(height(&step, 0.9) == 0.0 && (height(&step, 1.9) - 1.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn morph_targets_animate_blend_and_combine_with_skinning() {
+        use serde_json::json;
+        let base_pos: Vec<f32> = vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let base_nrm: Vec<f32> = vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+        let target0_dp: Vec<f32> = vec![0.0, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2.0, 0.0];
+        let target1_dp: Vec<f32> = vec![3.0, 0.0, 0.0, 3.0, 0.0, 0.0, 3.0, 0.0, 0.0];
+        let joints_u16: Vec<u16> = vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let weights_f32: Vec<f32> = vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+        let ibm: Vec<f32> = Mat4::IDENTITY.to_cols_array().to_vec();
+        let times: Vec<f32> = vec![0.0, 1.0];
+        let clip_lin_w: Vec<f32> = vec![0.0, 0.0, 1.0, 0.0];
+        let clip_step_w: Vec<f32> = vec![0.0, 1.0, 1.0, 1.0];
+        // CubicSpline: [in_tan0, in_tan1, val0, val1, out_tan0, out_tan1] per key
+        let clip_cubic_w: Vec<f32> = vec![
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+        ];
+        // Joint node 1 translated +10 on glTF X -> stays +10 on Z-up X.
+        let mut bin = Vec::<u8>::new();
+        let mut views = Vec::new();
+        let mut push_f32 = |data: &[f32]| -> usize {
+            let offset = bin.len();
+            bin.extend(data.iter().flat_map(|v| v.to_le_bytes()));
+            let idx = views.len();
+            views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": data.len() * 4}));
+            idx
+        };
+        let push_u16 = |data: &[u16], bin: &mut Vec<u8>, views: &mut Vec<serde_json::Value>| -> usize {
+            let offset = bin.len();
+            bin.extend(data.iter().flat_map(|v| v.to_le_bytes()));
+            let idx = views.len();
+            views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": data.len() * 2}));
+            idx
+        };
+        let v_pos = push_f32(&base_pos);
+        let v_nrm = push_f32(&base_nrm);
+        let v_t0 = push_f32(&target0_dp);
+        let v_t1 = push_f32(&target1_dp);
+        let v_wt = push_f32(&weights_f32);
+        let v_ibm = push_f32(&ibm);
+        let v_times = push_f32(&times);
+        let v_lin = push_f32(&clip_lin_w);
+        let v_step = push_f32(&clip_step_w);
+        let v_cubic = push_f32(&clip_cubic_w);
+        let v_jt = push_u16(&joints_u16, &mut bin, &mut views);
+
+        let mut doc = json!({
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0, 1]}],
+            "nodes": [
+                {"name": "face", "mesh": 0, "skin": 0},
+                {"name": "head", "translation": [10.0, 0.0, 0.0]}
+            ],
+            "skins": [{"joints": [1], "inverseBindMatrices": 5}],
+            "meshes": [{
+                "weights": [0.5, 0.25],
+                "primitives": [{
+                    "attributes": {"POSITION": 0, "NORMAL": 1, "JOINTS_0": 10, "WEIGHTS_0": 4},
+                    "targets": [{"POSITION": 2}, {"POSITION": 3}]
+                }]
+            }],
+            "animations": [
+                {"name": "Lin", "samplers": [{"input": 6, "output": 7, "interpolation": "LINEAR"}], "channels": [{"sampler": 0, "target": {"node": 0, "path": "weights"}}]},
+                {"name": "Step", "samplers": [{"input": 6, "output": 8, "interpolation": "STEP"}], "channels": [{"sampler": 0, "target": {"node": 0, "path": "weights"}}]},
+                {"name": "Cubic", "samplers": [{"input": 6, "output": 9, "interpolation": "CUBICSPLINE"}], "channels": [{"sampler": 0, "target": {"node": 0, "path": "weights"}}]}
+            ],
+            "accessors": [
+                {"bufferView": v_pos, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+                {"bufferView": v_nrm, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": v_t0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": v_t1, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": v_wt, "componentType": 5126, "count": 3, "type": "VEC4"},
+                {"bufferView": v_ibm, "componentType": 5126, "count": 1, "type": "MAT4"},
+                {"bufferView": v_times, "componentType": 5126, "count": 2, "type": "SCALAR"},
+                {"bufferView": v_lin, "componentType": 5126, "count": 4, "type": "SCALAR"},
+                {"bufferView": v_step, "componentType": 5126, "count": 4, "type": "SCALAR"},
+                {"bufferView": v_cubic, "componentType": 5126, "count": 12, "type": "SCALAR"},
+                {"bufferView": v_jt, "componentType": 5123, "count": 3, "type": "VEC4"}
+            ],
+            "bufferViews": views,
+            "buffers": [{"byteLength": bin.len()}]
+        });
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        doc["buffers"][0]["byteLength"] = json!(bin.len());
+        let mut jb = doc.to_string().into_bytes();
+        jb.resize(jb.len().next_multiple_of(4), b' ');
+        let mut glb_bytes = b"glTF".to_vec();
+        for v in [2u32, (28 + jb.len() + bin.len()) as u32, jb.len() as u32, 0x4E4F_534A] {
+            glb_bytes.extend(v.to_le_bytes());
+        }
+        glb_bytes.append(&mut jb);
+        glb_bytes.extend((bin.len() as u32).to_le_bytes());
+        glb_bytes.extend(0x004E_4942_u32.to_le_bytes());
+        glb_bytes.append(&mut bin);
+
+        let path = std::env::temp_dir().join(format!("xr-morph-{}.glb", std::process::id()));
+        std::fs::write(&path, glb_bytes).unwrap();
+        let (_, asset, _) = read(&path, "morph-skin", false).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let asset = Arc::new(asset.unwrap());
+
+        // Static default weights [0.5, 0.25] + skinning translation +10 on X -> p0 = (10 + 0.75, 0, 1.0)
+        // Verify morph delta applied BEFORE skinning across animated clips.
+        let play = Playback::new(asset.clone(), &serde_json::from_value::<Vec<ClipCue>>(json!([
+            {"clip": "Lin", "at": 0},
+            {"clip": "Step", "at": 20, "fade": 10},
+            {"clip": "Cubic", "at": 40}
+        ])).unwrap()).unwrap();
+        let p0 = |f| Vec3::from(play.eval(f, 20, Mat4::IDENTITY)[0].mesh.vertices[0].pos);
+        // f10 => Lin t=0.5 => w=[0.5, 0.0] => skin X=10.0, Z=1.0
+        assert!((p0(10.0) - Vec3::new(10.0, 0.0, 1.0)).length() < 1e-4, "{:?}", p0(10.0));
+        // f25 => midpoint of fade from Lin(t=1.25 clamped 1.0 -> [1,0]) and Step(t=0.25 -> [0,1]) => w=[0.5, 0.5] => (11.5, 0, 1.0)
+        assert!((p0(25.0) - Vec3::new(11.5, 0.0, 1.0)).length() < 1e-4, "{:?}", p0(25.0));
+        // f50 => Cubic t=0.5 => hermite(0,1,0,0) = 0.5 => w=[0.5, 0.0] => (10.0, 0, 1.0)
+        assert!((p0(50.0) - Vec3::new(10.0, 0.0, 1.0)).length() < 1e-4, "{:?}", p0(50.0));
+
+        // Verify static default weights [0.5, 0.25] applied when GLB has no animation.
+        let doc_static = json!({
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "face", "mesh": 0}],
+            "meshes": [{
+                "weights": [0.5, 0.25],
+                "primitives": [{
+                    "attributes": {"POSITION": 0, "NORMAL": 1},
+                    "targets": [{"POSITION": 2}, {"POSITION": 3}]
+                }]
+            }],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+                {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC3"}
+            ],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 36, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 72, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 108, "byteLength": 36}
+            ],
+            "buffers": [{"byteLength": 144}]
+        });
+        let mut sbin = Vec::<u8>::new();
+        for slice in [&base_pos, &base_nrm, &target0_dp, &target1_dp] {
+            sbin.extend(slice.iter().flat_map(|v| v.to_le_bytes()));
+        }
+        let mut sjb = doc_static.to_string().into_bytes();
+        sjb.resize(sjb.len().next_multiple_of(4), b' ');
+        let mut sglb = b"glTF".to_vec();
+        for v in [2u32, (28 + sjb.len() + sbin.len()) as u32, sjb.len() as u32, 0x4E4F_534A] {
+            sglb.extend(v.to_le_bytes());
+        }
+        sglb.append(&mut sjb);
+        sglb.extend((sbin.len() as u32).to_le_bytes());
+        sglb.extend(0x004E_4942_u32.to_le_bytes());
+        sglb.append(&mut sbin);
+        let spath = std::env::temp_dir().join(format!("xr-morph-static-{}.glb", std::process::id()));
+        std::fs::write(&spath, sglb).unwrap();
+        let (pieces, anim_none, _) = read(&spath, "morph-static", false).unwrap();
+        std::fs::remove_file(&spath).unwrap();
+        assert!(anim_none.is_none());
+        let sp0 = Vec3::from(pieces[0].mesh.vertices[0].pos);
+        assert!((sp0 - Vec3::new(0.75, 0.0, 1.0)).length() < 1e-4, "{sp0:?}");
+    }
+
+    #[test]
+    fn bob2_materials_clearcoat_sheen_leaves_bark_and_water() {
+        let doc = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "materials": [
+                {
+                    "name": "walnut",
+                    "pbrMetallicRoughness": {"baseColorFactor": [0.2, 0.1, 0.05, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.55},
+                    "extensions": {"KHR_materials_clearcoat": {"clearcoatFactor": 0.8}},
+                    "extras": {"bob_shader": "wood"}
+                },
+                {
+                    "name": "custom_cloth",
+                    "pbrMetallicRoughness": {"baseColorFactor": [0.6, 0.05, 0.08, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.9},
+                    "extensions": {"KHR_materials_sheen": {"sheenColorFactor": [0.4, 0.05, 0.06]}}
+                },
+                {
+                    "name": "oak_leaves",
+                    "alphaMode": "MASK",
+                    "alphaCutoff": 0.25,
+                    "pbrMetallicRoughness": {
+                        "baseColorTexture": {"index": 0},
+                        "baseColorFactor": [0.15, 0.3, 0.06, 1.0]
+                    }
+                },
+                {
+                    "name": "bark",
+                    "pbrMetallicRoughness": {"baseColorFactor": [0.14, 0.11, 0.08, 1.0], "roughnessFactor": 0.95}
+                },
+                {
+                    "name": "fabric",
+                    "pbrMetallicRoughness": {"baseColorFactor": [0.2, 0.3, 0.8, 1.0], "roughnessFactor": 0.9}
+                },
+                {
+                    "name": "water",
+                    "pbrMetallicRoughness": {"baseColorFactor": [0.45, 0.8, 0.85, 1.0], "roughnessFactor": 0.0},
+                    "extensions": {"KHR_materials_transmission": {"transmissionFactor": 1.0}, "KHR_materials_ior": {"ior": 1.33}}
+                },
+                {
+                    "name": "wall",
+                    "pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.2, 0.15, 1.0], "roughnessFactor": 0.8},
+                    "extras": {"bob_shader": "brick"}
+                }
+            ],
+            "textures": [{"source": 0}],
+            "images": [{"uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC"}]
+        });
+        let gltf = gltf::Gltf::from_slice(doc.to_string().as_bytes()).unwrap();
+        let mats: Vec<gltf::Material> = gltf.materials().collect();
+
+        let (walnut, _) = material(&mats[0], false, false, &|i| format!("s{i}"), &|i| format!("l{i}"));
+        assert!((walnut.clearcoat - 0.8).abs() < 1e-5);
+        assert_eq!(walnut.surface, surface::WOOD);
+
+        let (sheen, _) = material(&mats[1], false, false, &|i| format!("s{i}"), &|i| format!("l{i}"));
+        assert_eq!(sheen.surface, surface::CLOTH);
+
+        let (leaves, _) = material(&mats[2], false, false, &|i| format!("s{i}"), &|i| format!("l{i}"));
+        assert_eq!(leaves.surface, surface::FOLIAGE);
+        assert!((leaves.alpha_cutoff - 0.25).abs() < 1e-5);
+
+        let (bark, _) = material(&mats[3], false, false, &|i| format!("s{i}"), &|i| format!("l{i}"));
+        assert_eq!(bark.surface, surface::BARK);
+
+        let (fabric, _) = material(&mats[4], false, false, &|i| format!("s{i}"), &|i| format!("l{i}"));
+        assert_eq!(fabric.surface, surface::CLOTH);
+
+        let (water, _) = material(&mats[5], true, false, &|i| format!("s{i}"), &|i| format!("l{i}"));
+        assert!(water.is_transparent);
+        assert_eq!(water.surface, surface::WATER);
+        assert_eq!(water.wetness, 1.0);
+        assert_eq!(water.clearcoat, 1.0);
+
+        let (brick, _) = material(&mats[6], false, false, &|i| format!("s{i}"), &|i| format!("l{i}"));
+        assert_eq!(brick.surface, surface::STONE);
+
+        let (orig_water, _) = material(&mats[5], true, true, &|i| format!("s{i}"), &|i| format!("l{i}"));
+        assert!(orig_water.is_transparent);
+        assert_eq!(orig_water.surface, surface::PLAIN);
+        assert_eq!(orig_water.base_color, [0.45, 0.8, 0.85, 0.95]);
     }
 }

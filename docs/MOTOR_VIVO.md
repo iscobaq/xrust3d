@@ -83,18 +83,18 @@ Se dibujan con piezas en `models` y se usan como `"kind": "model:nombre"`, tambi
 
 ![Antes y ahora: pasto, tierra, tronco, lana y nubes](media/calidad.jpg)
 
-### Modelos de Bob, Blender u otro programa (`.glb`)
+### Modelos de Bob 2.0, Blender u otro programa (`.glb`)
 
-Con [Bob](https://github.com/Bndrwe/bob), guarda tus modelos exportados en `assets/models/bob/` dentro de tu workspace:
+Con [Bob 2.0](https://github.com/Bndrwe/bob), guarda tus modelos exportados en `assets/models/bob/` dentro de tu workspace:
 
 ```bash
 bob eval --scene --out cofre.glb --render cofre.png cofre.pipe
 ```
 
-- `bob spec` enseña el lenguaje; `spec materials`, `spec scene` y `spec sculta`, el resto.
+- `bob spec` enseña el lenguaje; `spec materials`, `spec nature`, `spec scene`, `spec anim`, `spec physics`, `spec rig` y `spec game`, el resto.
 - `--scene` guarda todas las piezas; sin él solo sale la última. `--render` saca una foto para revisar.
 - Metros, Z arriba, frente hacia `-Y` y base en `z=0`, como en xrust3d.
-- Un material por pieza y colores lisos (si necesitas mapas de textura PBR, normal/ORM/emissive o skinning, también puedes importarlos directamente en `.glb` estándar de Blender o cualquier herramienta glTF 2.0).
+- Un material por pieza y colores lisos (si necesitas mapas de textura PBR, normal/ORM/emissive, `clearcoat`, `sheen`, morph targets o skinning, puedes importarlos directamente desde Bob 2.0, Blender o cualquier herramienta glTF 2.0).
 - Leer su informe: `WT=ok` indica pieza cerrada, y `bbox` delata las piezas fuera de sitio.
 
 En el plan:
@@ -105,8 +105,8 @@ En el plan:
 
 - **`file`**: ruta relativa desde la raíz del workspace (`--root`).
 - **`size`**: tamaño final. Un eje a `0` conserva las proporciones: `[0, 0, 2]` es "2 m de alto". Sin `size` queda como se exportó.
-- El `.glb` conserva sus materiales PBR completos (`baseColor`, mapas de normales OpenGL, `metallicRoughness` + `occlusion`, `emissive` + `KHR_materials_emissive_strength`, recortes `MASK` y transparencia `BLEND`). Se puede combinar con otras piezas en el mismo modelo.
-- Crece, se copia, cae y se rompe como los demás. Si trae animación o esqueleto (`skins` + `animations`), se reproduce sincronizado con el tiempo del video.
+- El `.glb` conserva sus materiales PBR completos (`baseColor`, mapas de normales OpenGL, `metallicRoughness` + `occlusion`, `emissive` + `KHR_materials_emissive_strength`, `KHR_materials_clearcoat`, `KHR_materials_sheen`, `KHR_materials_ior`, recortes `MASK` como `tree()`/`leaves()`, transparencia `BLEND`/transmisión como `fluid()`/`water` y pistas `extras.bob_shader`). Se puede combinar con otras piezas en el mismo modelo.
+- Crece, se copia, cae y se rompe como los demás. Si trae animación, esqueleto (`skins` + `animations`) o morph targets (`morph()`, `cloth()`, `soft()`), se reproduce sincronizado con el tiempo del video.
 - **Aspecto realista**: se activa automáticamente en `.glb` con mapas PBR propios (`normal`, `metallicRoughness`, `emissive` o transparencia). Los de colores lisos conservan el acabado estilizado del estudio.
 - Una textura de brillo enciende solo sus zonas pintadas. Una luna o planeta con luz propia necesita que su material empiece por `luna`, `lunar`, `moon` o `planet` y tenga textura de brillo.
 
@@ -495,7 +495,7 @@ En una pieza GLB de un modelo colocado como `stage_prop`, usa `playback` para en
 }
 ```
 
-`clip` acepta el nombre exacto o un índice desde cero. El primer clip arranca en cero sin fundido. `fade` mezcla la posición, rotación y escala locales durante ese número de fotogramas. Los fundidos no pueden solaparse. `speed` debe ser positivo. `offset_secs` adelanta el comienzo dentro del clip. Sin bucle se mantiene la última pose. Sin `playback` se reproduce el primer clip una vez. Los canales de deformación facial todavía no intervienen en esta mezcla.
+`clip` acepta el nombre exacto o un índice desde cero. El primer clip arranca en cero sin fundido. `fade` mezcla la posición, rotación, escala locales y los pesos de morph targets (`weights`: `morph()`, `cloth()`, `soft()`) durante ese número de fotogramas. Los fundidos no pueden solaparse. `speed` debe ser positivo. `offset_secs` adelanta el comienzo dentro del clip. Sin bucle se mantiene la última pose. Sin `playback` se reproduce el primer clip una vez. Los morph targets se aplican antes del skinning y admiten interpolación `LINEAR`, `STEP` y `CUBICSPLINE`.
 
 ## 14. Acabado cinematográfico estilizado (luces, vestuario, rig y VFX 3D)
 

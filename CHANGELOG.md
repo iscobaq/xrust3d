@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.43.0
+
+### Bob 2.0 GLB format support
+
+- Added full glTF morph target / blendshape support (`morph()`, `cloth()`, `soft()`): default static weights on mesh/node, animated `weights` channels (`LINEAR`, `STEP`, `CUBICSPLINE`), smooth `fade` crossfades in `playback`, and morph deformation applied prior to skeletal skinning.
+- Enabled `KHR_materials_ior`, `extensions`, and `extras` in `gltf` 1.4.
+- Added support for Bob 2.0 material features: `KHR_materials_clearcoat`, `KHR_materials_sheen`, `extras.bob_shader` (`wood`, `brick`, `ripple`), cutout foliage names containing `leaves` (`tree()`/`leaves()`), `bark`, `fabric`, and transparent `water` (`fluid()`).
+- Added unit tests for morph target animation/blending/skinning and Bob 2.0 material mapping.
+
 ## 0.42.0
 
 ### ISCO production
